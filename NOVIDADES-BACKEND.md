@@ -9,7 +9,7 @@ Resumo do que mudou e o contrato exato da nova API `/api/v2`. Para publicar, vej
 - `req.user = {uid, email, role, via: 'firebase'|'legado', prova}`. O papel (`role`) sempre vem do banco.
 - `AUTH_MODO=transicao`: sem token a rota antiga ainda responde (e vai para o log); com token, o `uid` de
   corpo/query/rota precisa ser o do token (403 se não; admin é isento).
-- `AUTH_MODO=estrito`: sem token 401, e o `uid` é injetado a partir do token.
+- `AUTH_MODO=estrito`: sem token 401, e o `uid` é injetado a partir do token. Admin fica como na transição (sem `uid`, as listas antigas, como os pedidos de ficha, trazem os de todos).
 - Rotas de admin exigem admin nos dois modos. JWT legado sem prova de identidade não é admin (salvo `AUTH_ADMIN_LEGADO=1`).
 - Erros de autenticação: 401 `{success:false, codigo:'NAO_AUTENTICADO'|'TOKEN_INVALIDO'}`.
 - **Atenção ao publicar:** `FIREBASE_PROJECT_ID` tem de ser o projeto Firebase em que o app faz login, não o projeto
@@ -195,6 +195,6 @@ Em `transicao`, todas as rotas antigas respondem sem token (com log `[AUTH:trans
 ## 7. Testes
 
 `npm test` (`node --test --test-force-exit "test/*.test.js"`): 58 testes, banco `onze-motores-test`, sem serviços externos.
-Última execução: 04/12/2026, 58 de 58 (os 3 mais novos cobrem as fotos servidas pela API; os 2 anteriores, o backup: senha fora do log e banco lido da URI; o mais novo cobre o `segue` das funções novas, fotos e excluir independentes de
+Última execução: 04/12/2026, 59 de 59 (o mais novo confere que o admin, no modo estrito, ainda vê os pedidos de ficha de todos; os 3 anteriores cobrem as fotos servidas pela API; os 2 anteriores, o backup: senha fora do log e banco lido da URI; o mais novo cobre o `segue` das funções novas, fotos e excluir independentes de
 editar e a contagem separada de cada vista do desenho; os 2 anteriores cobrem as funções do plano pago: validação, espelho no
 `freeTier`, gravação campo a campo, contagem por dia, o mesmo item que não conta de novo, pago, livre, quem paga e admin).

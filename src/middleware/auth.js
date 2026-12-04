@@ -166,12 +166,12 @@ function aplicarPropriedade(req, res) {
       }
     }
     // Estrito: o uid vem do token, nunca da requisição.
+    // Admin fica como na transição: sem uid, as rotas antigas devolvem a lista de todos (pedidos de
+    // ficha, por exemplo). Pôr o uid do admin ali deixaria essas telas vazias.
     if (estrito && !ehAdmin) {
       for (const chave of CHAVES_UID) {
         if (onde === "query" || chave === "uid" || obj[chave] !== undefined) obj[chave] = user.uid;
       }
-    } else if (estrito && ehAdmin) {
-      if (obj.uid === undefined) obj.uid = user.uid;
     }
   }
   return false;

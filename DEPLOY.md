@@ -48,7 +48,7 @@ Dependência nova: `puppeteer` (já usado no servidor; agora declarado no `packa
 5. Quando o log não mostrar mais requisições sem token: `AUTH_MODO=estrito` e reiniciar.
 
 Em transição, com token presente o `uid` do corpo, da query ou da rota é comparado com o do token
-(403 se diferente; admin é isento). Em estrito o `uid` é injetado a partir do token.
+(403 se diferente; admin é isento). Em estrito o `uid` é injetado a partir do token (menos para admin, que fica como na transição: sem `uid`, as listas antigas trazem os dados de todos).
 
 ## 3. Seed do acervo
 

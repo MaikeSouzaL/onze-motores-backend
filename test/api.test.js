@@ -21,6 +21,7 @@ import Client from "../src/models/Client.js";
 import Arquivo from "../src/models/Arquivo.js";
 import SavedPDF from "../src/models/SavedPDF.js";
 import UsoDiario from "../src/models/UsoDiario.js";
+import EsquemaPedido from "../src/models/EsquemaPedido.js";
 import { gerarChaves, registroParaDoc } from "../src/utils/acervoNormalizacao.js";
 import { criarEmissor } from "./_suporte/firebase.js";
 
@@ -171,6 +172,28 @@ test("admin: usuário comum 403, sem token 401, admin legado sem prova 403, admi
   // backup também é só admin
   assert.equal((await api("GET", "/api/admin/backup/status")).status, 401);
   assert.equal((await api("POST", "/api/admin/backup/execute", { token: fb("alice", "alice@t.com") })).status, 403);
+});
+
+test("estrito: admin sem uid continua vendo os pedidos de todos (igual à transição)", async () => {
+  await EsquemaPedido.deleteMany({});
+  await EsquemaPedido.create([
+    { uid: "alice", motorDados: { marca: "A" } },
+    { uid: "bob", motorDados: { marca: "B" } },
+  ]);
+  for (const m of ["transicao", "estrito"]) {
+    modo(m);
+    try {
+      const adm = await api("GET", "/api/satellites/esquema-pedidos", { token: fb("adm", "adm@t.com") });
+      assert.equal(adm.status, 200, m);
+      assert.deepEqual(adm.json.data.map((p) => p.uid).sort(), ["alice", "bob"], m);
+      // usuário comum sem uid: só os dele
+      const alice = await api("GET", "/api/satellites/esquema-pedidos", { token: fb("alice", "alice@t.com") });
+      assert.deepEqual(alice.json.data.map((p) => p.uid), ["alice"], m);
+    } finally {
+      modo("transicao");
+    }
+  }
+  await EsquemaPedido.deleteMany({});
 });
 
 test("operadores Mongo e ids não-string -> 400 (D-009)", async () => {
