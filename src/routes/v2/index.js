@@ -24,12 +24,19 @@ import {
 } from "../../controllers/v2/favoritos.js";
 import { enviarArquivo, apagarArquivo } from "../../controllers/v2/arquivos.js";
 import { usarRecurso } from "../../controllers/v2/uso.js";
+import { listarFotosTipo, arquivosFotosTipo } from "../../controllers/v2/midia.js";
 
 const router = express.Router();
 const assinc = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 // Público: estado do app (manutenção / atualização forçada) antes do login
 router.get("/app", assinc(appPublico));
+
+// Público: imagens de conteúdo (fotos por tipo de motor e créditos). O app não embute foto de conteúdo.
+router.get("/midia/tipos-motor", listarFotosTipo);
+router.use("/midia/tipos-motor", arquivosFotosTipo, (_req, res) =>
+  res.status(404).json({ success: false, codigo: "NAO_ENCONTRADO", message: "Imagem não encontrada." }),
+);
 
 router.use(exigirLogin);
 

@@ -24,7 +24,13 @@ Resposta inclui `novo` (conta criada agora) e `verificado: true`. Sem `idToken` 
 
 ## 2. API /api/v2
 
-Todas exigem login, exceto `GET /app`. Erros no formato `{success:false, codigo, message}`.
+Todas exigem login, exceto `GET /app` e `GET /midia/...`. Erros no formato `{success:false, codigo, message}`.
+
+### GET /api/v2/midia/tipos-motor (público)
+Fotos ilustrativas por tipo de motor (o acervo não tem foto de cada modelo). O app não embute foto de conteúdo: lê daqui.
+Resposta `{ success, data: { versao, fotos: [{ tipo, url, autor, licenca, pagina }] } }`. Cada imagem em
+`GET /api/v2/midia/tipos-motor/<tipo>.jpg` (cache de 7 dias). Os arquivos ficam em `midia/tipos-motor/` no repositório;
+para trocar uma foto, substitua o arquivo, ajuste os créditos em `src/controllers/v2/midia.js` e suba `VERSAO_FOTOS_TIPO`.
 
 ### GET /api/v2/app (público)
 ```json
@@ -177,8 +183,8 @@ Formatos de resposta preservados. Mudanças:
 ## 5. Rotas deixadas abertas
 
 Públicas mesmo em `estrito`: `GET /api`, `GET /api/health`, `GET /api/config`, `GET /api/satellites/version`,
-`GET /api/v2/app`, `POST /api/auth/google` (verifica o ID token por conta própria) e `POST /api/stripe/webhook`
-(verifica a assinatura do Stripe).
+`GET /api/v2/app`, `GET /api/v2/midia/tipos-motor` (e as imagens `/<tipo>.jpg`), `POST /api/auth/google` (verifica o
+ID token por conta própria) e `POST /api/stripe/webhook` (verifica a assinatura do Stripe).
 Em `transicao`, todas as rotas antigas respondem sem token (com log `[AUTH:transicao]`), para o app antigo continuar funcionando.
 
 ## 6. Pendências conhecidas
@@ -188,7 +194,7 @@ Em `transicao`, todas as rotas antigas respondem sem token (com log `[AUTH:trans
 
 ## 7. Testes
 
-`npm test` (`node --test --test-force-exit "test/*.test.js"`): 55 testes, banco `onze-motores-test`, sem serviços externos.
-Última execução: 04/12/2026, 55 de 55 (os 2 mais novos cobrem o backup: senha fora do log e banco lido da URI; o mais novo cobre o `segue` das funções novas, fotos e excluir independentes de
+`npm test` (`node --test --test-force-exit "test/*.test.js"`): 58 testes, banco `onze-motores-test`, sem serviços externos.
+Última execução: 04/12/2026, 58 de 58 (os 3 mais novos cobrem as fotos servidas pela API; os 2 anteriores, o backup: senha fora do log e banco lido da URI; o mais novo cobre o `segue` das funções novas, fotos e excluir independentes de
 editar e a contagem separada de cada vista do desenho; os 2 anteriores cobrem as funções do plano pago: validação, espelho no
 `freeTier`, gravação campo a campo, contagem por dia, o mesmo item que não conta de novo, pago, livre, quem paga e admin).
