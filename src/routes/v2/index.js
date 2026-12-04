@@ -7,7 +7,7 @@ import User from "../../models/User.js";
 import { exigirLogin } from "../../middleware/auth.js";
 import { limiteUpload } from "../../middleware/hardening.js";
 import { obterContexto } from "../../services/plano.service.js";
-import { me, appPublico } from "../../controllers/v2/me.js";
+import { me, appPublico, registrarAceiteTermos } from "../../controllers/v2/me.js";
 import {
   listarMotores,
   obterMotor,
@@ -23,6 +23,7 @@ import {
   removerFavoritoPorQuery,
 } from "../../controllers/v2/favoritos.js";
 import { enviarArquivo, apagarArquivo } from "../../controllers/v2/arquivos.js";
+import { usarRecurso } from "../../controllers/v2/uso.js";
 
 const router = express.Router();
 const assinc = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -57,6 +58,7 @@ router.use(
 );
 
 router.get("/me", assinc(me));
+router.post("/me/aceite-termos", assinc(registrarAceiteTermos));
 
 router.get("/motores", assinc(listarMotores));
 router.post("/motores", assinc(criarMotor));
@@ -73,6 +75,8 @@ router.get("/favoritos", assinc(listarFavoritos));
 router.post("/favoritos", assinc(adicionarFavorito));
 router.delete("/favoritos/:tipo/:id", assinc(removerFavoritoPorCaminho));
 router.delete("/favoritos", assinc(removerFavoritoPorQuery));
+
+router.post("/uso/:recurso", assinc(usarRecurso));
 
 router.post("/arquivos", limiteUpload, assinc(enviarArquivo));
 router.delete("/arquivos/:id", assinc(apagarArquivo));

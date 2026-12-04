@@ -5,6 +5,55 @@ import { regexContem } from '../utils/seguranca.js';
 import { getUserPermissions } from '../utils/permissionUtils.js';
 
 /**
+ * Colunas da planilha, com os campos que o motor tem de verdade (os de texto que o app grava e, se
+ * faltarem, a bobinagem estruturada). Antes a planilha listava campos de um catálogo antigo (potenciaCV,
+ * rpm, numeroPolos, criadoEm...) e saía quase vazia: só marca, modelo, pacote, tensão e frequência.
+ */
+const listaNumeros = (a) => (Array.isArray(a) && a.length ? a.join('-') : '');
+const listaFios = (a) =>
+  Array.isArray(a) && a.length
+    ? a.map((f) => `${f.quantidade || 1} × ${f.awg ? `AWG ${f.awg}` : f.mm ? `${String(f.mm).replace('.', ',')} mm` : '?'}`).join(' + ')
+    : '';
+const dataBR = (d) => (d ? new Date(d).toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : '');
+const faseDe = (m) => m.fase || (m.bobinagem?.fases === 1 ? 'Monofásico' : m.bobinagem?.fases === 3 ? 'Trifásico' : '');
+
+const COLUNAS_CSV = [
+  ['Marca', (m) => m.marca],
+  ['Modelo', (m) => m.modelo],
+  ['Fase', faseDe],
+  ['Potência', (m) => m.potencia],
+  ['Rotação (rpm)', (m) => m.rotacao],
+  ['Tensão (V)', (m) => m.voltagem],
+  ['Frequência (Hz)', (m) => m.frequencia],
+  ['Corrente (A)', (m) => m.amperagem],
+  ['Proteção (IP)', (m) => m.ip],
+  ['Polos', (m) => m.bobinagem?.polos],
+  ['Ranhuras', (m) => m.canal || m.bobinagem?.ranhuras],
+  ['Diâmetro interno (mm)', (m) => m.diametro],
+  ['Pacote (mm)', (m) => m.pacote],
+  ['Área da ranhura', (m) => m.area],
+  ['Passo', (m) => m.passe || listaNumeros(m.bobinagem?.passos)],
+  ['Espiras', (m) => m.espiras || listaNumeros(m.bobinagem?.espiras)],
+  ['Fio', (m) => m.bitolaFio || listaFios(m.bobinagem?.fios)],
+  ['Fios por ranhura', (m) => m.condutorPorRanhura],
+  ['Ligação', (m) => m.ligacao || m.bobinagem?.ligacao],
+  ['Grupos por fase', (m) => m.gruposPorFase || m.bobinagem?.gruposPorFase],
+  ['Bobinas por grupo', (m) => m.bobinasPorGrupo || m.bobinagem?.bobinasPorGrupo],
+  ['Auxiliar: passo', (m) => m.auxiliar?.passe || listaNumeros(m.bobinagem?.auxiliar?.passos)],
+  ['Auxiliar: espiras', (m) => m.auxiliar?.espiras || listaNumeros(m.bobinagem?.auxiliar?.espiras)],
+  ['Auxiliar: fio', (m) => m.auxiliar?.fio || listaFios(m.bobinagem?.auxiliar?.fios)],
+  ['Capacitor', (m) => m.auxiliar?.capacitor || m.bobinagem?.auxiliar?.capacitor],
+  ['Etiquetas', (m) => (m.tags || []).join(', ')],
+  // As observações guardam, no fim, um bloco interno do app ("[[onze:..."): fica fora da planilha.
+  ['Observações', (m) => String(m.observacoes || '').split('\n\n[[onze:')[0]],
+  ['Cadastrado em', (m) => dataBR(m.createdAt)],
+  ['Atualizado em', (m) => dataBR(m.updatedAt)],
+  ['ID', (m) => m._id.toString()],
+];
+/** Ponto e vírgula: é o separador do Excel em português (com vírgula a planilha abre numa coluna só). */
+const SEPARADOR = ';';
+
+/**
  * @desc    Exportar motores para CSV
  * @route   GET /api/export/motors/csv
  */
@@ -27,106 +76,21 @@ export const exportMotorsToCSV = async (req, res) => {
     }
     if (!isAdmin) query.uid = uid;
 
-    const motors = await Motor.find(query).sort({ criadoEm: -1 });
+    const motors = await Motor.find(query).sort({ createdAt: -1 }).lean();
 
-    // Gerar CSV
-    const headers = [
-      'ID',
-      'Marca',
-      'Modelo',
-      'Pacote',
-      'Voltagem',
-      'Frequência',
-      'Potência CV',
-      'Potência KW',
-      'RPM',
-      'Corrente Nominal',
-      'Fator de Serviço',
-      'Tipo',
-      'Carcaça',
-      'Grau de Proteção',
-      'Classe Isolamento',
-      'Regime Trabalho',
-      'Categoria',
-      'Número Polos',
-      'Rendimento',
-      'Fator Potência',
-      'Corrente Partida',
-      'Conjugado Partida',
-      'Conjugado Mínimo',
-      'Conjugado Máximo',
-      'Momento Inércia',
-      'Massa',
-      'Comprimento',
-      'Altura',
-      'Largura',
-      'Diâmetro Ponta Eixo',
-      'Comprimento Ponta Eixo',
-      'Ranhuras',
-      'Montagem',
-      'Rolamento Dianteiro',
-      'Rolamento Traseiro',
-      'Lubrificação',
-      'Temperatura Ambiente',
-      'Altitude',
-      'Cadastrado Por',
-      'Data Cadastro'
-    ];
-
-    const csvRows = [headers.join(',')];
-
-    motors.forEach(motor => {
-      const row = [
-        motor._id.toString(),
-        escapeCSV(motor.marca),
-        escapeCSV(motor.modelo),
-        escapeCSV(motor.pacote),
-        escapeCSV(motor.voltagem),
-        escapeCSV(motor.frequencia),
-        motor.potenciaCV || '',
-        motor.potenciaKW || '',
-        motor.rpm || '',
-        motor.correnteNominal || '',
-        motor.fatorServico || '',
-        escapeCSV(motor.tipo),
-        escapeCSV(motor.carcaca),
-        escapeCSV(motor.grauProtecao),
-        escapeCSV(motor.classeIsolamento),
-        escapeCSV(motor.regimeTrabalho),
-        escapeCSV(motor.categoria),
-        motor.numeroPolos || '',
-        motor.rendimento || '',
-        motor.fatorPotencia || '',
-        motor.correntePartida || '',
-        motor.conjugadoPartida || '',
-        motor.conjugadoMinimo || '',
-        motor.conjugadoMaximo || '',
-        motor.momentoInercia || '',
-        motor.massa || '',
-        motor.comprimento || '',
-        motor.altura || '',
-        motor.largura || '',
-        motor.diametroPontaEixo || '',
-        motor.comprimentoPontaEixo || '',
-        motor.ranhuras || '',
-        escapeCSV(motor.montagem),
-        escapeCSV(motor.rolamentoDianteiro),
-        escapeCSV(motor.rolamentoTraseiro),
-        escapeCSV(motor.lubrificacao),
-        motor.temperaturaAmbiente || '',
-        motor.altitude || '',
-        motor.uid || '',
-        motor.criadoEm ? new Date(motor.criadoEm).toLocaleDateString('pt-BR') : ''
-      ];
-      csvRows.push(row.join(','));
+    // O admin exporta os motores de todos: a coluna do dono só faz sentido para ele.
+    const colunas = isAdmin ? [...COLUNAS_CSV, ['Dono (uid)', (m) => m.uid]] : COLUNAS_CSV;
+    const csvRows = [colunas.map(([titulo]) => escapeCSV(titulo)).join(SEPARADOR)];
+    motors.forEach((motor) => {
+      csvRows.push(colunas.map(([, valor]) => escapeCSV(valor(motor))).join(SEPARADOR));
     });
 
-    const csvContent = csvRows.join('\n');
+    const csvContent = csvRows.join('\r\n');
 
     // Configurar headers para download
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="motores_${Date.now()}.csv"`);
-    
+
     // Adicionar BOM para UTF-8 (para Excel reconhecer acentos)
     res.send('\uFEFF' + csvContent);
 
@@ -369,8 +333,10 @@ export const exportMotorsStats = async (req, res) => {
  */
 function escapeCSV(value) {
   if (value === null || value === undefined) return '';
-  const str = String(value);
-  if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+  let str = String(value);
+  // Texto que começa com = + @ vira fórmula no Excel: o apóstrofo o mantém como texto.
+  if (/^[=+@\t\r]/.test(str)) str = `'${str}`;
+  if (str.includes(',') || str.includes(';') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;

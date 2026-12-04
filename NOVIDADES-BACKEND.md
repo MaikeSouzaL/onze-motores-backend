@@ -52,6 +52,12 @@ vazio), salvo pelo mesmo `POST /api/config` de antes. Configuração antiga sem 
 `maximo: null` significa ilimitado. O estado do plano é calculado no servidor (vencidos deixam de valer).
 No primeiro acesso com ID token o usuário é criado; e-mail já existente com outro uid retorna 409 `CONTA_DIVERGENTE`.
 
+### POST /api/v2/me/aceite-termos
+Corpo `{ "versao": "AAAA-MM-DD" }` (a versão dos Termos e da Política que o app mostrou). Grava no usuário
+`aceiteTermos: { versao, em }` e devolve `{ success: true, aceiteTermos }`. Repetir a mesma versão devolve o registro
+que já existe, sem mudar a data. Versão fora do formato: 400 `VERSAO_INVALIDA`. Sem token: 401. O app chama depois de
+entrar, uma vez por conta e versão, quando a pessoa marcou a caixinha de aceite na tela de entrada.
+
 ### Motores
 - `GET /api/v2/motores?q=&marca=&fase=1|3&polos=&ranhuras=&favoritos=1&mostrar=todos|meus|acervo&ordem=recentes|marca|potencia&pagina=1&limite=30` (limite máx. 100)
   -> `{ meus:{total,itens}, acervo:{total,itens}, pagina, limite }`.
@@ -88,6 +94,41 @@ Códigos: 400 `DADOS_INVALIDOS`, 403 (motor de outro usuário), 404.
   Arquivo do app antigo (sem registro) só pode ser excluído se o usuário possuir um documento que referencie a URL
   (Motor, `Empresa.logo` ou `Client.fotos`); senão 403.
 
+### Funções do plano pago e acessos por dia (04/12/2026)
+Pedido do dono: o admin escolhe, função por função, o que é pago e quantos acessos por dia quem não paga ainda tem.
+Tudo que o app faz entra na lista (menos conta, plano, ajuda e ajustes). Lista em `src/constants/recursos.js` (a mesma
+do app, `src/core/permissoes/regrasRecursos.ts`), 40 funções:
+- Motores: `abrirMotor`, `cadastrarMotores`, `editarMotores`, `excluirMotores`, `duplicarMotor`, `fotosMotor`,
+  `historicoMotor`, `favoritos`, `exportar`.
+- Acervo: `abrirFicha`, `adaptarFicha`, `esquemasParecidos`, `pedirFicha`.
+- Desenhos e ligações: `desenhoPlanificado`, `desenhoCircular`, `esquemaEletrico`, `placaBornes`, `vista3d`,
+  `esquemas` (a aba Ligação), `telaCheia`.
+- PDF e documentos: `verPdf`, `gerarPdf`, `orcamento`, `laudo`, `recibo`, `garantia`, `assinatura`.
+- Oficina: `receberMotor`, `registrarRetirada`, `clientes`, `itensFrequentes`, `funcionarios`.
+- Calculadora: `calcular`, `fichaAvulsa`, `induzido`, `trocarTensao`, `fios`, `tabelaAwg`, `ajusteBancada`, `guiaMedidas`.
+
+- `segue`: sem escolha salva, a função vale o mesmo modo de outra (a que já a cobria): `excluirMotores` e `fotosMotor`
+  seguem `editarMotores`; `duplicarMotor` segue `cadastrarMotores`; as vistas do desenho, `telaCheia` e
+  `esquemasParecidos` seguem `esquemas`; `fichaAvulsa` segue `calcular`. Ao atualizar, nada muda sem o admin querer.
+- Excluir e fotos ficam independentes de editar: `DELETE /api/v2/motores/:id` confere `excluirMotores` (no plano
+  gratuito vem do modo da função); `PUT` só com `fotosMotorUrls`/`fotoPlacaUrl` confere `fotosMotor` (403
+  `RECURSO_PAGO` com `recurso` quando paga) em vez de `editarMotores`; o envio de foto de motor aceita quem pode pôr
+  fotos.
+
+- Cada função no plano gratuito fica `livre`, `pago` ou `limite` (N por dia, de 1 a 1000). Quem paga, quem está no
+  teste grátis e o admin usam tudo, sem contar. Sem escolha do admin vale o que o app já fazia: PDF e documentos pagos,
+  o resto livre.
+- `GET /api/v2/me` ganhou `recursos`: `{ "<função>": { "modo": "livre|pago|limite", "porDia": 5, "usadosHoje": 2 } }`
+  (`porDia` e `usadosHoje` só no modo `limite`). Para admin vem também `recursosPlanoGratis`, o que vale para quem não
+  paga, para a tela do admin.
+- `POST /api/v2/uso/:recurso`, corpo opcional `{ "item": "<id>" }`: o app pede antes de usar uma função com limite.
+  Livre (ou quem paga): 200 `{ ok, modo: "livre" }`. Pago: 403 `RECURSO_PAGO`. Limite: conta e devolve 200
+  `{ ok, modo: "limite", limite, usados }`; o mesmo `item` no mesmo dia não conta de novo (`jaContado: true`);
+  acabou: 403 `LIMITE_DIARIO` com `limite` e `usados`. Função desconhecida: 400 `RECURSO_DESCONHECIDO`. A conta é
+  atômica (não passa do limite com toques ao mesmo tempo) e o dia vira à meia-noite de Brasília.
+- Coleção nova `usosdiarios` (`src/models/UsoDiario.js`): `{ uid, dia, recurso, total, itens }`, índice único
+  `uid + dia + recurso`, apagada sozinha depois de 45 dias (TTL).
+
 ## 3. Limites do plano no servidor
 
 Escritas na v2 e as rotas existentes de PDF/documentos agora verificam o plano:
@@ -104,6 +145,15 @@ Formatos de resposta preservados. Mudanças:
 - Checkout do Stripe: preço e produto vêm do servidor (o `price` do cliente é descartado). O webhook segue com assinatura e corpo cru, sem token.
 - `PUT /motors/:id` não transfere mais o motor para outro uid. Export (CSV etc.) só traz os motores do próprio usuário (D-010).
 - `POST /config` só admin; o bloco `api` é ignorado (a menos que `CONFIG_PERMITE_API=1`).
+- `GET/POST /config` ganhou o bloco opcional `offer` (oferta de assinatura do app 2.0, gravar só admin):
+- `POST /config` grava cada bloco campo a campo: mandar só `freeTier.maxMotors` não apaga o resto do `freeTier`, e
+  quem manda o bloco inteiro (app antigo) tem o mesmo resultado de antes. Bloco novo e opcional `freeFeatures`
+  (`{ "gerarPdf": { "mode": "limite", "perDay": 3 } }`; inválido: 400 `RECURSOS_INVALIDOS`). Ele é espelhado no
+  `freeTier` que o app 1.x lê (pago = `false`; livre ou por dia = `true`, porque o 1.x não conta o uso). Se o admin
+  do app 1.x desligar uma permissão no `freeTier`, vale o desligado.
+  `{ enabled, title (até 60), text (até 200), endsAt (data ou null), everyDays (0 a 30) }`. `everyDays` 0, o padrão,
+  quer dizer "sempre que abrir o app" (o app espera no mínimo 4 h entre uma vez e outra); 1 a 30, a cada tantos dias.
+  Documento antigo responde com a oferta desligada. O texto não muda o preço: o checkout continua com o preço do Stripe.
 - PDFs: `/pdfs/render-html` exige login; as opções do cliente passam por lista branca, o Chromium roda sem JavaScript
   e só carrega `data:` e imagens do Google por https (anti-SSRF).
 - HTML dos PDFs e SVG do esquema escapam texto do usuário (XSS).
@@ -112,6 +162,11 @@ Formatos de resposta preservados. Mudanças:
 - Com `ARMAZENAMENTO=local` (só desenvolvimento), as funções de Drive das rotas antigas (miniatura do termo, foto do
   motor, PDF do motor, renomear e apagar PDF) gravam e apagam só em disco. Um id do Drive copiado de produção é
   ignorado; renomear muda só o nome no banco. Em produção nada muda.
+- Backup diário das 3h (`backup.service.cjs`): no servidor Linux ele falhava todo dia, porque o `mongodump` padrão era
+  um caminho do Windows, e cada falha gravava a URI do banco **com a senha** no `error.log`. Agora usa o `mongodump`
+  do sistema (`MONGODUMP_PATH`), roda sem shell, gera um arquivo único `.archive.gz`, guarda a cópia no servidor por
+  7 dias (pasta 0700) e nunca escreve usuário e senha do banco no log (o erro de conexão do Mongo também é limpo).
+  `/api/admin/backup/*` exige admin.
 - `PATCH /pdfs/:id/rename`: o nome é limpo no servidor (sem `\ / : * ? " < > |` nem caracteres de controle, espaços
   juntados, até 150 caracteres). Nome que fica vazio depois da limpeza responde 400, como antes.
 - Etiquetas do motor (`tags`): o modelo sempre foi lista de texto, mas o app 1.x mandava objetos (`{label, bg, text}`),
@@ -133,5 +188,7 @@ Em `transicao`, todas as rotas antigas respondem sem token (com log `[AUTH:trans
 
 ## 7. Testes
 
-`npm test` (`node --test --test-force-exit "test/*.test.js"`): 47 testes, banco `onze-motores-test`, sem serviços externos.
-Última execução: 04/12/2026, 47 de 47.
+`npm test` (`node --test --test-force-exit "test/*.test.js"`): 55 testes, banco `onze-motores-test`, sem serviços externos.
+Última execução: 04/12/2026, 55 de 55 (os 2 mais novos cobrem o backup: senha fora do log e banco lido da URI; o mais novo cobre o `segue` das funções novas, fotos e excluir independentes de
+editar e a contagem separada de cada vista do desenho; os 2 anteriores cobrem as funções do plano pago: validação, espelho no
+`freeTier`, gravação campo a campo, contagem por dia, o mesmo item que não conta de novo, pago, livre, quem paga e admin).

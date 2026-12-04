@@ -34,6 +34,14 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: true,
   },
+  /**
+   * Aceite dos Termos de Serviço e da Política de Privacidade, marcado na tela de entrada do app 2.0:
+   * a versão dos textos (data, "AAAA-MM-DD") e quando foi aceita. Campo novo e opcional.
+   */
+  aceiteTermos: {
+    versao: { type: String },
+    em: { type: Date },
+  },
 }, {
   timestamps: true,
 });

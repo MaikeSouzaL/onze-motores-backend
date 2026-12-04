@@ -4,7 +4,7 @@ import Favorite from "../../models/Favorite.js";
 import FavoritoAcervo from "../../models/FavoritoAcervo.js";
 import AcervoMotor from "../../models/AcervoMotor.js";
 import { validar, motorCriarSchema, motorAtualizarSchema } from "../../validators/v2.validator.js";
-import { negarSemPermissao, negarLimiteMotores } from "../../services/plano.service.js";
+import { negarSemPermissao, negarLimiteMotores, negarRecursoPago } from "../../services/plano.service.js";
 import { paraItemV2, EXPR_TEM_DESENHO_ANTIGO } from "../../utils/motorNormalizacao.js";
 import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
 import { regexContem, normalizarTexto, inteiroLimitado } from "../../utils/seguranca.js";
@@ -204,14 +204,17 @@ export async function criarMotor(req, res) {
   return res.status(201).json({ motor: motorParaResposta(motor) });
 }
 
+const CAMPOS_DE_FOTO = ["fotosMotorUrls", "fotoPlacaUrl"];
+
 /** PUT /api/v2/motores/:id  (parcial; nunca toca em uid nem em esquemaLigacao) */
 export async function atualizarMotor(req, res) {
-  if (negarSemPermissao(res, req.ctx, "editarMotores")) return;
-  const existente = await carregarMotorDoDono(req, res);
-  if (!existente) return;
-
   const { valor, erro: e } = validar(motorAtualizarSchema, req.body);
   if (e) return erro(res, 400, "DADOS_INVALIDOS", "Dados inválidos", { campos: e });
+  // Só fotos: vale a função "Fotos do motor" (o admin pode deixar pôr fotos sem deixar editar).
+  const soFotos = Object.keys(valor).length > 0 && Object.keys(valor).every((k) => CAMPOS_DE_FOTO.includes(k));
+  if (soFotos ? negarRecursoPago(res, req.ctx, "fotosMotor") : negarSemPermissao(res, req.ctx, "editarMotores")) return;
+  const existente = await carregarMotorDoDono(req, res);
+  if (!existente) return;
 
   const $set = { ...valor };
   const $unset = {};

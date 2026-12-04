@@ -25,6 +25,7 @@ Todas têm padrão seguro. Nenhuma é obrigatória para o servidor subir, mas
 | `PDF_MAX_CONCORRENTES` | `2` | PDFs renderizados ao mesmo tempo. |
 | `PDF_TIMEOUT_MS` | `45000` | Tempo máximo de uma renderização de PDF. |
 | `BACKUP_DESLIGADO` | vazio (backup diário às 3h ligado) | **Não definir em produção.** `1` desliga o backup diário para o Drive numa cópia local do banco. |
+| `MONGODUMP_PATH` | `mongodump` do PATH no Linux (no Windows, `C:\mongodb-database-tools\bin\mongodump.exe`) | Caminho do `mongodump` usado pelo backup das 3h. No servidor: `/usr/bin/mongodump`. Antes de 2026-12-04 o padrão era só o caminho do Windows, e o backup falhou todos os dias no servidor Linux. |
 | `ARMAZENAMENTO` | `drive` | **Não definir em produção.** `local` grava fotos e PDFs em disco em vez do Drive, só para desenvolvimento e QA no celular. Vale também para as rotas antigas (termos, motores, renomear PDF): nesse modo elas nunca enviam, renomeiam ou apagam arquivos no Drive real. Um id do Drive vindo de uma cópia do banco de produção é ignorado. |
 | `ARMAZENAMENTO_PASTA` | `./uploads-local` | Pasta do modo `local` (fica fora do git). |
 | `ARMAZENAMENTO_URL_BASE` | vazio | Endereço da API que o celular enxerga no modo `local` (ex.: `http://192.168.1.8:4882`), para as URLs das fotos. |
@@ -68,6 +69,15 @@ Os uploads do app novo chegam em base64 pelo JSON (até 15 MB de PDF = cerca de 
 `client_max_body_size 30m;` (já presente em `nginx-onze-motores.conf`). Em `nginx-secure.conf` o valor é
 `10M`: suba para `30M` se o app novo enviar PDFs.
 
+## 4.1 Backup diário (corrigido em 2026-12-04)
+
+- Gera um arquivo único `backups/backup-AAAA-MM-DDTHH-MM-SS.archive.gz` (`mongodump --archive --gzip`), sem shell e sem
+  a URI no log. Antes, cada falha gravava o endereço do banco **com a senha** no `logs/error.log`.
+- A cópia fica no servidor por 7 dias (pasta `0700`, arquivo `0600`) e também vai para a pasta do Drive
+  (`DRIVE_BACKUP_FOLDER_ID`), que guarda os 7 mais recentes.
+- Restaurar: `mongorestore --uri="$MONGODB_URI" --gzip --archive=backups/<arquivo> --nsInclude='onze-motores.*'`
+  (acrescente `--drop` só se quiser substituir as coleções atuais).
+
 ## 5. Ações do dono (fora do código)
 
 - **D-007**: as credenciais do Google Drive estão embutidas no bundle do app antigo. Gere novas credenciais
@@ -82,8 +92,8 @@ Os uploads do app novo chegam em base64 pelo JSON (até 15 MB de PDF = cerca de 
 
 - Docker, PM2 (`ecosystem*.json`), `deploy-ubuntu.sh` e o export da Vercel: sem mudanças. O `src/server.js` continua
   exportando `getApp`; a montagem do app está em `src/app.js`.
-- Banco: só mudanças aditivas (campos opcionais e três coleções novas: `acervomotors`, `favoritoacervos`, `arquivos`).
-  Sem migração. `esquemaLigacao` não é lido nem alterado pela API nova.
+- Banco: só mudanças aditivas (campos opcionais, entre eles `aceiteTermos` no usuário e os blocos `offer` e `freeFeatures` na configuração, e quatro coleções novas:
+  `acervomotors`, `favoritoacervos`, `arquivos` e `usosdiarios`, esta com TTL de 45 dias criado pelo próprio Mongoose). Sem migração. `esquemaLigacao` não é lido nem alterado pela API nova.
 - Respostas das rotas antigas em `/api` mantêm o formato; muda apenas o acesso (401/403) e as validações (400).
 
 ## 7. Testes

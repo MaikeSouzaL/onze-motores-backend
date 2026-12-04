@@ -1,7 +1,8 @@
 import AppConfig from '../models/AppConfig.js';
+import { normalizarRecursosGratis } from '../constants/recursos.js';
 
 /** Blocos que o admin pode alterar via POST /api/config (lista branca, D-003). */
-const BLOCOS_PERMITIDOS = ['pricing', 'freeTier', 'paidTier', 'general', 'freeTrial'];
+const BLOCOS_PERMITIDOS = ['pricing', 'freeTier', 'paidTier', 'general', 'freeTrial', 'offer'];
 
 /**
  * @desc    Obter configurações do aplicativo
@@ -49,9 +50,26 @@ export const updateAppConfig = async (req, res) => {
     const permitidos = [...BLOCOS_PERMITIDOS];
     if (process.env.CONFIG_PERMITE_API === '1') permitidos.push('api');
 
+    // Cada bloco é gravado campo a campo: quem manda só parte do bloco (o app 2.0 manda só
+    // freeTier.maxMotors) não apaga o resto, e um rascunho antigo de uma tela não desfaz o que outra
+    // tela acabou de gravar. Quem manda o bloco inteiro (app antigo) fica com o mesmo resultado de antes.
     const updateData = {};
     for (const bloco of permitidos) {
-      if (entrada[bloco] !== undefined) updateData[bloco] = entrada[bloco];
+      const valor = entrada[bloco];
+      if (valor === undefined) continue;
+      if (valor && typeof valor === 'object' && !Array.isArray(valor)) {
+        for (const [campo, v] of Object.entries(valor)) if (v !== undefined) updateData[`${bloco}.${campo}`] = v;
+      } else updateData[bloco] = valor;
+    }
+
+    // Funções do plano gratuito (app 2.0). Grava só as funções enviadas e espelha no freeTier o que
+    // o app antigo entende (pago = false; livre ou por dia = true).
+    if (entrada.freeFeatures !== undefined) {
+      const r = normalizarRecursosGratis(entrada.freeFeatures);
+      if (r.erro) return res.status(400).json({ success: false, codigo: 'RECURSOS_INVALIDOS', message: r.erro });
+      for (const [chave, valor] of Object.entries(r.salvar)) updateData[`freeFeatures.${chave}`] = valor;
+      // Escolha nova do admin vale sobre um freeTier mandado junto.
+      for (const [campo, valor] of Object.entries(r.legado)) updateData[`freeTier.${campo}`] = valor;
     }
 
     const config = await AppConfig.findOneAndUpdate(

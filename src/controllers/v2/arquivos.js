@@ -39,8 +39,9 @@ function erro(res, status, codigo, message, extra = {}) {
 /** Permissão de plano por finalidade (só onde já existe uma regra no sistema). */
 function chavePermissao(finalidade, ctx) {
   if (["motor-placa", "motor-foto", "motor-pdf"].includes(finalidade)) {
-    // precisa poder cadastrar ou editar motores
-    return ctx.permissoes.cadastrarMotores || ctx.permissoes.editarMotores ? null : "editarMotores";
+    // precisa poder cadastrar ou editar motores, ou pôr fotos (função própria desde a lista completa)
+    const fotos = finalidade !== "motor-pdf" && (ctx.admin || ctx.usaPago || ctx.recursos?.fotosMotor?.modo !== "pago");
+    return ctx.permissoes.cadastrarMotores || ctx.permissoes.editarMotores || fotos ? null : "editarMotores";
   }
   if (finalidade === "documento") return "gerarPdf";
   return null; // logo, assinatura, cliente-foto: sem regra

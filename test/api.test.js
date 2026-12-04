@@ -20,6 +20,7 @@ import AcervoMotor from "../src/models/AcervoMotor.js";
 import Client from "../src/models/Client.js";
 import Arquivo from "../src/models/Arquivo.js";
 import SavedPDF from "../src/models/SavedPDF.js";
+import UsoDiario from "../src/models/UsoDiario.js";
 import { gerarChaves, registroParaDoc } from "../src/utils/acervoNormalizacao.js";
 import { criarEmissor } from "./_suporte/firebase.js";
 
@@ -59,6 +60,9 @@ before(async () => {
   assert.ok(process.env.MONGODB_URI.endsWith(`/${BANCO}`), "teste deve usar o banco de teste");
   await mongoose.connect(process.env.MONGODB_URI);
   await mongoose.connection.dropDatabase();
+  // O banco apagado leva junto os índices que o Mongoose criou ao conectar; a contagem por dia (e os
+  // favoritos) dependem dos índices únicos. Sem recriar aqui, o teste fica instável.
+  await mongoose.syncIndexes();
   definirFonteCertificados(emissor.fonte);
 
   await User.create([
@@ -259,6 +263,30 @@ test("mensagem de manutenção: admin grava, /v2/app devolve aparada; texto long
   assert.equal((await api("GET", "/api/v2/app")).json.mensagemManutencao, null);
 });
 
+test("oferta: desligada por padrão; só admin grava; texto aparado e limites recusados", async () => {
+  const adm = fb("adm", "adm@t.com");
+  const antes = (await api("GET", "/api/config")).json.data.offer;
+  assert.equal(antes.enabled, false);
+  assert.equal(antes.everyDays, 0); // padrão: sempre que abrir o app
+  const oferta = { enabled: true, title: "  Anual com desconto  ", text: "Só esta semana.", endsAt: "2099-01-31T00:00:00.000Z", everyDays: 5 };
+  assert.equal((await api("POST", "/api/config", { token: fb("alice", "alice@t.com"), corpo: { offer: oferta } })).status, 403);
+  const r = await api("POST", "/api/config", { token: adm, corpo: { offer: oferta } });
+  assert.equal(r.status, 200);
+  const publica = (await api("GET", "/api/config")).json.data.offer;
+  assert.equal(publica.enabled, true);
+  assert.equal(publica.title, "Anual com desconto");
+  assert.equal(publica.everyDays, 5);
+  assert.equal(new Date(publica.endsAt).toISOString(), "2099-01-31T00:00:00.000Z");
+  assert.notEqual((await api("POST", "/api/config", { token: adm, corpo: { offer: { ...oferta, title: "x".repeat(61) } } })).status, 200);
+  assert.notEqual((await api("POST", "/api/config", { token: adm, corpo: { offer: { ...oferta, everyDays: -1 } } })).status, 200);
+  assert.notEqual((await api("POST", "/api/config", { token: adm, corpo: { offer: { ...oferta, everyDays: 31 } } })).status, 200);
+  assert.equal((await api("GET", "/api/config")).json.data.offer.title, "Anual com desconto");
+  // 0 volta para "sempre que abrir o app".
+  assert.equal((await api("POST", "/api/config", { token: adm, corpo: { offer: { ...oferta, everyDays: 0 } } })).status, 200);
+  assert.equal((await api("GET", "/api/config")).json.data.offer.everyDays, 0);
+  await AppConfig.updateOne({ key: "settings" }, { offer: { enabled: false, title: "", text: "", endsAt: null, everyDays: 0 } });
+});
+
 test("assinaturas: não dá para se dar premium; status só admin; trial usa dias do servidor", async () => {
   const t = fb("bob", "bob@t.com");
   assert.equal((await api("POST", "/api/subscriptions/status", { token: t, corpo: { uid: "bob", status: "active", plan: "annual", endDate: "2099-01-01" } })).status, 403);
@@ -306,6 +334,40 @@ test("export: só os motores do próprio usuário (D-010)", async () => {
   assert.equal((await api("GET", "/api/export/motors/csv?uid=bob", { token: t })).status, 403);
   const adm = await api("GET", "/api/export/motors/csv?uid=adm", { token: fb("adm", "adm@t.com") });
   assert.ok(adm.texto.includes("MARCA_DO_BOB"));
+  await Motor.deleteMany({});
+});
+
+test("export CSV: colunas com os dados de rebobinagem, ponto e vírgula e sem o bloco interno", async () => {
+  await Motor.create({
+    uid: "alice",
+    marca: "WEG",
+    modelo: "80",
+    potencia: "1,5",
+    rotacao: "1720",
+    voltagem: "220/380",
+    canal: "36",
+    passe: "1-8-10",
+    espiras: "42",
+    bitolaFio: "2 x 20",
+    ligacao: "Triângulo",
+    observacoes: "Cliente pediu urgência\n\n[[onze:interno]]",
+    bobinagem: { fases: 3, polos: 4 },
+  });
+  const r = await api("GET", "/api/export/motors/csv?uid=alice", { token: fb("alice", "alice@t.com") });
+  assert.equal(r.status, 200);
+  const [cab, linha] = r.texto.replace(/^﻿/, "").split("\r\n");
+  const col = cab.split(";");
+  const val = linha.split(";");
+  const de = (nome) => val[col.indexOf(nome)];
+  assert.equal(de("Ranhuras"), "36");
+  assert.equal(de("Espiras"), "42");
+  assert.equal(de("Passo"), "1-8-10");
+  assert.equal(de("Polos"), "4");
+  assert.equal(de("Fase"), "Trifásico");
+  assert.equal(de("Potência"), "\"1,5\"");
+  assert.equal(de("Observações"), "Cliente pediu urgência");
+  assert.ok(de("Cadastrado em").match(/^\d{2}\/\d{2}\/\d{4}$/));
+  assert.equal(col.includes("Dono (uid)"), false);
   await Motor.deleteMany({});
 });
 
@@ -357,7 +419,11 @@ test("GET /v2/app é público e /v2/me devolve o contrato completo", async () =>
 
   const r = await api("GET", "/api/v2/me", { token: fb("alice", "alice@t.com") });
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(r.json).sort(), ["app", "limites", "permissoes", "plano", "usuario"]);
+  assert.deepEqual(Object.keys(r.json).sort(), ["app", "limites", "permissoes", "plano", "recursos", "usuario"]);
+  // Funções do plano gratuito: sem escolha do admin, vale o freeTier (PDF pago) e o resto livre.
+  assert.deepEqual(r.json.recursos.gerarPdf, { modo: "pago" });
+  assert.deepEqual(r.json.recursos.abrirFicha, { modo: "livre" });
+  assert.equal(r.json.recursosPlanoGratis, undefined);
   assert.equal(r.json.usuario.uid, "alice");
   assert.equal(r.json.usuario.papel, "dono");
   assert.equal(r.json.plano.tipo, "gratis");
@@ -371,6 +437,9 @@ test("GET /v2/app é público e /v2/me devolve o contrato completo", async () =>
   assert.equal(adm.json.usuario.papel, "admin");
   assert.equal(adm.json.permissoes.admin, true);
   assert.equal(adm.json.limites.motores.maximo, null);
+  // O admin usa tudo e recebe como está o plano gratuito (para a tela de funções pagas).
+  assert.deepEqual(adm.json.recursos.gerarPdf, { modo: "livre" });
+  assert.deepEqual(adm.json.recursosPlanoGratis.gerarPdf, { modo: "pago" });
 });
 
 test("/v2/me cria o usuário no primeiro acesso com ID token", async () => {
@@ -379,6 +448,26 @@ test("/v2/me cria o usuário no primeiro acesso com ID token", async () => {
   assert.ok(await User.exists({ uid: "recem" }));
   // mesmo e-mail com outro uid não é vinculado
   assert.equal((await api("GET", "/api/v2/me", { token: fb("intruso", "recem@t.com") })).status, 409);
+});
+
+test("aceite dos termos: grava versão e data, repetir não muda a data, versão inválida 400, sem token 401", async () => {
+  const t = fb("tereza", "tereza@t.com");
+  assert.equal((await api("POST", "/api/v2/me/aceite-termos", { corpo: { versao: "2026-12-04" } })).status, 401);
+  assert.equal((await api("POST", "/api/v2/me/aceite-termos", { token: t, corpo: { versao: "ontem" } })).status, 400);
+  assert.equal((await api("POST", "/api/v2/me/aceite-termos", { token: t, corpo: { versao: { $gt: "" } } })).status, 400);
+
+  const r1 = await api("POST", "/api/v2/me/aceite-termos", { token: t, corpo: { versao: "2026-12-04" } });
+  assert.equal(r1.status, 200);
+  const salvo1 = (await User.findOne({ uid: "tereza" }).lean()).aceiteTermos;
+  assert.equal(salvo1.versao, "2026-12-04");
+  assert.ok(salvo1.em instanceof Date);
+
+  await api("POST", "/api/v2/me/aceite-termos", { token: t, corpo: { versao: "2026-12-04" } });
+  const salvo2 = (await User.findOne({ uid: "tereza" }).lean()).aceiteTermos;
+  assert.equal(salvo2.em.getTime(), salvo1.em.getTime());
+
+  await api("POST", "/api/v2/me/aceite-termos", { token: t, corpo: { versao: "2027-01-10" } });
+  assert.equal((await User.findOne({ uid: "tereza" }).lean()).aceiteTermos.versao, "2027-01-10");
 });
 
 test("v2 motores: criar, listar, detalhar, atualizar, limite do plano e excluir", async () => {
@@ -499,11 +588,45 @@ test("v2: plano sem permissão -> PLANO_SEM_PERMISSAO com a chave", async () => 
     assert.deepEqual([e.status, e.json.permissao], [403, "editarMotores"]);
     const d = await api("DELETE", `/api/v2/motores/${m._id}`, { token: t });
     assert.deepEqual([d.status, d.json.permissao], [403, "excluirMotores"]);
+    // Fotos e excluir seguem "editar" enquanto o admin não escolhe...
+    const f = await api("PUT", `/api/v2/motores/${m._id}`, { token: t, corpo: { fotoPlacaUrl: "https://x/p.jpg" } });
+    assert.deepEqual([f.status, f.json.codigo, f.json.recurso], [403, "RECURSO_PAGO", "fotosMotor"]);
+    let me = (await api("GET", "/api/v2/me", { token: t })).json;
+    assert.deepEqual([me.recursos.fotosMotor.modo, me.recursos.excluirMotores.modo, me.recursos.duplicarMotor.modo, me.permissoes.excluirMotores], ["pago", "pago", "pago", false]);
+    // ...e valem sozinhas quando ele escolhe: fotos e excluir livres com editar pago.
+    await AppConfig.updateOne({ key: "settings" }, { $set: { "freeFeatures.fotosMotor": { mode: "livre" }, "freeFeatures.excluirMotores": { mode: "livre" } } });
+    me = (await api("GET", "/api/v2/me", { token: t })).json;
+    assert.deepEqual([me.recursos.fotosMotor.modo, me.recursos.excluirMotores.modo, me.recursos.editarMotores.modo, me.permissoes.excluirMotores], ["livre", "livre", "pago", true]);
+    assert.equal((await api("PUT", `/api/v2/motores/${m._id}`, { token: t, corpo: { fotoPlacaUrl: "https://x/p.jpg" } })).status, 200);
+    assert.equal((await api("PUT", `/api/v2/motores/${m._id}`, { token: t, corpo: { fotoPlacaUrl: "https://x/p.jpg", marca: "z" } })).status, 403);
+    assert.equal((await Motor.findById(m._id)).marca, "y");
+    assert.equal((await api("DELETE", `/api/v2/motores/${m._id}`, { token: t })).status, 200);
     // PDF/documento antigo: laudo desligado no plano grátis
     const termo = await api("POST", "/api/pdfs", { token: t, corpo: { uid: "dave", category: "laudo", clientName: "c", fileName: "f", fileUrl: "https://x" } });
     assert.deepEqual([termo.status, termo.json.codigo, termo.json.permissao], [403, "PLANO_SEM_PERMISSAO", "laudo"]);
   } finally {
-    await AppConfig.updateOne({ key: "settings" }, { "freeTier.canEditMotors": true, "freeTier.canRegisterMotors": true });
+    await AppConfig.updateOne({ key: "settings" }, { $set: { "freeTier.canEditMotors": true, "freeTier.canRegisterMotors": true }, $unset: { freeFeatures: 1 } });
+  }
+});
+
+test("lista completa: desenhos seguem a aba de ligações e a ficha digitada segue o cálculo, até o admin escolher", async () => {
+  await AppConfig.updateOne({ key: "settings" }, { $set: { "freeTier.canAccessEsquemas": false, "freeFeatures.calcular": { mode: "limite", perDay: 3 } } });
+  try {
+    const t = fb("fred", "fred@t.com");
+    await User.create({ uid: "fred", email: "fred@t.com" });
+    let r = (await api("GET", "/api/v2/me", { token: t })).json.recursos;
+    for (const k of ["esquemas", "desenhoPlanificado", "desenhoCircular", "esquemaEletrico", "placaBornes", "vista3d", "telaCheia", "esquemasParecidos"]) assert.equal(r[k].modo, "pago", k);
+    assert.deepEqual([r.fichaAvulsa.modo, r.fichaAvulsa.porDia], ["limite", 3]);
+    assert.equal(r.verPdf.modo, "livre");
+    // Escolha própria vence o "segue"; a contagem de cada uma é separada.
+    await AppConfig.updateOne({ key: "settings" }, { $set: { "freeFeatures.vista3d": { mode: "limite", perDay: 1 }, "freeFeatures.fichaAvulsa": { mode: "livre" } } });
+    r = (await api("GET", "/api/v2/me", { token: t })).json.recursos;
+    assert.deepEqual([r.vista3d.modo, r.vista3d.porDia, r.desenhoPlanificado.modo, r.fichaAvulsa.modo], ["limite", 1, "pago", "livre"]);
+    assert.equal((await api("POST", "/api/v2/uso/vista3d", { token: t, corpo: { item: "m1" } })).status, 200);
+    assert.equal((await api("POST", "/api/v2/uso/vista3d", { token: t, corpo: { item: "m2" } })).json.codigo, "LIMITE_DIARIO");
+    assert.equal((await api("POST", "/api/v2/uso/desenhoPlanificado", { token: t, corpo: { item: "m1" } })).json.codigo, "RECURSO_PAGO");
+  } finally {
+    await AppConfig.updateOne({ key: "settings" }, { $set: { "freeTier.canAccessEsquemas": true }, $unset: { freeFeatures: 1 } });
   }
 });
 
@@ -665,4 +788,119 @@ test("PDF antigo: renomear limpa o nome, exige ser o dono e recusa nome vazio", 
 
   assert.equal((await SavedPDF.findById(pdf._id).lean()).fileName, "a".repeat(150));
   await SavedPDF.deleteMany({});
+});
+
+// ---------------------------------------------------------------- funções pagas e limite por dia
+
+test("funções do plano gratuito: só admin grava, valida modo e limite, espelha no freeTier do app antigo", async () => {
+  const adm = fb("adm", "adm@t.com");
+  const corpo = { freeFeatures: { abrirFicha: { mode: "limite", perDay: 2 }, gerarPdf: { mode: "limite", perDay: 1 }, orcamento: { mode: "livre" }, cadastrarMotores: { mode: "pago" }, editarMotores: { mode: "limite", perDay: 4 } } };
+  try {
+    assert.equal((await api("POST", "/api/config", { token: fb("alice", "alice@t.com"), corpo })).status, 403);
+    for (const ruim of [
+      { abrirFicha: { mode: "talvez" } },
+      { editarMotores: { mode: "limite" } }, // por dia sem o número
+      { abrirFicha: { mode: "limite", perDay: 0 } },
+      { abrirFicha: { mode: "limite", perDay: 1001 } },
+      { abrirFicha: { mode: "limite", perDay: 2.5 } },
+      { naoExiste: { mode: "livre" } },
+      ["abrirFicha"],
+    ]) {
+      const r = await api("POST", "/api/config", { token: adm, corpo: { freeFeatures: ruim } });
+      assert.equal(r.status, 400, JSON.stringify(ruim));
+      assert.equal(r.json.codigo, "RECURSOS_INVALIDOS");
+    }
+    assert.equal((await api("POST", "/api/config", { token: adm, corpo })).status, 200);
+    const cfg = (await api("GET", "/api/config")).json.data;
+    assert.deepEqual(cfg.freeFeatures.abrirFicha, { mode: "limite", perDay: 2 });
+    // App antigo: PDF por dia e orçamento livre ficam liberados; cadastrar pago fica desligado.
+    assert.equal(cfg.freeTier.canGeneratePDF, true);
+    assert.equal(cfg.freeTier.canGenerateOrcamento, true);
+    assert.equal(cfg.freeTier.canRegisterMotors, false);
+    assert.equal(cfg.freeTier.maxMotors, 3); // o resto do freeTier não muda
+
+    const me = (await api("GET", "/api/v2/me", { token: fb("alice", "alice@t.com") })).json;
+    assert.deepEqual(me.recursos.abrirFicha, { modo: "limite", porDia: 2, usadosHoje: 0 });
+    assert.deepEqual(me.recursos.cadastrarMotores, { modo: "pago" });
+    assert.equal(me.permissoes.cadastrarMotores, false);
+    assert.equal(me.permissoes.gerarPdf, true);
+    // Toda função aceita por dia; no app antigo, por dia vale como liberada.
+    assert.deepEqual(me.recursos.editarMotores, { modo: "limite", porDia: 4, usadosHoje: 0 });
+    assert.equal(me.permissoes.editarMotores, true);
+
+    // Admin do app antigo desliga o PDF direto no freeTier: vale o desligado.
+    await AppConfig.updateOne({ key: "settings" }, { "freeTier.canGeneratePDF": false });
+    const me2 = (await api("GET", "/api/v2/me", { token: fb("alice", "alice@t.com") })).json;
+    assert.deepEqual(me2.recursos.gerarPdf, { modo: "pago" });
+
+    // Planos e limites do app 2.0 manda só o limite de motores: o resto do freeTier e as funções ficam.
+    assert.equal((await api("POST", "/api/config", { token: adm, corpo: { freeTier: { maxMotors: 7 } } })).status, 200);
+    const cfg2 = (await api("GET", "/api/config")).json.data;
+    assert.equal(cfg2.freeTier.maxMotors, 7);
+    assert.equal(cfg2.freeTier.canGenerateOrcamento, true);
+    assert.equal(cfg2.freeTier.canRegisterMotors, false);
+    assert.deepEqual(cfg2.freeFeatures.abrirFicha, { mode: "limite", perDay: 2 });
+
+    // freeTier e freeFeatures juntos: a escolha da função vale sobre o booleano mandado junto.
+    const junto = { freeTier: { maxMotors: 3, canGenerateLaudo: true }, freeFeatures: { laudo: { mode: "pago" } } };
+    assert.equal((await api("POST", "/api/config", { token: adm, corpo: junto })).status, 200);
+    const cfg3 = (await api("GET", "/api/config")).json.data;
+    assert.equal(cfg3.freeTier.maxMotors, 3);
+    assert.equal(cfg3.freeTier.canGenerateLaudo, false);
+    assert.deepEqual(cfg3.freeFeatures.laudo, { mode: "pago" });
+  } finally {
+    await AppConfig.updateOne(
+      { key: "settings" },
+      { $unset: { freeFeatures: 1 }, $set: { "freeTier.canEditMotors": true, "freeTier.canGeneratePDF": false, "freeTier.canGenerateOrcamento": false, "freeTier.canGenerateLaudo": false, "freeTier.canRegisterMotors": true, "freeTier.maxMotors": 3 } }
+    );
+  }
+});
+
+test("uso por dia: conta, não conta a mesma ficha de novo, para no limite; pago e livre não contam", async () => {
+  await UsoDiario.createIndexes();
+  await AppConfig.updateOne({ key: "settings" }, { $set: { "freeFeatures.abrirFicha": { mode: "limite", perDay: 2 }, "freeFeatures.calcular": { mode: "limite", perDay: 1 } } });
+  await User.create({ uid: "erin", email: "erin@t.com" });
+  const t = fb("erin", "erin@t.com");
+  const usar = (recurso, item) => api("POST", `/api/v2/uso/${recurso}`, { token: t, corpo: item ? { item } : {} });
+  try {
+    assert.equal((await api("POST", "/api/v2/uso/abrirFicha", {})).status, 401);
+    assert.equal((await usar("naoExiste")).status, 400);
+
+    let r = await usar("abrirFicha", "f1");
+    assert.deepEqual([r.status, r.json.modo, r.json.limite, r.json.usados], [200, "limite", 2, 1]);
+    r = await usar("abrirFicha", "f1"); // a mesma ficha no mesmo dia
+    assert.deepEqual([r.status, r.json.usados, r.json.jaContado], [200, 1, true]);
+    r = await usar("abrirFicha", "f2");
+    assert.deepEqual([r.status, r.json.usados], [200, 2]);
+    r = await usar("abrirFicha", "f3");
+    assert.deepEqual([r.status, r.json.codigo, r.json.recurso, r.json.limite, r.json.usados], [403, "LIMITE_DIARIO", "abrirFicha", 2, 2]);
+    r = await usar("abrirFicha", "f2"); // já aberta hoje continua abrindo
+    assert.equal(r.status, 200);
+
+    // Sem item: cada uso conta.
+    assert.equal((await usar("calcular")).status, 200);
+    assert.equal((await usar("calcular")).json.codigo, "LIMITE_DIARIO");
+
+    // Pago (laudo, padrão do freeTier) e livre (induzido) não contam.
+    r = await usar("laudo");
+    assert.deepEqual([r.status, r.json.codigo, r.json.recurso], [403, "RECURSO_PAGO", "laudo"]);
+    r = await usar("induzido");
+    assert.deepEqual([r.status, r.json.modo], [200, "livre"]);
+
+    const me = (await api("GET", "/api/v2/me", { token: t })).json;
+    assert.deepEqual(me.recursos.abrirFicha, { modo: "limite", porDia: 2, usadosHoje: 2 });
+    assert.equal(await UsoDiario.countDocuments({ uid: "erin" }), 2);
+
+    // Quem paga e o admin usam sem contar.
+    await Subscription.create({ uid: "erin", status: "active", plan: "monthly", endDate: new Date("2099-01-01") });
+    r = await usar("abrirFicha", "f9");
+    assert.deepEqual([r.status, r.json.modo], [200, "livre"]);
+    r = await api("POST", "/api/v2/uso/laudo", { token: fb("adm", "adm@t.com"), corpo: {} });
+    assert.deepEqual([r.status, r.json.modo], [200, "livre"]);
+    assert.equal((await UsoDiario.findOne({ uid: "erin", recurso: "abrirFicha" }).lean()).total, 2);
+  } finally {
+    await AppConfig.updateOne({ key: "settings" }, { $unset: { freeFeatures: 1 } });
+    await Subscription.deleteMany({ uid: "erin" });
+    await UsoDiario.deleteMany({});
+  }
 });

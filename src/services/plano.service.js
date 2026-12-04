@@ -9,7 +9,9 @@ import Subscription from "../models/Subscription.js";
 import AppConfig from "../models/AppConfig.js";
 import Motor from "../models/Motor.js";
 import Funcionario from "../models/Funcionario.js";
+import UsoDiario from "../models/UsoDiario.js";
 import { calcularEstadoPlano, normalizarTier, PADRAO_FREE, PADRAO_PAGO } from "../utils/planoUtils.js";
+import { CHAVES_RECURSO, diaDeHoje, modosDoPlanoGratis } from "../constants/recursos.js";
 
 const DIA_MS = 24 * 60 * 60 * 1000;
 
@@ -112,6 +114,24 @@ export async function obterContexto(uid, usuarioDoc = null, agora = new Date()) 
   const tier = usaPago ? tierPago : tierFree;
 
   const permissoes = admin ? { ...TODAS_LIBERADAS } : mapearPermissoes(tier, false);
+
+  // Funções do plano gratuito (livre, pago ou por dia). Quem paga, testa ou é admin usa tudo.
+  const modosGratis = modosDoPlanoGratis(tierFree, cfg?.freeFeatures);
+  // Excluir tem escolha própria desde a lista completa (sem escolha, segue "editar", como antes).
+  if (!admin && !usaPago) permissoes.excluirMotores = modosGratis.excluirMotores.modo !== "pago";
+  let recursos;
+  if (usaPago) {
+    recursos = Object.fromEntries(CHAVES_RECURSO.map((k) => [k, { modo: "livre" }]));
+  } else {
+    const comLimite = CHAVES_RECURSO.filter((k) => modosGratis[k].modo === "limite");
+    const usos = comLimite.length
+      ? await UsoDiario.find({ uid, dia: diaDeHoje(agora), recurso: { $in: comLimite } }).select("recurso total").lean()
+      : [];
+    const usado = Object.fromEntries(usos.map((u) => [u.recurso, u.total]));
+    recursos = Object.fromEntries(
+      CHAVES_RECURSO.map((k) => [k, modosGratis[k].modo === "limite" ? { ...modosGratis[k], usadosHoje: usado[k] ?? 0 } : { ...modosGratis[k] }])
+    );
+  }
   const usados = await Motor.countDocuments({ uid });
   const maxBruto = admin ? "unlimited" : tier.maxMotors;
   const maximo = maxBruto === "unlimited" || maxBruto === null || maxBruto === undefined ? null : Number(maxBruto);
@@ -129,6 +149,10 @@ export async function obterContexto(uid, usuarioDoc = null, agora = new Date()) 
     admin,
     papel,
     user,
+    usaPago,
+    recursos,
+    // Só para o admin: como está o plano gratuito, para a tela de funções pagas.
+    recursosPlanoGratis: admin ? modosGratis : undefined,
     usuario: {
       uid,
       email: user?.email ?? null,
@@ -145,8 +169,8 @@ export async function obterContexto(uid, usuarioDoc = null, agora = new Date()) 
 
 /** Resposta pública de GET /v2/me (sem campos internos). */
 export function paraRespostaMe(ctx) {
-  const { usuario, plano, permissoes, limites, app } = ctx;
-  return { usuario, plano, permissoes, limites, app };
+  const { usuario, plano, permissoes, limites, app, recursos, recursosPlanoGratis } = ctx;
+  return { usuario, plano, permissoes, limites, recursos, app, ...(recursosPlanoGratis ? { recursosPlanoGratis } : {}) };
 }
 
 /**
@@ -161,6 +185,16 @@ export function negarSemPermissao(res, ctx, chave) {
     permissao: chave,
     message: "Seu plano não inclui este recurso.",
   });
+  return true;
+}
+
+/**
+ * 403 RECURSO_PAGO quando a função é paga (sem acessos por dia) para quem não paga. Retorna true se respondeu.
+ * As funções com acessos por dia são contadas em POST /v2/uso, antes de usar.
+ */
+export function negarRecursoPago(res, ctx, chave) {
+  if (ctx.admin || ctx.usaPago || ctx.recursos?.[chave]?.modo !== "pago") return false;
+  res.status(403).json({ success: false, codigo: "RECURSO_PAGO", recurso: chave, message: "Esta função faz parte do plano pago." });
   return true;
 }
 
