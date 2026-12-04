@@ -53,6 +53,8 @@ const appConfigSchema = new mongoose.Schema({
   general: {
     appName: { type: String, default: 'Onze Motores' },
     maintenanceMode: { type: Boolean, default: false },
+    // Texto da tela "Em manutenção" (app 2.0). Vazio = o app usa a frase padrão. Aditivo: doc antigo fica vazio.
+    maintenanceMessage: { type: String, default: '', maxlength: 300, trim: true },
     forceUpdate: { type: Boolean, default: false },
     minVersion: { type: String, default: '1.0.0' },
     blockMotorsForFree: { type: Boolean, default: false },

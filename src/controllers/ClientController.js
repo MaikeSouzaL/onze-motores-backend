@@ -1,4 +1,5 @@
 import Client from "../models/Client.js";
+import { regexContem } from "../utils/seguranca.js";
 
 /**
  * @desc    Listar clientes do usuário
@@ -15,7 +16,7 @@ export const getClients = async (req, res) => {
     const query = { uid };
 
     if (nome) {
-      query.nome = { $regex: nome, $options: "i" };
+      query.nome = regexContem(nome);
     }
 
     const clients = await Client.find(query).sort({ nome: 1 });

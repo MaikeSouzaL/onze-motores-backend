@@ -1,0 +1,58 @@
+import mongoose from "mongoose";
+
+/**
+ * Acervo de referência (motores de catálogo/fichas de fábrica) — coleção própria "acervomotors".
+ * Populado por `npm run seed:acervo` a partir de data/acervo-motores.json.
+ * Somente leitura para a API; nenhum documento de usuário é tocado.
+ */
+const acervoSchema = new mongoose.Schema(
+  {
+    chave: { type: String, required: true, unique: true }, // chave estável (hash do registro)
+    seedVersao: { type: String, index: true }, // "gerado" do arquivo de origem
+
+    marca: String, // m
+    tipo: String, // m | t | ? (monofásico / trifásico / desconhecido)
+    fase: Number, // 1 | 3 | null (derivado de tipo)
+    aplicacao: String, // a
+    potenciaCv: Number, // cv
+    potenciaCvTexto: String, // cvt
+    potenciaKw: Number, // kw
+    polos: Number, // p
+    tensao: String, // v
+    frequencia: Number, // hz
+    carcaca: String, // c
+    ranhuras: Number, // z
+    diametroInterno: Number, // di (mm)
+    diametroExterno: Number, // de
+    diametroRotor: Number, // dr
+    comprimento: Number, // l (mm)
+    capacitor: String, // cap
+    codigo: String, // cod
+    esquemaCodigo: String, // esq
+    correnteNominal: Number, // in
+    correnteVazio: Number, // io
+    rpm: Number,
+    cabos: mongoose.Schema.Types.Mixed, // cab
+    confiabilidade: String, // cf: a | m | b | t
+    estimados: [String], // nom
+    avisos: [String], // av
+    textoOcr: String, // tt
+    arquivoOrigem: String, // arq
+    pagina: Number, // pag
+    relacionados: [String], // ds
+    hashOrigem: String, // th
+    enrolamentos: [mongoose.Schema.Types.Mixed], // e[]
+
+    busca: String, // texto normalizado (sem acento, minúsculo) para busca "contém"
+  },
+  { timestamps: true, collection: "acervomotors" }
+);
+
+acervoSchema.index({ marca: 1 });
+acervoSchema.index({ polos: 1, ranhuras: 1 });
+acervoSchema.index({ fase: 1 });
+acervoSchema.index({ potenciaCv: 1 });
+acervoSchema.index({ diametroInterno: 1, comprimento: 1 });
+acervoSchema.index({ marca: 1, potenciaCv: 1 });
+
+export default mongoose.model("AcervoMotor", acervoSchema);

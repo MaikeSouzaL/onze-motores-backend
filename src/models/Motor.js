@@ -68,6 +68,50 @@ const motorSchema = new mongoose.Schema(
       backgroundColor: { type: String },
     },
 
+    // Bobinagem estruturada (OPCIONAL, aditivo). Os campos de texto legados acima
+    // continuam sendo a fonte para o app antigo; o app novo desenha a partir deste bloco.
+    bobinagem: {
+      type: new mongoose.Schema(
+        {
+          fases: { type: Number, enum: [1, 3] },
+          polos: { type: Number, min: 2, max: 48 },
+          ranhuras: { type: Number, min: 1, max: 400 },
+          camadas: { type: String, enum: ["unica", "dupla", "mista"] },
+          tipoEnrolamento: { type: String, trim: true, maxlength: 40 }, // ex.: imbricado, concentrico, polos
+          passos: [{ type: Number }], // ex.: [6, 8, 10, 12] (o "x" de 1:x)
+          espiras: [{ type: Number }],
+          fios: [
+            {
+              _id: false,
+              quantidade: { type: Number, min: 1 },
+              awg: { type: Number },
+              mm: { type: Number },
+            },
+          ],
+          ligacao: { type: String, trim: true, maxlength: 60 },
+          gruposPorFase: { type: Number },
+          bobinasPorGrupo: { type: Number },
+          auxiliar: {
+            passos: [{ type: Number }],
+            espiras: [{ type: Number }],
+            fios: [
+              {
+                _id: false,
+                quantidade: { type: Number, min: 1 },
+                awg: { type: Number },
+                mm: { type: Number },
+              },
+            ],
+            capacitor: { type: String, trim: true, maxlength: 60 },
+          },
+          origem: { type: String, enum: ["manual", "acervo"] },
+          acervoId: { type: String },
+        },
+        { _id: false }
+      ),
+      required: false,
+    },
+
     // Metadados
     observacoes: { type: String },
     versao: { type: Number, default: 1 },

@@ -1,4 +1,6 @@
 import Motor from "../models/Motor.js";
+import Favorite from "../models/Favorite.js";
+import { regexContem } from "../utils/seguranca.js";
 import User from "../models/User.js";
 import { getUserPermissions } from "../utils/permissionUtils.js";
 import {
@@ -13,7 +15,7 @@ import { uploadPdfToDrive, deleteFileFromDrive } from "../services/googleDrive.s
  */
 export const countMotors = async (req, res) => {
   try {
-    const { uid } = req.query;
+    const uid = req.query.uid || req.user?.uid;
 
     if (!uid) {
       return res
@@ -58,7 +60,7 @@ export const countMotors = async (req, res) => {
  */
 export const getMotors = async (req, res) => {
   try {
-    const { uid } = req.query; // Temporariamente pegando UID da query até implementar middleware JWT
+    const uid = req.query.uid || req.user?.uid; // Temporariamente pegando UID da query até implementar middleware JWT
 
     if (!uid) {
       return res
@@ -92,12 +94,13 @@ export const getMotors = async (req, res) => {
     const query = {};
 
     // Aplicar filtros se existirem
-    if (marca) query.marca = { $regex: marca, $options: "i" };
-    if (modelo) query.modelo = { $regex: modelo, $options: "i" };
-    if (pacote) query.pacote = pacote;
-    if (diametro) query.diametro = diametro;
-    if (canal) query.canal = canal; // Ranhuras
-    if (voltagem) query.voltagem = { $regex: voltagem, $options: "i" };
+    // D-128: texto do usuário é escapado antes de virar RegExp; valores exatos só como string
+    if (marca) query.marca = regexContem(marca);
+    if (modelo) query.modelo = regexContem(modelo);
+    if (pacote) query.pacote = String(pacote);
+    if (diametro) query.diametro = String(diametro);
+    if (canal) query.canal = String(canal); // Ranhuras
+    if (voltagem) query.voltagem = regexContem(voltagem);
 
     // Excluir campos pesados da listagem para evitar erro de rede (payload muito grande)
     // Mantemos fotosMotorUrls pois cada motor tem poucas fotos e são apenas URLs curtas
@@ -143,7 +146,11 @@ export const getMotors = async (req, res) => {
  */
 export const createMotor = async (req, res) => {
   try {
-    const motorData = req.body;
+    const motorData = { ...req.body };
+    if (req.user && !motorData.uid) motorData.uid = req.user.uid;
+    // Campos controlados pelo servidor não vêm do cliente
+    delete motorData._id;
+    delete motorData.id;
 
     // Validação básica
     if (!motorData.uid) {
@@ -160,6 +167,8 @@ export const createMotor = async (req, res) => {
       if (config && config.canRegisterMotors === false) {
         return res.status(403).json({
           success: false,
+          codigo: "PLANO_SEM_PERMISSAO",
+          permissao: "cadastrarMotores",
           message: "Seu plano atual não permite cadastrar novos motores.",
         });
       }
@@ -172,6 +181,8 @@ export const createMotor = async (req, res) => {
         if (currentCount >= limit) {
           return res.status(403).json({
             success: false,
+            codigo: "LIMITE_MOTORES",
+            maximo: limit,
             message: `Limite de motores atingido (${limit}). Faça upgrade para cadastrar mais.`,
           });
         }
@@ -201,8 +212,9 @@ export const createMotor = async (req, res) => {
 export const updateMotor = async (req, res) => {
   try {
     const { id } = req.params;
-    const updateData = req.body;
-    const requestUid = req.query.uid || req.body.requestUid || req.body.uid; // Quem está pedindo
+    // D-001: o dono não pode ser alterado por esta rota (impede transferir o motor)
+    const { uid: _uidIgnorado, requestUid: _r, _id: _i, id: _id2, createdAt: _c, updatedAt: _u, ...updateData } = req.body || {};
+    const requestUid = req.user?.uid || req.query.uid || req.body.requestUid || req.body.uid; // Quem está pedindo
 
     if (!requestUid) {
       return res
@@ -266,7 +278,7 @@ export const updateMotor = async (req, res) => {
 export const deleteMotor = async (req, res) => {
   try {
     const { id } = req.params;
-    const requestUid = req.query.uid || req.body.uid; // Quem está pedindo
+    const requestUid = req.user?.uid || req.query.uid || req.body?.uid; // Quem está pedindo
 
     if (!requestUid) {
       return res
@@ -300,6 +312,8 @@ export const deleteMotor = async (req, res) => {
     }
 
     await Motor.findByIdAndDelete(id);
+    // Limpa favoritos órfãos (F-26)
+    await Favorite.deleteMany({ motorId: existingMotor._id }).catch(() => {});
 
     res.status(200).json({
       success: true,
@@ -317,7 +331,7 @@ export const deleteMotor = async (req, res) => {
 export const getMotorById = async (req, res) => {
   try {
     const { id } = req.params;
-    const { uid } = req.query;
+    const uid = req.query.uid || req.user?.uid;
 
     if (!uid) {
       return res
@@ -494,12 +508,20 @@ export const suggestSimilarMotors = async (req, res) => {
         });
     }
 
+    if (!motorData || typeof motorData !== "object") {
+      return res
+        .status(400)
+        .json({ success: false, message: "motorData obrigatório" });
+    }
+
     // Construir query de similaridade
     const query = {};
+    // Usuário comum só compara com os próprios motores (salvo se o plano libera o catálogo)
+    if (!isAdmin && !(config && config.canOnlySeeOwnMotors === false)) query.uid = uid;
 
     // Critérios de similaridade (em ordem de importância)
     if (motorData.marca) {
-      query.marca = new RegExp(motorData.marca, "i");
+      query.marca = regexContem(motorData.marca);
     }
 
     if (motorData.potenciaCV) {
@@ -514,7 +536,7 @@ export const suggestSimilarMotors = async (req, res) => {
     }
 
     if (motorData.tipo) {
-      query.tipo = new RegExp(motorData.tipo, "i");
+      query.tipo = regexContem(motorData.tipo);
     }
 
     // Se não houver critérios, retornar vazio
@@ -627,6 +649,7 @@ export const getSimilarMotors = async (req, res) => {
     const query = {
       _id: { $ne: id }, // Excluir o próprio motor
     };
+    if (!isAdmin && !(config && config.canOnlySeeOwnMotors === false)) query.uid = uid;
 
     if (referenceMotor.marca) {
       query.marca = referenceMotor.marca;
@@ -745,7 +768,7 @@ export const uploadMotorPdf = async (req, res) => {
 export const deleteMotorPdf = async (req, res) => {
   try {
     const { id } = req.params;
-    const { uid } = req.query;
+    const uid = req.query.uid || req.user?.uid;
 
     if (!uid) {
       return res.status(400).json({

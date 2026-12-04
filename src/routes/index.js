@@ -28,6 +28,9 @@ import savedSchemaRoutes from "./savedSchemaRoutes.js";
 import funcionarioRoutes from "./funcionarioRoutes.js";
 import clientRoutes from "./clientRoutes.js";
 import exportRoutes from "./exportRoutes.js";
+import v2Routes from "./v2/index.js";
+import { exigirAdmin } from "../middleware/auth.js";
+import { limiteBackup } from "../middleware/hardening.js";
 
 // Importar rotas de backup (CommonJS)
 import { createRequire } from "module";
@@ -57,11 +60,15 @@ router.get("/health", (req, res) => {
   });
 });
 
-// Admin
+// Admin (D-006): TODAS as rotas /admin/* exigem login + papel admin, nos dois modos
+router.use("/admin", exigirAdmin);
 router.use("/admin", adminRoutes);
 
 // Rotas de Backup (Admin)
-router.use("/admin/backup", backupRoutes);
+router.use("/admin/backup", limiteBackup, backupRoutes);
+
+// API nova (app redesenhado): sempre exige token
+router.use("/v2", v2Routes);
 
 // Configurações Globais
 router.use("/config", configRoutes);
@@ -108,18 +115,5 @@ router.use("/notifications", notificationRoutes);
 
 // Rotas de notificações in-app (histórico, leitura, etc)
 router.use("/in-app-notifications", inAppNotificationRoutes);
-
-// Log das rotas registradas
-console.log("✅ Rotas registradas:");
-console.log("  - POST /api/stripe/create-checkout-session");
-console.log("  - POST /api/stripe/cancel-subscription");
-console.log(
-  "  - POST /api/stripe/webhook (registrada diretamente no server.js)",
-);
-console.log("  - POST /api/notifications/register-token");
-console.log("  - POST /api/notifications/send-test");
-console.log("  - ALL  /api/clients");
-console.log("  - ALL  /api/funcionarios");
-console.log("  - ALL  /api/termos");
 
 export default router;

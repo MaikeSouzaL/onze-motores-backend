@@ -1,6 +1,7 @@
 import Motor from '../models/Motor.js';
 import User from '../models/User.js';
 import Favorite from '../models/Favorite.js';
+import { regexContem } from '../utils/seguranca.js';
 import { getUserPermissions } from '../utils/permissionUtils.js';
 
 /**
@@ -9,7 +10,7 @@ import { getUserPermissions } from '../utils/permissionUtils.js';
  */
 export const exportMotorsToCSV = async (req, res) => {
   try {
-    const { uid } = req.query;
+    const uid = req.query.uid || req.user?.uid;
 
     if (!uid) {
       return res.status(400).json({ success: false, message: 'UID obrigatório' });
@@ -20,9 +21,11 @@ export const exportMotorsToCSV = async (req, res) => {
 
     // Buscar motores conforme permissão
     let query = {};
-    if (!isAdmin && config?.paidTier?.canOnlySeeOwnMotors) {
-      query.uid = uid;
+    // D-010: exporta somente os motores do próprio usuário (admin exporta tudo)
+    if (!isAdmin && config && config.canViewMotors === false) {
+      return res.status(403).json({ success: false, message: 'Seu plano não permite exportar motores.' });
     }
+    if (!isAdmin) query.uid = uid;
 
     const motors = await Motor.find(query).sort({ criadoEm: -1 });
 
@@ -139,7 +142,7 @@ export const exportMotorsToCSV = async (req, res) => {
  */
 export const exportMotorsBackup = async (req, res) => {
   try {
-    const { uid } = req.query;
+    const uid = req.query.uid || req.user?.uid;
 
     if (!uid) {
       return res.status(400).json({ success: false, message: 'UID obrigatório' });
@@ -193,7 +196,8 @@ export const exportMotorsBackup = async (req, res) => {
  */
 export const exportMotorsReport = async (req, res) => {
   try {
-    const { uid, filters, includeFields, groupBy } = req.body;
+    const { filters, includeFields, groupBy } = req.body;
+    const uid = req.body.uid || req.user?.uid;
 
     if (!uid) {
       return res.status(400).json({ success: false, message: 'UID obrigatório' });
@@ -204,17 +208,19 @@ export const exportMotorsReport = async (req, res) => {
 
     // Construir query baseada nos filtros
     let query = {};
-    if (!isAdmin && config?.paidTier?.canOnlySeeOwnMotors) {
-      query.uid = uid;
+    // D-010: exporta somente os motores do próprio usuário (admin exporta tudo)
+    if (!isAdmin && config && config.canViewMotors === false) {
+      return res.status(403).json({ success: false, message: 'Seu plano não permite exportar motores.' });
     }
+    if (!isAdmin) query.uid = uid;
 
     // Aplicar filtros customizados
     if (filters) {
-      if (filters.marca) query.marca = new RegExp(filters.marca, 'i');
-      if (filters.modelo) query.modelo = new RegExp(filters.modelo, 'i');
+      if (filters.marca) query.marca = regexContem(filters.marca);
+      if (filters.modelo) query.modelo = regexContem(filters.modelo);
       if (filters.voltagem) query.voltagem = filters.voltagem;
       if (filters.potenciaCV) query.potenciaCV = filters.potenciaCV;
-      if (filters.tipo) query.tipo = new RegExp(filters.tipo, 'i');
+      if (filters.tipo) query.tipo = regexContem(filters.tipo);
     }
 
     const motors = await Motor.find(query).sort({ criadoEm: -1 });
@@ -267,7 +273,7 @@ export const exportMotorsReport = async (req, res) => {
  */
 export const exportMotorsStats = async (req, res) => {
   try {
-    const { uid } = req.query;
+    const uid = req.query.uid || req.user?.uid;
 
     if (!uid) {
       return res.status(400).json({ success: false, message: 'UID obrigatório' });
@@ -277,9 +283,11 @@ export const exportMotorsStats = async (req, res) => {
     const { isAdmin, config } = await getUserPermissions(uid);
 
     let query = {};
-    if (!isAdmin && config?.paidTier?.canOnlySeeOwnMotors) {
-      query.uid = uid;
+    // D-010: exporta somente os motores do próprio usuário (admin exporta tudo)
+    if (!isAdmin && config && config.canViewMotors === false) {
+      return res.status(403).json({ success: false, message: 'Seu plano não permite exportar motores.' });
     }
+    if (!isAdmin) query.uid = uid;
 
     const motors = await Motor.find(query);
 

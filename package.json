@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test --test-force-exit \"test/*.test.js\"",
+    "seed:acervo": "node scripts/seedAcervo.js"
   },
   "keywords": [
     "stripe",
@@ -30,6 +31,7 @@
     "mongoose": "^9.1.1",
     "node-cron": "^3.0.3",
     "pdf-lib": "^1.17.1",
+    "puppeteer": "^10.4.0",
     "stripe": "^14.21.0"
   },
   "devDependencies": {

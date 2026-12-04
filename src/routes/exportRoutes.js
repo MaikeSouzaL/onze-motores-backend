@@ -6,7 +6,10 @@ import {
   exportMotorsStats
 } from '../controllers/exportController.js';
 
+import { limiteExport } from '../middleware/hardening.js';
+
 const router = express.Router();
+router.use(limiteExport);
 
 // CSV Export
 router.get('/motors/csv', exportMotorsToCSV);

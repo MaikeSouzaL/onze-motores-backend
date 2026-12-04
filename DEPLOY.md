@@ -1,0 +1,95 @@
+# Deploy do backend Onze Motores (redesign 2.0)
+
+Este documento descreve o que mudou para publicar o backend endurecido e com a API `/api/v2`.
+O processo de deploy continua o mesmo: `npm start`, variável `PORT`, Dockerfile, `deploy-ubuntu.sh`,
+`ecosystem*.json`, confs do nginx e o export da Vercel seguem funcionando sem alteração.
+
+## 1. Variáveis de ambiente novas
+
+Todas têm padrão seguro. Nenhuma é obrigatória para o servidor subir, mas
+`FIREBASE_PROJECT_ID` é necessária para aceitar o login do app novo.
+
+| Variável | Padrão | Para que serve |
+|---|---|---|
+| `AUTH_MODO` | `transicao` | `transicao` atende também requisições sem token (apenas registra em log); `estrito` exige token (401). |
+| `FIREBASE_PROJECT_ID` | vazio (verificação Firebase desligada, aviso no log) | Id do projeto **Firebase** em que o app faz login: `onzemotoresapp-93848` (o `projectId` de `src/services/firebaseConnecton.ts` do app). **Não** use `apponzemotores`: esse é o projeto do Google Cloud das credenciais do Drive, e com ele todo login do app novo dá 401. Se o valor estiver errado, o log mostra `[AUTH] AVISO: chegou ID token do projeto Firebase ...`. |
+| `AUTH_ACEITAR_LEGADO` | `1` em transição, `0` em estrito | Aceita o JWT antigo (assinado com `JWT_SECRET`). |
+| `AUTH_ADMIN_LEGADO` | `0` | Se `1`, um JWT legado sem prova de identidade pode ser admin. Só ligar se as telas admin do app antigo ainda precisarem. |
+| `CORS_ORIGENS` | vazio (comportamento antigo: qualquer origem) | Lista separada por vírgula. Defina em produção. |
+| `TRUST_PROXY` | `1` | Número de proxies confiáveis para pegar o IP real (limite de taxa). |
+| `JSON_LIMITE_LEGADO` | `25mb` | Limite do corpo JSON das rotas antigas. `/api/v2` usa `1mb`; `/api/v2/arquivos` usa `22mb`. |
+| `CONFIG_PERMITE_API` | `0` | Se `1`, `POST /config` pode alterar o bloco `api` (URLs). Por padrão ele é ignorado. |
+| `ERROS_DETALHADOS` | `0` | Se `1`, erros 5xx mostram a mensagem. Em produção deixe desligado. |
+| `RATE_LIMIT_DESLIGADO` | `0` | `1` desliga o limite de taxa (use só em testes). |
+| `RATE_LIMIT_AUTH`, `_PDF`, `_EXPORT`, `_BACKUP`, `_UPLOAD` | 30, 20, 15, 5, 40 por minuto | Ajuste fino do limite por IP. |
+| `PDF_MAX_CONCORRENTES` | `2` | PDFs renderizados ao mesmo tempo. |
+| `PDF_TIMEOUT_MS` | `45000` | Tempo máximo de uma renderização de PDF. |
+| `BACKUP_DESLIGADO` | vazio (backup diário às 3h ligado) | **Não definir em produção.** `1` desliga o backup diário para o Drive numa cópia local do banco. |
+| `ARMAZENAMENTO` | `drive` | **Não definir em produção.** `local` grava fotos e PDFs em disco em vez do Drive, só para desenvolvimento e QA no celular. Vale também para as rotas antigas (termos, motores, renomear PDF): nesse modo elas nunca enviam, renomeiam ou apagam arquivos no Drive real. Um id do Drive vindo de uma cópia do banco de produção é ignorado. |
+| `ARMAZENAMENTO_PASTA` | `./uploads-local` | Pasta do modo `local` (fica fora do git). |
+| `ARMAZENAMENTO_URL_BASE` | vazio | Endereço da API que o celular enxerga no modo `local` (ex.: `http://192.168.1.8:4882`), para as URLs das fotos. |
+
+Variáveis existentes que continuam iguais: `PORT`, `NODE_ENV`, `MONGODB_URI`, `JWT_SECRET`,
+`STRIPE_*`, `ALLOWED_ORIGINS` e as do Google Drive (`GOOGLE_DRIVE_*`, `DRIVE_*`).
+O armazenamento de arquivos do `/api/v2/arquivos` usa as mesmas credenciais do Drive; sem elas a rota
+responde 503 `ARMAZENAMENTO_INDISPONIVEL`.
+
+Dependência nova: `puppeteer` (já usado no servidor; agora declarado no `package.json`). Rode `npm ci`.
+
+## 2. Plano de virada (sem derrubar o app antigo)
+
+1. Publicar o backend com `AUTH_MODO=transicao` e `FIREBASE_PROJECT_ID=onzemotoresapp-93848`.
+   O app antigo continua funcionando; requisições sem token aparecem no log como `[AUTH:transicao] sem token válido`.
+   Confira no log, depois do primeiro login pelo app novo, que **não** aparece `[AUTH] AVISO: chegou ID token do projeto Firebase`.
+2. Rodar o seed do acervo (seção 3).
+3. Publicar o app novo (envia o ID token do Firebase em `Authorization: Bearer`).
+4. Forçar a atualização pelo `VersionApp` (`forcarAtualizacao` / `versaoMinima`, lidos em `GET /api/v2/app`).
+5. Quando o log não mostrar mais requisições sem token: `AUTH_MODO=estrito` e reiniciar.
+
+Em transição, com token presente o `uid` do corpo, da query ou da rota é comparado com o do token
+(403 se diferente; admin é isento). Em estrito o `uid` é injetado a partir do token.
+
+## 3. Seed do acervo
+
+O acervo (8216 motores) vem de `data/acervo-motores.json` e é gravado na coleção nova `acervomotors`.
+É idempotente (upsert por chave estável) e só toca essa coleção:
+
+```
+npm run seed:acervo              # cria/atualiza
+npm run seed:acervo -- --limpar  # também remove o que saiu do arquivo
+```
+
+Usa `MONGODB_URI` do ambiente. Rode no servidor depois do deploy e sempre que o arquivo mudar.
+Para o app novo, `GET /api/v2/acervo/pacote/versao` indica se o pacote mudou.
+
+## 4. nginx
+
+Os uploads do app novo chegam em base64 pelo JSON (até 15 MB de PDF = cerca de 20 MB). Use
+`client_max_body_size 30m;` (já presente em `nginx-onze-motores.conf`). Em `nginx-secure.conf` o valor é
+`10M`: suba para `30M` se o app novo enviar PDFs.
+
+## 5. Ações do dono (fora do código)
+
+- **D-007**: as credenciais do Google Drive estão embutidas no bundle do app antigo. Gere novas credenciais
+  e atualize o `.env` do servidor depois que o app antigo for desligado. Enquanto o app novo envia arquivos
+  pelo backend (`/api/v2/arquivos`), o app não precisa mais delas.
+- **D-017**: links das fotos continuam públicos. Links assinados ficam como evolução futura.
+- Telas administrativas do app antigo usam JWT legado sem prova. Com `AUTH_ADMIN_LEGADO=0` elas recebem 403;
+  atualize o app ou ligue `AUTH_ADMIN_LEGADO=1` temporariamente.
+- Defina `CORS_ORIGENS` e confirme `JWT_SECRET` forte.
+
+## 6. Compatibilidade
+
+- Docker, PM2 (`ecosystem*.json`), `deploy-ubuntu.sh` e o export da Vercel: sem mudanças. O `src/server.js` continua
+  exportando `getApp`; a montagem do app está em `src/app.js`.
+- Banco: só mudanças aditivas (campos opcionais e três coleções novas: `acervomotors`, `favoritoacervos`, `arquivos`).
+  Sem migração. `esquemaLigacao` não é lido nem alterado pela API nova.
+- Respostas das rotas antigas em `/api` mantêm o formato; muda apenas o acesso (401/403) e as validações (400).
+
+## 7. Testes
+
+```
+npm test
+```
+
+Usa o banco local `onze-motores-test` (apagado no fim), sem Stripe, Drive, push nem e-mail.

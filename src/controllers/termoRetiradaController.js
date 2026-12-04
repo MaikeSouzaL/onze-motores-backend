@@ -36,6 +36,8 @@ export const createTermo = async (req, res) => {
       console.warn("[TERMO] createTermo blocked by plan", { uid: data.uid });
       return res.status(403).json({
         success: false,
+        codigo: "PLANO_SEM_PERMISSAO",
+        permissao: "gerarPdf",
         message: "Seu plano não permite criar termos.",
       });
     }

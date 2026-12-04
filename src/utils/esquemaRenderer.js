@@ -1,3 +1,5 @@
+/** Escapa texto para SVG/HTML (F-18). */
+const escSvg = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 /**
  * Renderizador de esquema de ligação para SVG (backend)
  * Converte os dados do esquema em SVG que pode ser incluído no HTML/PDF
@@ -410,7 +412,7 @@ export function renderEsquemaToSVG(esquemaDados) {
         const midRad = (midAngle * Math.PI) / 180;
         const labelX = centerX + (radius + 20) * Math.cos(midRad);
         const labelY = centerY + (radius + 20) * Math.sin(midRad);
-        svg += `<text x="${labelX}" y="${labelY}" text-anchor="middle" font-size="12" fill="${color}">${label}</text>`;
+        svg += `<text x="${labelX}" y="${labelY}" text-anchor="middle" font-size="12" fill="${color}">${escSvg(label)}</text>`;
       }
     });
   }
@@ -442,7 +444,7 @@ export function renderEsquemaToSVG(esquemaDados) {
         // Bobina (retângulo)
         svg += `<rect x="${x - size/2}" y="${y - size/2}" width="${size}" height="${size}" stroke="${color}" stroke-width="2" fill="none" ${transform}/>`;
         if (label) {
-          svg += `<text x="${x}" y="${y + size + 12}" text-anchor="middle" font-size="10" fill="${color}">${label}</text>`;
+          svg += `<text x="${x}" y="${y + size + 12}" text-anchor="middle" font-size="10" fill="${color}">${escSvg(label)}</text>`;
         }
         break;
       
@@ -453,7 +455,7 @@ export function renderEsquemaToSVG(esquemaDados) {
           <line x1="${x + size/2}" y1="${y - size/3}" x2="${x + size/2}" y2="${y + size/3}" stroke="${color}" stroke-width="2"/>
         </g>`;
         if (label) {
-          svg += `<text x="${x}" y="${y + size}" text-anchor="middle" font-size="10" fill="${color}">${label}</text>`;
+          svg += `<text x="${x}" y="${y + size}" text-anchor="middle" font-size="10" fill="${color}">${escSvg(label)}</text>`;
         }
         break;
       
@@ -461,7 +463,7 @@ export function renderEsquemaToSVG(esquemaDados) {
         // Terminal (círculo)
         svg += `<circle cx="${x}" cy="${y}" r="${size/2}" stroke="${color}" stroke-width="2" fill="white" ${transform}/>`;
         if (label) {
-          svg += `<text x="${x}" y="${y + 4}" text-anchor="middle" font-size="10" fill="${color}" font-weight="bold">${label}</text>`;
+          svg += `<text x="${x}" y="${y + 4}" text-anchor="middle" font-size="10" fill="${color}" font-weight="bold">${escSvg(label)}</text>`;
         }
         break;
       

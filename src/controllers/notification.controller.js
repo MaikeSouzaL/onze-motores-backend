@@ -6,6 +6,7 @@
  * - (opcional) POST /api/notifications/send-test
  */
 
+import { Expo } from "expo-server-sdk";
 import {
   saveUserPushToken,
   sendPushNotificationToUser,
@@ -24,15 +25,7 @@ import {
  */
 export async function registerPushToken(req, res, next) {
   try {
-    console.log("📥 [BACKEND] Requisição de registro de token recebida");
     const { userId, expoPushToken, platform, deviceId } = req.body || {};
-    
-    console.log("📥 [BACKEND] Dados recebidos:", {
-      userId,
-      expoPushToken: expoPushToken ? `${expoPushToken.substring(0, 20)}...` : null,
-      platform,
-      deviceId,
-    });
 
     if (!userId || !expoPushToken) {
       console.log("❌ [BACKEND] Dados incompletos");
@@ -42,7 +35,13 @@ export async function registerPushToken(req, res, next) {
       });
     }
 
-    console.log("🔍 [BACKEND] Salvando token no Firestore...");
+    if (typeof userId !== "string" || !Expo.isExpoPushToken(expoPushToken)) {
+      return res.status(400).json({
+        success: false,
+        error: "userId ou expoPushToken inválido",
+      });
+    }
+
     const result = await saveUserPushToken({
       userId,
       expoPushToken,

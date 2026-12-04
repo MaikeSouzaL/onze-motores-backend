@@ -1,0 +1,137 @@
+# Novidades do backend (redesign 2.0)
+
+Resumo do que mudou e o contrato exato da nova API `/api/v2`. Para publicar, veja `DEPLOY.md`.
+
+## 1. Autenticação
+
+- `Authorization: Bearer <token>` aceita o **ID token do Firebase** (verificado sem service account, com os
+  certificados públicos do Google; confere aud, iss, exp, iat, sub) ou o **JWT legado**.
+- `req.user = {uid, email, role, via: 'firebase'|'legado', prova}`. O papel (`role`) sempre vem do banco.
+- `AUTH_MODO=transicao`: sem token a rota antiga ainda responde (e vai para o log); com token, o `uid` de
+  corpo/query/rota precisa ser o do token (403 se não; admin é isento).
+- `AUTH_MODO=estrito`: sem token 401, e o `uid` é injetado a partir do token.
+- Rotas de admin exigem admin nos dois modos. JWT legado sem prova de identidade não é admin (salvo `AUTH_ADMIN_LEGADO=1`).
+- Erros de autenticação: 401 `{success:false, codigo:'NAO_AUTENTICADO'|'TOKEN_INVALIDO'}`.
+- **Atenção ao publicar:** `FIREBASE_PROJECT_ID` tem de ser o projeto Firebase em que o app faz login, não o projeto
+  do Google Cloud das credenciais do Drive. Com o valor errado, todo login do app novo dá 401. Valor e sintoma no log
+  em `DEPLOY.md`.
+
+### POST /api/auth/google (contrato alterado)
+Corpo: `{idToken, ...}`. Com `idToken` válido, o uid/e-mail vêm do token e o corpo é ignorado.
+Resposta inclui `novo` (conta criada agora) e `verificado: true`. Sem `idToken` só funciona em transição
+(app antigo, `verificado: false`). Erros: 400 dados inválidos, 401 token recusado, 409 `CONTA_DIVERGENTE`
+(e-mail já existe com outro uid: impede sequestro por e-mail).
+
+## 2. API /api/v2
+
+Todas exigem login, exceto `GET /app`. Erros no formato `{success:false, codigo, message}`.
+
+### GET /api/v2/app (público)
+```json
+{ "manutencao": false, "versaoMinima": "2.0.0", "forcarAtualizacao": false, "bloquearMotoresGratis": false,
+  "mensagemManutencao": null }
+```
+`mensagemManutencao`: texto que o admin escreve (Admin › Sistema) para a tela de manutenção, ou `null` (o app usa o
+texto padrão). Fica em `AppConfig.general.maintenanceMessage` (campo novo, opcional, até 300 caracteres, padrão
+vazio), salvo pelo mesmo `POST /api/config` de antes. Configuração antiga sem o campo continua valendo.
+
+### GET /api/v2/me
+```json
+{
+  "usuario": { "uid": "...", "email": "...", "nome": "...", "foto": "...", "papel": "admin|dono|funcionario" },
+  "plano": { "tipo": "gratis|teste|mensal|anual",
+             "situacao": "gratis|teste|ativo|pagamento-pendente|vencido|cancelado",
+             "pago": false, "diasRestantesTeste": 0, "venceEm": null },
+  "permissoes": { "verMotores": true, "cadastrarMotores": true, "editarMotores": true, "excluirMotores": true,
+                  "gerarPdf": true, "orcamento": true, "laudo": true, "recibo": true, "garantia": true,
+                  "esquemas": true, "soMeusMotores": false, "admin": false },
+  "limites": { "motores": { "maximo": null, "usados": 0, "podeAdicionar": true } },
+  "app": { "manutencao": false, "versaoMinima": "...", "forcarAtualizacao": false, "bloquearMotoresGratis": false }
+}
+```
+`maximo: null` significa ilimitado. O estado do plano é calculado no servidor (vencidos deixam de valer).
+No primeiro acesso com ID token o usuário é criado; e-mail já existente com outro uid retorna 409 `CONTA_DIVERGENTE`.
+
+### Motores
+- `GET /api/v2/motores?q=&marca=&fase=1|3&polos=&ranhuras=&favoritos=1&mostrar=todos|meus|acervo&ordem=recentes|marca|potencia&pagina=1&limite=30` (limite máx. 100)
+  -> `{ meus:{total,itens}, acervo:{total,itens}, pagina, limite }`.
+  Cada item: `id, origem, faseTexto, fase (1|3), polos, ranhuras, potenciaCv, potenciaKw, potenciaKva,
+  tipo (motor|gerador), fotos, temDesenhoAntigo, favorito` mais os campos originais do motor.
+  `esquemaLigacao` nunca é devolvido (use `temDesenhoAntigo`).
+- `GET /api/v2/motores/:id` -> `{ motor }`
+- `POST /api/v2/motores` -> `{ motor }` (aceita `bobinagem` opcional)
+- `PUT /api/v2/motores/:id` -> `{ motor }`
+- `DELETE /api/v2/motores/:id` -> `{ ok: true }`
+
+`fase` é numérico (1 ou 3); `faseTexto` guarda o texto original do banco.
+Códigos: 400 `DADOS_INVALIDOS`, 403 (motor de outro usuário), 404.
+
+### Acervo
+- `GET /api/v2/acervo?q=&marca=&fase=&polos=&ranhuras=&favoritos=1&ordem=&pagina=&limite=` -> `{ total, itens, pagina, limite }` (ordem padrão: marca)
+- `GET /api/v2/acervo/:id` (id estável `a_<16 hex>`) -> `{ motor }`
+- `GET /api/v2/acervo/pacote/versao` -> `{ versao, total }`
+- `GET /api/v2/acervo/pacote` -> `{ versao, total, motores }`, com `ETag: "<versao>:<total>"`
+  (envie `If-None-Match` para receber 304) e gzip.
+
+### Favoritos
+- `GET /api/v2/favoritos` -> `{ motores:[ids], acervo:[ids] }`
+- `POST /api/v2/favoritos` corpo `{tipo:'motor'|'acervo', id}` -> mesma resposta
+- `DELETE /api/v2/favoritos/:tipo/:id` ou `DELETE /api/v2/favoritos?tipo=&id=` -> mesma resposta
+
+### Arquivos
+- `POST /api/v2/arquivos`
+  `{ base64, mime: 'image/jpeg'|'image/png'|'application/pdf', nome, finalidade: 'motor-placa'|'motor-foto'|'motor-pdf'|'cliente-foto'|'logo'|'assinatura'|'documento' }`
+  -> `{ id, url }`. O tipo é conferido pelos primeiros bytes (magic bytes). Limites: 6 MB imagem, 15 MB PDF.
+  Erros: 400 `DADOS_INVALIDOS|MIME_INVALIDO|BASE64_INVALIDO`, 413 `ARQUIVO_GRANDE`, 503 `ARMAZENAMENTO_INDISPONIVEL`
+  (Drive não configurado), 403 `PLANO_SEM_PERMISSAO`.
+- `DELETE /api/v2/arquivos/:id` -> `{ ok: true }`. O `:id` é o `_id` do registro ou o `driveId`.
+  Arquivo do app antigo (sem registro) só pode ser excluído se o usuário possuir um documento que referencie a URL
+  (Motor, `Empresa.logo` ou `Client.fotos`); senão 403.
+
+## 3. Limites do plano no servidor
+
+Escritas na v2 e as rotas existentes de PDF/documentos agora verificam o plano:
+- 403 `{ success:false, codigo:'PLANO_SEM_PERMISSAO', permissao:'<chave>' }`
+- 403 `{ success:false, codigo:'LIMITE_MOTORES', maximo:<n> }`
+- 429 `MUITAS_REQUISICOES` para o limite de taxa.
+
+## 4. Comportamentos alterados nas rotas antigas (`/api`)
+
+Formatos de resposta preservados. Mudanças:
+- Todas as ~95 rotas passam pela verificação de identidade (veja seção 1); o `uid` de outro usuário gera 403.
+- Chaves iniciadas por `$` e ids que não são texto retornam 400 (D-009). Buscas por texto escapam regex (D-128).
+- Assinaturas: não é possível se dar premium; `POST /subscriptions/status` é só admin; o trial usa os dias definidos no servidor.
+- Checkout do Stripe: preço e produto vêm do servidor (o `price` do cliente é descartado). O webhook segue com assinatura e corpo cru, sem token.
+- `PUT /motors/:id` não transfere mais o motor para outro uid. Export (CSV etc.) só traz os motores do próprio usuário (D-010).
+- `POST /config` só admin; o bloco `api` é ignorado (a menos que `CONFIG_PERMITE_API=1`).
+- PDFs: `/pdfs/render-html` exige login; as opções do cliente passam por lista branca, o Chromium roda sem JavaScript
+  e só carrega `data:` e imagens do Google por https (anti-SSRF).
+- HTML dos PDFs e SVG do esquema escapam texto do usuário (XSS).
+- Em produção, erros 5xx não vazam `error.message` (use `ERROS_DETALHADOS=1` para depurar).
+- Cabeçalhos de segurança, limite de taxa por IP e limite de corpo JSON por rota.
+- Com `ARMAZENAMENTO=local` (só desenvolvimento), as funções de Drive das rotas antigas (miniatura do termo, foto do
+  motor, PDF do motor, renomear e apagar PDF) gravam e apagam só em disco. Um id do Drive copiado de produção é
+  ignorado; renomear muda só o nome no banco. Em produção nada muda.
+- `PATCH /pdfs/:id/rename`: o nome é limpo no servidor (sem `\ / : * ? " < > |` nem caracteres de controle, espaços
+  juntados, até 150 caracteres). Nome que fica vazio depois da limpeza responde 400, como antes.
+- Etiquetas do motor (`tags`): o modelo sempre foi lista de texto, mas o app 1.x mandava objetos (`{label, bg, text}`),
+  que o Mongo recusava. A v2 aceita só texto (até 30, de até 40 letras) e a busca de `/v2/motores` acha por elas.
+  O PDF antigo do motor (`motorPDFHelper`, usado pelo 1.x) passou a ler os dois formatos, escapa o texto e não usa
+  mais a cor vinda do cliente dentro do `style` (antes um `bg` malicioso entrava no CSS).
+
+## 5. Rotas deixadas abertas
+
+Públicas mesmo em `estrito`: `GET /api`, `GET /api/health`, `GET /api/config`, `GET /api/satellites/version`,
+`GET /api/v2/app`, `POST /api/auth/google` (verifica o ID token por conta própria) e `POST /api/stripe/webhook`
+(verifica a assinatura do Stripe).
+Em `transicao`, todas as rotas antigas respondem sem token (com log `[AUTH:transicao]`), para o app antigo continuar funcionando.
+
+## 6. Pendências conhecidas
+
+- Login de funcionário com escopo por empresa (hoje só a permissão `soMeusMotores`).
+- Links assinados para fotos (D-017) e rotação das credenciais do Drive (D-007): ações do dono.
+
+## 7. Testes
+
+`npm test` (`node --test --test-force-exit "test/*.test.js"`): 47 testes, banco `onze-motores-test`, sem serviços externos.
+Última execução: 04/12/2026, 47 de 47.

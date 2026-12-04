@@ -31,6 +31,12 @@ export const config = {
 
   // JWT
   jwtSecret: process.env.JWT_SECRET || "dev_secret_key_123",
+
+  // Autenticação (ver DEPLOY.md)
+  // AUTH_MODO: "transicao" (padrão) | "estrito"
+  authModo: process.env.AUTH_MODO === "estrito" ? "estrito" : "transicao",
+  // ID do projeto Firebase (aud do ID token). Sem ele a verificação Firebase fica desligada.
+  firebaseProjectId: (process.env.FIREBASE_PROJECT_ID || "").trim(),
 };
 
 // Validação de configurações obrigatórias

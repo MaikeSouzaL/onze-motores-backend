@@ -1,7 +1,10 @@
 import express from 'express';
 import * as notificationController from '../controllers/notificationController.js';
 
+import { guardaParamUid } from '../middleware/auth.js';
+
 const router = express.Router();
+router.param('uid', guardaParamUid);
 
 // Listar notificações do usuário
 router.get('/:uid', notificationController.getUserNotifications);

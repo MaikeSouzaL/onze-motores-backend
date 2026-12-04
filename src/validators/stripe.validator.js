@@ -26,7 +26,7 @@ export const checkoutSessionSchema = Joi.object({
  * Middleware de validação para checkout
  */
 export function validateCheckoutRequest(req, res, next) {
-  const { error } = checkoutSessionSchema.validate(req.body, {
+  const { error, value } = checkoutSessionSchema.validate(req.body, {
     abortEarly: false,
     stripUnknown: true,
   });
@@ -44,6 +44,9 @@ export function validateCheckoutRequest(req, res, next) {
     });
   }
 
+  // Aplica o corpo validado: descarta price/useDynamicPricing e demais campos do cliente
+  // (userEmail é preservado abaixo, pois o app envia).
+  req.body = { ...value, userEmail: typeof req.body.userEmail === 'string' ? req.body.userEmail : undefined };
   next();
 }
 

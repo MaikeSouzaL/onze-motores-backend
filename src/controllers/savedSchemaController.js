@@ -1,3 +1,4 @@
+import { regexContem } from "../utils/seguranca.js";
 import SavedSchema from "../models/SavedSchema.js";
 
 const normalizeDashArray = (dashArray) => {
@@ -173,11 +174,12 @@ export const listSchemas = async (req, res) => {
 
     // Se houver busca, adicionar ao query
     if (search) {
+      const rx = regexContem(search);
       query.$or = [
-        { nome: { $regex: search, $options: "i" } },
-        { descricao: { $regex: search, $options: "i" } },
-        { modeloMotor: { $regex: search, $options: "i" } },
-        { tags: { $in: [new RegExp(search, "i")] } },
+        { nome: rx },
+        { descricao: rx },
+        { modeloMotor: rx },
+        { tags: { $in: [rx] } },
       ];
     }
 

@@ -13,6 +13,8 @@ import {
   deleteMotorPdf,
 } from '../controllers/motorController.js';
 
+import { limiteUpload } from '../middleware/hardening.js';
+
 const router = express.Router();
 
 router.get('/count', countMotors);
@@ -22,7 +24,7 @@ router.post('/suggest-similar', suggestSimilarMotors);
 router.get('/:id', getMotorById);
 router.get('/:id/similar', getSimilarMotors);
 router.post('/:id/duplicate', duplicateMotor);
-router.post('/:id/upload-pdf', uploadMotorPdf);
+router.post('/:id/upload-pdf', limiteUpload, uploadMotorPdf);
 router.delete('/:id/pdf', deleteMotorPdf);
 router.put('/:id', updateMotor);
 router.delete('/:id', deleteMotor);

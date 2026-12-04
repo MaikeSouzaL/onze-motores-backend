@@ -22,20 +22,18 @@ import { activateSubscription } from "../services/subscription.service.js";
  */
 export async function createCheckoutSession(req, res, next) {
   try {
-    console.log("📥 [CHECKOUT] Request recebido:", {
-      body: req.body,
-      headers: req.headers["content-type"],
-    });
+    console.log("[CHECKOUT] Requisição recebida para plano:", req.body?.planType);
 
-    let {
-      planType,
-      userId,
-      userEmail,
-      successUrl,
-      cancelUrl,
-      useDynamicPricing,
-      price,
-    } = req.body;
+    // D-008: preço e modo de precificação vêm SOMENTE do servidor (AppConfig).
+    // Qualquer "price" / "useDynamicPricing" enviado pelo cliente é ignorado.
+    let { planType, userId, userEmail, successUrl, cancelUrl } = req.body;
+    // Identidade vem do token quando houver.
+    if (req.user?.uid) {
+      userId = req.user.uid;
+      userEmail = req.user.email || userEmail;
+    }
+    let useDynamicPricing = false;
+    let price;
     const stripe = getStripeInstance();
     const isTestMode =
       (
@@ -52,36 +50,23 @@ export async function createCheckoutSession(req, res, next) {
       }`
     );
 
-    // Se useDynamicPricing ou price não foram enviados, buscar do banco de dados
-    if (useDynamicPricing === undefined || price === undefined) {
-      console.log(
-        "🔍 [CHECKOUT] Buscando configurações de preço do banco de dados..."
-      );
-      try {
-        const appSettings = await AppConfig.findOne({ key: "settings" });
-        if (appSettings && appSettings.pricing) {
-          if (useDynamicPricing === undefined) {
-            useDynamicPricing = appSettings.pricing.useDynamicPricing || false;
-            console.log(
-              `📊 [CHECKOUT] useDynamicPricing do DB: ${useDynamicPricing}`
-            );
-          }
-          if (price === undefined && useDynamicPricing) {
-            price =
-              planType === "monthly"
-                ? appSettings.pricing.monthly
-                : appSettings.pricing.annual;
-            console.log(
-              `💰 [CHECKOUT] Preço do DB: R$ ${price} para plano ${planType}`
-            );
-          }
+    try {
+      const appSettings = await AppConfig.findOne({ key: "settings" });
+      if (appSettings?.pricing) {
+        useDynamicPricing = appSettings.pricing.useDynamicPricing === true;
+        if (useDynamicPricing) {
+          price =
+            planType === "monthly"
+              ? appSettings.pricing.monthly
+              : appSettings.pricing.annual;
         }
-      } catch (error) {
-        console.warn(
-          "⚠️ [CHECKOUT] Erro ao buscar configurações do DB:",
-          error.message
-        );
       }
+    } catch (error) {
+      console.warn("[CHECKOUT] Erro ao buscar preço no banco, usando Price ID fixo:", error.message);
+    }
+    if (!(Number(price) > 0)) {
+      useDynamicPricing = false;
+      price = undefined;
     }
 
     // Obter dados do plano
@@ -405,6 +390,11 @@ export async function confirmSession(req, res, next) {
           success: false,
           error: "Não foi possível determinar o usuário",
         });
+    }
+
+    // A sessão só pode ser confirmada pelo dono (ou admin) quando há token.
+    if (req.user && req.user.role !== "admin" && derivedUserId !== req.user.uid) {
+      return res.status(403).json({ success: false, error: "Permissão negada" });
     }
 
     await activateSubscription({

@@ -36,3 +36,5 @@ build/
 # Firebase service account (NUNCA versionar)
 src/config/onzemotoresapp.json
 
+# arquivos do armazenamento local de desenvolvimento (ARMAZENAMENTO=local)
+uploads-local/

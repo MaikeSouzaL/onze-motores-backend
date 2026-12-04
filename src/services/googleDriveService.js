@@ -1,5 +1,6 @@
 import { google } from "googleapis";
 import { Readable } from "stream";
+import { armazenamentoLocal, obterProvedorArmazenamento, urlDoArquivo } from "./armazenamento.service.js";
 
 // Este serviço suporta Service Account OU OAuth2
 // Service Account (mais simples para backend):
@@ -63,6 +64,12 @@ export async function uploadImageBase64AsPublicFile({
   mimeType = "image/jpeg",
   folderId,
 }) {
+  // Desenvolvimento e QA (ARMAZENAMENTO=local): grava em disco, nunca no Drive real.
+  if (armazenamentoLocal()) {
+    const { id } = await obterProvedorArmazenamento().enviar({ buffer: Buffer.from(base64Data, "base64"), mime: mimeType, nome: fileName });
+    const url = urlDoArquivo(id);
+    return { fileId: id, url, webViewLink: url, webContentLink: url };
+  }
   const drive = getDriveClient();
   const effectiveFolderId =
     folderId ||
@@ -114,12 +121,16 @@ export async function uploadImageBase64AsPublicFile({
 
 export async function deleteDriveFile(fileId) {
   if (!fileId) return;
+  // Modo local: só apaga arquivo do disco local; id de Drive (dado copiado de produção) é ignorado.
+  if (armazenamentoLocal()) return obterProvedorArmazenamento().apagar(String(fileId));
   const drive = getDriveClient();
   await drive.files.delete({ fileId });
 }
 
 export async function renameDriveFile(fileId, newName) {
   if (!fileId || !newName) return;
+  // Modo local: o arquivo em disco não tem nome próprio; o nome novo fica só no banco.
+  if (armazenamentoLocal()) return;
   const drive = getDriveClient();
   await drive.files.update({
     fileId,

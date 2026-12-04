@@ -1,0 +1,80 @@
+/**
+ * API v2 (app redesenhado). TODAS as rotas, exceto GET /v2/app, exigem token válido
+ * nos dois modos de AUTH_MODO. Erros: { success:false, codigo, message }.
+ */
+import express from "express";
+import User from "../../models/User.js";
+import { exigirLogin } from "../../middleware/auth.js";
+import { limiteUpload } from "../../middleware/hardening.js";
+import { obterContexto } from "../../services/plano.service.js";
+import { me, appPublico } from "../../controllers/v2/me.js";
+import {
+  listarMotores,
+  obterMotor,
+  criarMotor,
+  atualizarMotor,
+  excluirMotor,
+} from "../../controllers/v2/motores.js";
+import { listarAcervo, obterAcervo, pacoteAcervo, versaoDoPacote } from "../../controllers/v2/acervo.js";
+import {
+  listarFavoritos,
+  adicionarFavorito,
+  removerFavoritoPorCaminho,
+  removerFavoritoPorQuery,
+} from "../../controllers/v2/favoritos.js";
+import { enviarArquivo, apagarArquivo } from "../../controllers/v2/arquivos.js";
+
+const router = express.Router();
+const assinc = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+// Público: estado do app (manutenção / atualização forçada) antes do login
+router.get("/app", assinc(appPublico));
+
+router.use(exigirLogin);
+
+/** Garante o registro do usuário (1º acesso com ID token Firebase) e carrega o contexto de plano. */
+router.use(
+  assinc(async (req, res, next) => {
+    let user = await User.findOne({ uid: req.user.uid }).lean();
+    if (!user && req.user.via === "firebase" && req.user.email) {
+      const porEmail = await User.findOne({ email: req.user.email }).select("_id").lean();
+      if (porEmail) {
+        return res.status(409).json({
+          success: false,
+          codigo: "CONTA_DIVERGENTE",
+          message: "Este e-mail já está associado a outra conta.",
+        });
+      }
+      user = (await User.create({ uid: req.user.uid, email: req.user.email, provider: "google" })).toObject();
+      req.user.role = "user";
+    }
+    if (!user) {
+      return res.status(404).json({ success: false, codigo: "USUARIO_NAO_ENCONTRADO", message: "Usuário não encontrado." });
+    }
+    req.ctx = await obterContexto(req.user.uid, user);
+    next();
+  })
+);
+
+router.get("/me", assinc(me));
+
+router.get("/motores", assinc(listarMotores));
+router.post("/motores", assinc(criarMotor));
+router.get("/motores/:id", assinc(obterMotor));
+router.put("/motores/:id", assinc(atualizarMotor));
+router.delete("/motores/:id", assinc(excluirMotor));
+
+router.get("/acervo", assinc(listarAcervo));
+router.get("/acervo/pacote/versao", assinc(versaoDoPacote));
+router.get("/acervo/pacote", assinc(pacoteAcervo));
+router.get("/acervo/:id", assinc(obterAcervo));
+
+router.get("/favoritos", assinc(listarFavoritos));
+router.post("/favoritos", assinc(adicionarFavorito));
+router.delete("/favoritos/:tipo/:id", assinc(removerFavoritoPorCaminho));
+router.delete("/favoritos", assinc(removerFavoritoPorQuery));
+
+router.post("/arquivos", limiteUpload, assinc(enviarArquivo));
+router.delete("/arquivos/:id", assinc(apagarArquivo));
+
+export default router;

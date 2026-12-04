@@ -1,0 +1,139 @@
+import zlib from "node:zlib";
+import AcervoMotor from "../../models/AcervoMotor.js";
+import FavoritoAcervo from "../../models/FavoritoAcervo.js";
+import { negarSemPermissao } from "../../services/plano.service.js";
+import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
+import { regexContem, escapeRegExp, normalizarTexto, inteiroLimitado } from "../../utils/seguranca.js";
+
+function erro(res, status, codigo, message, extra = {}) {
+  return res.status(status).json({ success: false, codigo, message, ...extra });
+}
+
+/** Filtro do Mongo para o acervo a partir dos filtros já saneados. */
+export function montarFiltroAcervo({ q, marca, fase, polos, ranhuras }, favoritosIds = null) {
+  const filtro = {};
+  if (fase) filtro.fase = fase;
+  if (polos) filtro.polos = polos;
+  if (ranhuras) filtro.ranhuras = ranhuras;
+  if (marca) filtro.marca = regexContem(marca, 60);
+  const termos = normalizarTexto(q || "").split(/\s+/).filter(Boolean).slice(0, 6);
+  if (termos.length) filtro.$and = termos.map((t) => ({ busca: new RegExp(escapeRegExp(t.slice(0, 40))) }));
+  if (favoritosIds) filtro.chave = { $in: favoritosIds };
+  return filtro;
+}
+
+export function ordenacaoAcervo(ordem) {
+  if (ordem === "potencia") return { potenciaCv: 1, marca: 1, chave: 1 };
+  return { marca: 1, potenciaCv: 1, chave: 1 }; // "marca" e "recentes" (acervo não tem recência)
+}
+
+function lerFiltros(qs) {
+  const inteiro = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  return {
+    q: typeof qs.q === "string" ? qs.q.slice(0, 80) : "",
+    marca: typeof qs.marca === "string" ? qs.marca.slice(0, 60) : "",
+    fase: [1, 3].includes(Number(qs.fase)) ? Number(qs.fase) : null,
+    polos: inteiro(qs.polos),
+    ranhuras: inteiro(qs.ranhuras),
+  };
+}
+
+/** GET /api/v2/acervo?q=&fase=&polos=&ranhuras=&marca=&favoritos=1&ordem=&pagina=&limite= */
+export async function listarAcervo(req, res) {
+  if (negarSemPermissao(res, req.ctx, "verMotores")) return;
+  const qs = req.query;
+  const pagina = inteiroLimitado(qs.pagina, 1, 1, 100000);
+  const limite = inteiroLimitado(qs.limite, 30, 1, 100);
+  const ordem = ["recentes", "marca", "potencia"].includes(qs.ordem) ? qs.ordem : "marca";
+  const uid = req.user.uid;
+
+  let favIds = null;
+  if (qs.favoritos === "1" || qs.favoritos === "true") {
+    favIds = (await FavoritoAcervo.find({ uid }).select("acervoId").lean()).map((f) => f.acervoId);
+  }
+  const filtro = montarFiltroAcervo(lerFiltros(qs), favIds);
+
+  const [total, docs] = await Promise.all([
+    AcervoMotor.countDocuments(filtro),
+    AcervoMotor.find(filtro)
+      .select("-busca -textoOcr")
+      .sort(ordenacaoAcervo(ordem))
+      .skip((pagina - 1) * limite)
+      .limit(limite)
+      .lean(),
+  ]);
+  const favs = new Set(
+    (await FavoritoAcervo.find({ uid, acervoId: { $in: docs.map((d) => d.chave) } }).select("acervoId").lean()).map(
+      (f) => f.acervoId
+    )
+  );
+  return res.status(200).json({
+    total,
+    pagina,
+    limite,
+    itens: docs.map((d) => ({ ...docParaItemAcervo(d), favorito: favs.has(d.chave) })),
+  });
+}
+
+/** GET /api/v2/acervo/:id */
+export async function obterAcervo(req, res) {
+  if (negarSemPermissao(res, req.ctx, "verMotores")) return;
+  const id = String(req.params.id || "");
+  if (!/^a_[0-9a-f]{16}(-\d+)?$/.test(id)) return erro(res, 400, "ID_INVALIDO", "ID inválido.");
+  const doc = await AcervoMotor.findOne({ chave: id }).select("-busca").lean();
+  if (!doc) return erro(res, 404, "NAO_ENCONTRADO", "Item do acervo não encontrado.");
+  const favorito = !!(await FavoritoAcervo.exists({ uid: req.user.uid, acervoId: id }));
+  return res.status(200).json({ motor: { ...docParaItemAcervo(doc), textoOcr: doc.textoOcr ?? null, favorito } });
+}
+
+// ---- pacote offline ----
+let cachePacote = { versao: null, json: null, gzip: null };
+
+async function versaoAtual() {
+  const [r] = await AcervoMotor.aggregate([
+    { $group: { _id: null, total: { $sum: 1 }, seed: { $max: "$seedVersao" } } },
+  ]);
+  const total = r?.total || 0;
+  return { total, versao: `${r?.seed || "vazio"}:${total}` };
+}
+
+/** GET /api/v2/acervo/pacote/versao -> { versao, total } (consulta barata) */
+export async function versaoDoPacote(req, res) {
+  const { total, versao } = await versaoAtual();
+  return res.status(200).json({ versao, total });
+}
+
+/**
+ * GET /api/v2/acervo/pacote
+ * Acervo inteiro para uso offline. ETag = versão ("<gerado>:<total>"); se o app mandar
+ * If-None-Match igual, responde 304 sem corpo. Resposta em gzip quando aceito.
+ */
+export async function pacoteAcervo(req, res) {
+  if (negarSemPermissao(res, req.ctx, "verMotores")) return;
+  const { total, versao } = await versaoAtual();
+  const etag = `"${versao}"`;
+  res.setHeader("ETag", etag);
+  res.setHeader("X-Acervo-Versao", versao);
+  res.setHeader("Cache-Control", "private, no-cache");
+
+  const inm = req.headers["if-none-match"];
+  if (inm && inm.split(",").map((s) => s.trim().replace(/^W\//, "")).includes(etag)) {
+    return res.status(304).end();
+  }
+
+  if (cachePacote.versao !== versao) {
+    const docs = await AcervoMotor.find({}).select("-busca -textoOcr").sort({ _id: 1 }).lean();
+    const json = Buffer.from(
+      JSON.stringify({ versao, total, motores: docs.map(docParaItemAcervo) })
+    );
+    cachePacote = { versao, json, gzip: zlib.gzipSync(json, { level: 6 }) };
+  }
+
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Vary", "Accept-Encoding");
+  if (/\bgzip\b/.test(req.headers["accept-encoding"] || "")) {
+    res.setHeader("Content-Encoding", "gzip");
+    return res.status(200).end(cachePacote.gzip);
+  }
+  return res.status(200).end(cachePacote.json);
+}

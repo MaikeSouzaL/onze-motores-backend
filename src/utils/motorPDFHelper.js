@@ -20,8 +20,13 @@ const PDF_COLORS = {
 /**
  * Formata valor para exibição (retorna "-" se vazio)
  */
+/** Escapa HTML de valores vindos do usuário (F-18). */
+export function escapeHtml(valor) {
+  return String(valor).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
 function formatValue(value) {
-  return value || "-";
+  return value ? escapeHtml(value) : "-";
 }
 
 function getSectionIconSVG(name) {
@@ -127,7 +132,7 @@ function getPDFHeaderHTML(empresa, tituloDocumento, logoBase64, mostrarLogo = tr
     <!-- HEADER -->
     <div class="header">
       <div class="company-info">
-        <h1 class="company-name">${empresa.nomeFantasia || empresa.nome || ''}</h1>
+        <h1 class="company-name">${escapeHtml(empresa.nomeFantasia || empresa.nome || '')}</h1>
         ${tituloDocumento ? `<h2 class="document-title">${tituloDocumento}</h2>` : ''}
       </div>
       ${empresa.logo && mostrarLogo && logoBase64
@@ -143,7 +148,7 @@ function getPDFHeaderHTML(empresa, tituloDocumento, logoBase64, mostrarLogo = tr
  */
 function getPDFFooter(empresa, mostrarLogo = false, logoBase64 = null, motor = null) {
   const telefones = empresa.telefone ? [empresa.telefone] : [];
-  const enderecoCompleto = `${empresa.endereco || ''}, Nº ${empresa.numero || ''} - B. ${empresa.bairro || ''} - ${empresa.cidade || ''} - CEP: ${empresa.cep || ''}`;
+  const enderecoCompleto = `${escapeHtml(empresa.endereco || '')}, Nº ${escapeHtml(empresa.numero || '')} - B. ${escapeHtml(empresa.bairro || '')} - ${escapeHtml(empresa.cidade || '')} - CEP: ${escapeHtml(empresa.cep || '')}`;
   const data = new Date();
 
   return `
@@ -154,11 +159,11 @@ function getPDFFooter(empresa, mostrarLogo = false, logoBase64 = null, motor = n
           : ''
         }
         <div class="footer-content">
-          <strong>${(empresa.nomeFantasia || '').toUpperCase()}</strong> - ${empresa.nome || ''}<br/>
-          CNPJ: ${empresa.cnpj || ''}<br/>
+          <strong>${escapeHtml((empresa.nomeFantasia || '').toUpperCase())}</strong> - ${escapeHtml(empresa.nome || '')}<br/>
+          CNPJ: ${escapeHtml(empresa.cnpj || '')}<br/>
           ${enderecoCompleto}<br/>
-          E-mail: ${empresa.email || ''}<br/>
-          Telefone(s): ${telefones.join(', ')}<br/>
+          E-mail: ${escapeHtml(empresa.email || '')}<br/>
+          Telefone(s): ${escapeHtml(telefones.join(', '))}<br/>
           Este documento foi gerado eletronicamente em ${data.toLocaleDateString('pt-BR')} e possui validade legal.
         </div>
       </div>
@@ -194,7 +199,7 @@ export function getMotorHTML(motor, empresa, logoBase64, fotosProcessadas = [], 
     <html lang="pt-BR">
       <head>
         <meta charset="UTF-8">
-        <title>Dados do Motor - ${motor.modelo || "Motor"}</title>
+        <title>Dados do Motor - ${escapeHtml(motor.modelo || "Motor")}</title>
         <style>
           @page { margin: 0; }
           * {
@@ -532,7 +537,7 @@ export function getMotorHTML(motor, empresa, logoBase64, fotosProcessadas = [], 
                 <span class="icon">${getSectionIconSVG('pencil')}</span>
                 <span>Observações</span>
               </div>
-              <div class="observacoes">${motor.observacoes}</div>
+              <div class="observacoes">${escapeHtml(motor.observacoes)}</div>
             </div>
           ` : ''}
 
@@ -544,9 +549,13 @@ export function getMotorHTML(motor, empresa, logoBase64, fotosProcessadas = [], 
                 <span>Tags</span>
               </div>
               <div style="display: flex; flex-wrap: wrap; gap: 5px; padding: 5px;">
-                ${motor.tags.map(tag => `
-                  <span style="background-color: ${tag.bg || '#e2e8f0'}; color: ${tag.text || tag.color || '#000'}; padding: 3px 8px; border-radius: 4px; font-size: 8px; font-weight: 600;">
-                    ${tag.label}
+                ${motor.tags
+                  // O app 2.0 grava a etiqueta como texto; o formato antigo era { label, bg, text }.
+                  .map(tag => (typeof tag === 'string' ? tag : tag?.label))
+                  .filter(Boolean)
+                  .map(label => `
+                  <span style="background-color: #e2e8f0; color: #1f2937; padding: 3px 8px; border-radius: 4px; font-size: 8px; font-weight: 600;">
+                    ${escapeHtml(label)}
                   </span>
                 `).join('')}
               </div>

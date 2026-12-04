@@ -10,7 +10,10 @@ import {
 } from "../controllers/stripe.controller.js";
 import { validateCheckoutRequest } from "../validators/stripe.validator.js";
 
+import { limitarTaxa } from "../middleware/hardening.js";
+
 const router = express.Router();
+router.use(limitarTaxa({ nome: "stripe", max: 20 }));
 
 /**
  * POST /api/stripe/create-checkout-session
@@ -27,11 +30,7 @@ router.post(
  * Cancela uma assinatura no Stripe
  */
 router.post("/cancel-subscription", (req, res, next) => {
-  console.log("📥 Rota /cancel-subscription recebida:", {
-    method: req.method,
-    path: req.path,
-    body: req.body,
-  });
+  console.log("Rota /cancel-subscription recebida");
   cancelSubscription(req, res, next);
 });
 
@@ -40,11 +39,7 @@ router.post("/cancel-subscription", (req, res, next) => {
  * Confirma sessão de checkout e ativa assinatura (fallback)
  */
 router.post("/confirm-session", (req, res, next) => {
-  console.log("📥 Rota /confirm-session recebida:", {
-    method: req.method,
-    path: req.path,
-    body: req.body,
-  });
+  console.log("Rota /confirm-session recebida");
   confirmSession(req, res, next);
 });
 

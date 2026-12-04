@@ -32,24 +32,9 @@ export async function handleWebhook(req, res) {
     .map(s => s.trim())
     .filter(Boolean);
 
-  // Debug seguro para verificar configuração sem expor segredos
-  try {
-    const secretInfo = webhookSecrets.length
-      ? webhookSecrets.map((s, i) => ({ idx: i, len: s.length, suffix: s.slice(-6) }))
-      : null;
-    const sigInfo = signature
-      ? { len: signature.length, suffix: signature.slice(-6) }
-      : null;
-    console.log('🔐 Webhook secret carregado:', secretInfo || 'ausente');
-    console.log('🔏 Stripe-Signature header:', sigInfo || 'ausente');
-    console.log('🧾 Body é Buffer?', Buffer.isBuffer(req.body));
-  } catch (e) {
-    console.log('ℹ️ Falha ao logar informações de debug do webhook:', e.message);
-  }
-
   if (!webhookSecrets.length) {
     console.error('❌ STRIPE_WEBHOOK_SECRET não configurado!');
-    return res.status(500).json({ error: 'Webhook secret não configurado' });
+    return res.status(500).json({ error: 'Webhook não configurado' });
   }
 
   let event;
@@ -71,7 +56,7 @@ export async function handleWebhook(req, res) {
     if (lastErr && !event) throw lastErr;
   } catch (err) {
     console.error('❌ Erro ao verificar webhook:', err.message);
-    return res.status(400).send(`Webhook Error: ${err.message}`);
+    return res.status(400).send('Webhook Error: assinatura inválida');
   }
 
   try {

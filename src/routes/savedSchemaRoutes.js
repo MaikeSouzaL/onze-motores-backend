@@ -1,7 +1,10 @@
 import express from 'express';
 import * as savedSchemaController from '../controllers/savedSchemaController.js';
 
+import { guardaParamUid } from '../middleware/auth.js';
+
 const router = express.Router();
+router.param('uid', guardaParamUid);
 
 // Rotas para esquemas salvos
 router.post('/:uid/schemas', savedSchemaController.saveSchema);

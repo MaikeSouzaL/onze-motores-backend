@@ -2,11 +2,10 @@ import SavedPDF from '../models/SavedPDF.js';
 import { getUserPermissions } from '../utils/permissionUtils.js';
 import { PDFDocument } from 'pdf-lib';
 import axios from 'axios';
-import htmlPdf from 'html-pdf-node';
+import { renderizarHtmlParaPdf, baixarSeguro } from '../services/pdfRender.service.js';
 import { getMotorHTML } from '../utils/motorPDFHelper.js';
 import { renderEsquemaToSVG } from '../utils/esquemaRenderer.js';
 import { renameDriveFile } from '../services/googleDriveService.js';
-import htmlPdfNode from 'html-pdf-node';
 
 /**
  * @desc    Salvar registro de PDF
@@ -38,18 +37,23 @@ export const savePDF = async (req, res) => {
     if (!isAdmin && config) {
       // Mapear categoria para permissão específica
       let allowed = true;
+      let permissaoChave = 'gerarPdf';
       
       // Normalizar categoria para lowercase para comparação
       const cat = category ? category.toLowerCase() : '';
 
       if (cat.includes('orçamento') || cat.includes('orcamento')) {
         allowed = config.canGenerateOrcamento;
+        permissaoChave = 'orcamento';
       } else if (cat.includes('laudo')) {
         allowed = config.canGenerateLaudo;
+        permissaoChave = 'laudo';
       } else if (cat.includes('recibo')) {
         allowed = config.canGenerateRecibo;
+        permissaoChave = 'recibo';
       } else if (cat.includes('garantia')) {
         allowed = config.canGenerateGarantia;
+        permissaoChave = 'garantia';
       } else {
         // Fallback genérico
         allowed = config.canGeneratePDF;
@@ -59,6 +63,8 @@ export const savePDF = async (req, res) => {
         console.warn('[PDF] Permission denied', { uid, category, plan: config.tier });
         return res.status(403).json({ 
           success: false, 
+          codigo: 'PLANO_SEM_PERMISSAO',
+          permissao: permissaoChave,
           message: 'Seu plano atual não permite gerar/salvar este tipo de documento.' 
         });
       }
@@ -225,12 +231,17 @@ export const updatePDFMetadata = async (req, res) => {
 export const renamePDFFile = async (req, res) => {
   try {
     const { id } = req.params;
-    const { uid, fileName } = req.body || {};
+    const { uid } = req.body || {};
+    // Sem barra, sem caractere de controle e com tamanho limitado (o nome vai para o Drive e para o download).
+    const fileName =
+      typeof req.body?.fileName === 'string'
+        ? req.body.fileName.replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 150)
+        : '';
 
     if (!uid) {
       return res.status(400).json({ success: false, message: 'UID é obrigatório' });
     }
-    if (!fileName || typeof fileName !== 'string') {
+    if (!fileName) {
       return res.status(400).json({ success: false, message: 'fileName é obrigatório' });
     }
 
@@ -295,9 +306,9 @@ export const mergePDFs = async (req, res) => {
     if (pdfDriveUrl) {
       try {
         console.log('📥 Baixando PDF do Google Drive...');
-        const response = await axios.get(pdfDriveUrl, {
-          responseType: 'arraybuffer',
-          timeout: 30000, // 30 segundos
+        const response = await baixarSeguro(pdfDriveUrl, {
+          maxBytes: 30 * 1024 * 1024,
+          timeout: 30000,
         });
         
         const pdfBuffer2 = Buffer.from(response.data);
@@ -376,17 +387,8 @@ export const generateMotorPDF = async (req, res) => {
     const downloadImageToDataUri = async (url) => {
       if (!url || typeof url !== 'string') return null;
       try {
-        const response = await axios.get(url, {
-          responseType: 'arraybuffer',
-          timeout: 30000,
-          maxContentLength: 15 * 1024 * 1024,
-          maxBodyLength: 15 * 1024 * 1024,
-          validateStatus: (s) => s >= 200 && s < 300,
-          headers: {
-            // Alguns hosts (ex.: Google/Drive) podem bloquear requisições sem User-Agent
-            'User-Agent': 'Mozilla/5.0 (OnzeMotoresPDF/1.0)',
-          },
-        });
+        // D-011: só hosts do Google (https), com limite de tamanho
+        const response = await baixarSeguro(url, { maxBytes: 15 * 1024 * 1024, timeout: 30000 });
 
         const contentTypeHeader =
           (response.headers && (response.headers['content-type'] || response.headers['Content-Type'])) ||
@@ -453,8 +455,7 @@ export const generateMotorPDF = async (req, res) => {
 
     // Gerar PDF a partir do HTML
     console.log('🔨 Convertendo HTML para PDF...');
-    const file = { content: html };
-    const pdfBuffer = await htmlPdf.generatePdf(file, options);
+    const pdfBuffer = await renderizarHtmlParaPdf(html, options);
     const pdfLength = pdfBuffer?.length ?? 0;
     console.log('✅ PDF dos dados gerado com sucesso', { bytes: pdfLength });
 
@@ -480,10 +481,7 @@ export const generateMotorPDF = async (req, res) => {
 
         // Baixar e adicionar PDF do Drive
         console.log('📥 Baixando PDF do Google Drive...');
-        const response = await axios.get(pdfDriveUrl, {
-          responseType: 'arraybuffer',
-          timeout: 30000,
-        });
+        const response = await baixarSeguro(pdfDriveUrl, { maxBytes: 30 * 1024 * 1024, timeout: 30000 });
 
         const pdfBuffer2 = Buffer.from(response.data);
         const pdf2 = await PDFDocument.load(pdfBuffer2);
@@ -545,15 +543,14 @@ export const renderHTMLToPDF = async (req, res) => {
       return res.status(400).json({ success: false, message: 'HTML é obrigatório' });
     }
 
-    const doc = { content: html };
-    const pdfOptions = Object.assign({ format: 'A4' }, options || {});
-    const buffer = await htmlPdfNode.generatePdf(doc, pdfOptions);
+    // D-005: JavaScript desligado, rede bloqueada (exceto data:), opções por lista branca
+    const buffer = await renderizarHtmlParaPdf(html, options);
     const base64 = Buffer.from(buffer).toString('base64');
 
     return res.status(200).json({ success: true, pdfBase64: base64 });
   } catch (error) {
     console.error('[PDF] Erro ao renderizar HTML:', error);
-    return res.status(500).json({ success: false, message: error.message });
+    return res.status(500).json({ success: false, message: 'Erro ao renderizar o PDF' });
   }
 };
 

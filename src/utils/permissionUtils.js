@@ -1,10 +1,11 @@
 import User from "../models/User.js";
 import Subscription from "../models/Subscription.js";
 import AppConfig from "../models/AppConfig.js";
+import { calcularEstadoPlano } from "./planoUtils.js";
 
 /**
  * Verifica as permissões do usuário baseado no plano e configurações
- * @param {string} uid - UID do usuário
+ * @param {string} uid - UID do usuário (já autenticado/validado pelo chamador)
  * @returns {Promise<{
  *   isAdmin: boolean,
  *   isPremium: boolean,
@@ -14,8 +15,9 @@ import AppConfig from "../models/AppConfig.js";
  * }>}
  */
 export const getUserPermissions = async (uid) => {
-  const user = await User.findOne({ uid });
-  const isAdmin = user && user.role === "admin";
+  const uidStr = typeof uid === "string" ? uid : "";
+  const user = uidStr ? await User.findOne({ uid: uidStr }) : null;
+  const isAdmin = !!user && user.role === "admin";
 
   if (isAdmin) {
     return {
@@ -27,26 +29,10 @@ export const getUserPermissions = async (uid) => {
     };
   }
 
-  const subscription = await Subscription.findOne({ uid });
-  const now = new Date();
+  const subscription = uidStr ? await Subscription.findOne({ uid: uidStr }) : null;
+  // F-16: "active" vencido e trial vencido deixam de valer (sem depender de cron)
+  const { isPremium, isTrial, plano } = calcularEstadoPlano(subscription);
 
-  // Check Premium (Active or Canceled but valid)
-  const isPremium =
-    subscription &&
-    (subscription.status === "active" ||
-      (subscription.status === "canceled" &&
-        subscription.endDate &&
-        new Date(subscription.endDate) > now));
-
-  // Check Trial
-  const isTrial =
-    subscription &&
-    subscription.trial &&
-    subscription.trial.isTrial &&
-    subscription.trial.trialEndDate &&
-    new Date(subscription.trial.trialEndDate) > now;
-
-  // Carregar configurações globais
   const appConfig = await AppConfig.findOne({ key: "settings" });
   const tierConfig =
     isPremium || isTrial ? appConfig?.paidTier : appConfig?.freeTier;
@@ -55,7 +41,7 @@ export const getUserPermissions = async (uid) => {
     isAdmin: false,
     isPremium,
     isTrial,
-    plan: isPremium ? "premium" : isTrial ? "trial" : "free",
+    plan: plano,
     config: tierConfig,
   };
 };

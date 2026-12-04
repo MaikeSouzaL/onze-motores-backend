@@ -5,6 +5,13 @@
 
 import { google } from "googleapis";
 import { Readable } from "stream";
+import { armazenamentoLocal, obterProvedorArmazenamento, urlDoArquivo } from "./armazenamento.service.js";
+
+/** Desenvolvimento e QA (ARMAZENAMENTO=local): grava em disco, nunca no Drive real. */
+async function enviarLocal(base64, mime, nome) {
+  const { id } = await obterProvedorArmazenamento().enviar({ buffer: Buffer.from(base64, "base64"), mime, nome });
+  return { url: urlDoArquivo(id), fileId: id };
+}
 
 // ID da pasta no Google Drive
 const FOLDER_ID =
@@ -68,6 +75,7 @@ function getGoogleDriveClient() {
  * @returns {Promise<{url: string, fileId: string}>}
  */
 export async function uploadImageToDrive(imageBase64, fileName) {
+  if (armazenamentoLocal()) return enviarLocal(imageBase64, imageBase64.startsWith("iVBOR") ? "image/png" : "image/jpeg", fileName);
   try {
     const drive = getGoogleDriveClient();
 
@@ -129,6 +137,7 @@ export async function uploadImageToDrive(imageBase64, fileName) {
  * @returns {Promise<{url: string, fileId: string}>}
  */
 export async function uploadPdfToDrive(pdfBase64, fileName) {
+  if (armazenamentoLocal()) return enviarLocal(pdfBase64, "application/pdf", fileName);
   try {
     const drive = getGoogleDriveClient();
 
@@ -183,6 +192,11 @@ export async function uploadPdfToDrive(pdfBase64, fileName) {
  * @returns {Promise<boolean>}
  */
 export async function deleteFileFromDrive(fileId) {
+  if (armazenamentoLocal()) {
+    // Só apaga arquivo do disco local; id de Drive (dado copiado de produção) é ignorado.
+    await obterProvedorArmazenamento().apagar(String(fileId ?? ""));
+    return true;
+  }
   try {
     const drive = getGoogleDriveClient();
 
