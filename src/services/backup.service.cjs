@@ -1,4 +1,4 @@
-const { exec } = require('child_process');
+const { execFile } = require('child_process');
 const fs = require('fs').promises;
 const path = require('path');
 const axios = require('axios');
@@ -7,9 +7,28 @@ require('dotenv').config();
 
 /**
  * Serviço de Backup Automático do MongoDB para Google Drive
- * 
- * Executa backup diário do banco de dados e salva no Google Drive
+ *
+ * Executa backup diário do banco de dados e salva no Google Drive.
+ * Também guarda a cópia no servidor por 7 dias (pasta só do dono do processo).
  */
+
+/** Tira usuário e senha de qualquer endereço mongodb:// antes de ir para o log. */
+function ocultarSegredos(texto) {
+  // Guloso até o último "@" do trecho: cobre senha com "@" sem codificar.
+  return String(texto ?? '').replace(/mongodb(\+srv)?:\/\/[^\s"']+@/gi, 'mongodb$1://<oculto>@');
+}
+
+/** mongodump do sistema: MONGODUMP_PATH, senão o do PATH (Linux) ou o caminho antigo no Windows. */
+function caminhoMongodump() {
+  if (process.env.MONGODUMP_PATH) return process.env.MONGODUMP_PATH;
+  return process.platform === 'win32' ? 'C:\\mongodb-database-tools\\bin\\mongodump.exe' : 'mongodump';
+}
+
+/** Nome do banco que vem no caminho da URI (mongodb://host/NOME?...), ou null. */
+function bancoDaUri(uri) {
+  const m = String(uri || '').match(/^mongodb(?:\+srv)?:\/\/[^/]+\/([^?]+)/i);
+  return m && m[1] ? decodeURIComponent(m[1]) : null;
+}
 
 class BackupService {
   constructor() {
@@ -89,88 +108,51 @@ class BackupService {
       await fs.access(this.backupDir);
     } catch {
       console.log('📁 Criando diretório de backups...');
-      await fs.mkdir(this.backupDir, { recursive: true });
+      await fs.mkdir(this.backupDir, { recursive: true, mode: 0o700 });
     }
+    // O backup tem os dados de todos os clientes: só o dono do processo lê.
+    await fs.chmod(this.backupDir, 0o700).catch(() => {});
   }
 
   /**
-   * Executa o comando mongodump para criar o backup
+   * Gera o backup num arquivo único compactado (mongodump --archive --gzip).
+   * Sem shell e sem a URI no log (D-backup: a falha antiga gravava a senha do banco no error.log).
    */
   async createMongoBackup() {
-    return new Promise((resolve, reject) => {
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
-      const backupName = `backup-${timestamp}`;
-      const backupPath = path.join(this.backupDir, backupName);
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+    const backupName = `backup-${timestamp}.archive.gz`;
+    const backupPath = path.join(this.backupDir, backupName);
+    const { uri, database } = this.mongoConfig;
 
-      console.log('📦 Criando backup do MongoDB...');
-      console.log(`📦 Backup será salvo em: ${backupPath}`);
+    const args = [`--uri=${uri}`, '--gzip', `--archive=${backupPath}`];
+    // A URI pode já trazer o banco (mongodb://host/onze-motores); só passa --db quando não traz.
+    if (!bancoDaUri(uri)) args.push(`--db=${database}`);
 
-      // Comando mongodump com caminho completo
-      // Use caminho completo para garantir que funcione com PM2
-      const mongodumpPath = process.env.MONGODUMP_PATH || 'C:\\mongodb-database-tools\\bin\\mongodump.exe';
-      const command = `"${mongodumpPath}" --uri="${this.mongoConfig.uri}/${this.mongoConfig.database}" --out="${backupPath}" --gzip`;
+    console.log('📦 Criando backup do MongoDB...');
+    console.log(`📦 Backup será salvo em: ${backupPath}`);
 
-      exec(command, (error, stdout, stderr) => {
+    await new Promise((resolve, reject) => {
+      execFile(caminhoMongodump(), args, { maxBuffer: 10 * 1024 * 1024 }, (error, _stdout, stderr) => {
         if (error) {
-          console.error('❌ Erro ao executar mongodump:', error.message);
-          console.error('stderr:', stderr);
-          reject(error);
+          const detalhe = ocultarSegredos(String(stderr || '').trim().split('\n').slice(-5).join('\n'));
+          console.error('❌ Erro ao executar mongodump:', ocultarSegredos(error.code === 'ENOENT' ? `mongodump não encontrado (${caminhoMongodump()})` : `saída ${error.code}`));
+          if (detalhe) console.error('mongodump:', detalhe);
+          reject(new Error('Falha no mongodump (detalhes acima, sem credenciais).'));
           return;
         }
-
-        console.log('✅ Backup criado com sucesso');
-        if (stdout) console.log('stdout:', stdout);
-        resolve({ backupPath, backupName });
+        resolve();
       });
     });
-  }
 
-  /**
-   * Compacta o backup em um arquivo ZIP
-   */
-  async compressBackup(backupPath, backupName) {
-    return new Promise((resolve, reject) => {
-      const zipPath = `${backupPath}.zip`;
-      
-      console.log('🗜️ Compactando backup...');
-
-      // Usar tar no Linux/Mac ou 7z/powershell no Windows
-      const isWindows = process.platform === 'win32';
-      
-      let command;
-      if (isWindows) {
-        // PowerShell Compress-Archive
-        command = `powershell Compress-Archive -Path "${backupPath}\\*" -DestinationPath "${zipPath}"`;
-      } else {
-        // tar no Linux/Mac
-        command = `tar -czf "${zipPath}" -C "${this.backupDir}" "${backupName}"`;
-      }
-
-      exec(command, async (error, stdout, stderr) => {
-        if (error) {
-          console.error('❌ Erro ao compactar backup:', error.message);
-          reject(error);
-          return;
-        }
-
-        console.log('✅ Backup compactado com sucesso');
-        
-        // Remover diretório descompactado
-        try {
-          await fs.rm(backupPath, { recursive: true, force: true });
-        } catch (err) {
-          console.warn('⚠️ Erro ao remover diretório temporário:', err.message);
-        }
-
-        resolve(zipPath);
-      });
-    });
+    await fs.chmod(backupPath, 0o600).catch(() => {});
+    console.log('✅ Backup criado com sucesso');
+    return { backupPath, backupName };
   }
 
   /**
    * Faz upload do backup para o Google Drive
    */
-  async uploadToDrive(filePath, fileName) {
+  async uploadToDrive(filePath, fileName, contentType = 'application/gzip') {
     try {
       console.log('☁️ Fazendo upload para Google Drive...');
 
@@ -201,7 +183,7 @@ class BackupService {
         Buffer.from('Content-Type: application/json; charset=UTF-8\r\n\r\n'),
         Buffer.from(JSON.stringify(metadata)),
         Buffer.from(delimiter),
-        Buffer.from('Content-Type: application/zip\r\n\r\n'),
+        Buffer.from(`Content-Type: ${contentType}\r\n\r\n`),
         fileContent,
         Buffer.from(closeDelimiter),
       ]);
@@ -286,7 +268,8 @@ class BackupService {
         'https://www.googleapis.com/drive/v3/files',
         {
           params: {
-            q: `'${folderId}' in parents and trashed=false and mimeType='application/zip'`,
+            // Só os arquivos de backup (os .zip antigos e os .archive.gz novos)
+            q: `'${folderId}' in parents and trashed=false and name contains 'backup-'`,
             fields: 'files(id, name, createdTime)',
             orderBy: 'createdTime desc',
           },
@@ -354,23 +337,18 @@ class BackupService {
       // 1. Criar diretório de backups
       await this.ensureBackupDir();
 
-      // 2. Criar backup do MongoDB
+      // 2. Criar backup do MongoDB (arquivo único já compactado)
       const { backupPath, backupName } = await this.createMongoBackup();
+      const zipFileName = backupName;
 
-      // 3. Compactar backup
-      const zipPath = await this.compressBackup(backupPath, backupName);
-      const zipFileName = `${backupName}.zip`;
-
-      // 4. Upload para Google Drive
-      const uploadResult = await this.uploadToDrive(zipPath, zipFileName);
-
-      // 5. Remover arquivo zip local
-      await fs.unlink(zipPath);
-
-      // 6. Limpar backups locais antigos (> 7 dias)
+      // 3. Limpar backups locais antigos (> 7 dias). A cópia de hoje fica no servidor
+      //    mesmo se o envio ao Drive falhar.
       await this.cleanupOldBackups();
 
-      // 7. Limpar backups antigos do Google Drive (manter últimos 7)
+      // 4. Upload para Google Drive
+      const uploadResult = await this.uploadToDrive(backupPath, zipFileName, 'application/gzip');
+
+      // 5. Limpar backups antigos do Google Drive (manter últimos 7)
       await this.cleanupOldDriveBackups();
 
       const duration = ((Date.now() - startTime) / 1000).toFixed(2);
@@ -389,8 +367,8 @@ class BackupService {
       console.error('\n╔════════════════════════════════════════════════╗');
       console.error('║        ❌ ERRO NO BACKUP AUTOMÁTICO!           ║');
       console.error('╚════════════════════════════════════════════════╝');
-      console.error(`❌ Erro: ${error.message}`);
-      console.error(`📋 Stack: ${error.stack}\n`);
+      console.error(`❌ Erro: ${ocultarSegredos(error.message)}`);
+      console.error(`📋 Stack: ${ocultarSegredos(error.stack)}\n`);
       throw error;
     } finally {
       this.isRunning = false;
@@ -433,4 +411,6 @@ const backupService = new BackupService();
 module.exports = {
   backupService,
   BackupService,
+  ocultarSegredos,
+  bancoDaUri,
 };
