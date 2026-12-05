@@ -8,7 +8,8 @@
     "start": "node src/server.js",
     "dev": "nodemon src/server.js",
     "test": "node --test --test-force-exit \"test/*.test.js\"",
-    "seed:acervo": "node scripts/seedAcervo.js"
+    "seed:acervo": "node scripts/seedAcervo.js",
+    "seed:acervo-fotos": "node scripts/seedAcervoFotos.js"
   },
   "keywords": [
     "stripe",

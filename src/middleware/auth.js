@@ -36,6 +36,7 @@ const ROTAS_PUBLICAS = [
   ["GET", /^\/satellites\/version$/],
   ["GET", /^\/v2\/app$/],
   ["GET", /^\/v2\/midia\/tipos-motor(\/[a-z0-9-]+\.jpg)?$/],
+  ["GET", /^\/v2\/midia\/acervo\/[0-9a-f]{16}(-mini)?\.jpg$/],
   // O próprio controller verifica o ID token (header ou idToken no corpo).
   ["POST", /^\/auth\/google$/],
 ];

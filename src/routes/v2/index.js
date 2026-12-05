@@ -24,7 +24,7 @@ import {
 } from "../../controllers/v2/favoritos.js";
 import { enviarArquivo, apagarArquivo } from "../../controllers/v2/arquivos.js";
 import { usarRecurso } from "../../controllers/v2/uso.js";
-import { listarFotosTipo, arquivosFotosTipo } from "../../controllers/v2/midia.js";
+import { listarFotosTipo, arquivosFotosTipo, fotoAcervo } from "../../controllers/v2/midia.js";
 
 const router = express.Router();
 const assinc = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -37,6 +37,8 @@ router.get("/midia/tipos-motor", listarFotosTipo);
 router.use("/midia/tipos-motor", arquivosFotosTipo, (_req, res) =>
   res.status(404).json({ success: false, codigo: "NAO_ENCONTRADO", message: "Imagem não encontrada." }),
 );
+// Público: foto de cada motor do acervo (grande e miniatura), guardada no banco.
+router.get("/midia/acervo/:arquivo", assinc(fotoAcervo));
 
 router.use(exigirLogin);
 

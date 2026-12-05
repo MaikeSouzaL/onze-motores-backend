@@ -63,6 +63,22 @@ npm run seed:acervo -- --limpar  # também remove o que saiu do arquivo
 Usa `MONGODB_URI` do ambiente. Rode no servidor depois do deploy e sempre que o arquivo mudar.
 Para o app novo, `GET /api/v2/acervo/pacote/versao` indica se o pacote mudou.
 
+## 3.1 Fotos do acervo
+
+Rodar o seed do acervo de novo não apaga as fotos (ele só regrava os campos da ficha). As fotos são gravadas em dois
+passos, e só tocam `acervofotos` e os campos `foto` e `fotoVersao` de `acervomotors`:
+
+```
+# 1) no computador com as pastas de imagens (Python 3 + Pillow): converte tudo para JPEG e monta o manifesto
+python scripts/prepararFotosAcervo.py --fichas "<pasta com uma foto por ficha>" --modelos "<pasta com uma foto por modelo>" --saida <pasta>
+# 2) no servidor, com a <pasta> copiada para lá
+npm run seed:acervo-fotos -- --pasta <pasta>            # idempotente
+npm run seed:acervo-fotos -- --pasta <pasta> --limpar   # também apaga fotos que nenhuma ficha usa mais
+```
+
+A ficha i do manifesto é o registro i de `data/acervo-motores.json`; o seed confere a ordem (marca e carcaça) antes de
+gravar. O lote de 05/12/2026 tem 1.272 fotos (cerca de 37 MB) e a versão `c2d3ccac3a`.
+
 ## 4. nginx
 
 Os uploads do app novo chegam em base64 pelo JSON (até 15 MB de PDF = cerca de 20 MB). Use

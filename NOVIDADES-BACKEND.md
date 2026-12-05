@@ -27,10 +27,18 @@ Resposta inclui `novo` (conta criada agora) e `verificado: true`. Sem `idToken` 
 Todas exigem login, exceto `GET /app` e `GET /midia/...`. Erros no formato `{success:false, codigo, message}`.
 
 ### GET /api/v2/midia/tipos-motor (público)
-Fotos ilustrativas por tipo de motor (o acervo não tem foto de cada modelo). O app não embute foto de conteúdo: lê daqui.
+Fotos ilustrativas por tipo de motor: a reserva da ficha do acervo sem foto própria (ver a rota abaixo). O app não embute foto de conteúdo: lê daqui.
 Resposta `{ success, data: { versao, fotos: [{ tipo, url, autor, licenca, pagina }] } }`. Cada imagem em
 `GET /api/v2/midia/tipos-motor/<tipo>.jpg` (cache de 7 dias). Os arquivos ficam em `midia/tipos-motor/` no repositório;
 para trocar uma foto, substitua o arquivo, ajuste os créditos em `src/controllers/v2/midia.js` e suba `VERSAO_FOTOS_TIPO`.
+
+### GET /api/v2/midia/acervo/<id>.jpg e <id>-mini.jpg (público, desde 05/12/2026)
+Foto de cada motor do acervo. A ficha traz `foto` (id de 16 letras hex, os 16 primeiros do SHA-1 do arquivo original);
+8.204 das 8.216 fichas têm foto. Grande até 900 px e miniatura até 200 px, sempre JPEG (o lote original tinha JPG, PNG,
+WebP e GIF; tudo é convertido, com transparência sobre fundo branco e sem metadados), então abre em qualquer celular.
+Cache de 1 ano `immutable` (o id muda se a foto mudar), `ETag` com 304. Id fora do formato ou desconhecido: 404.
+As fotos ficam no banco, coleção `acervofotos` (uma vez cada; várias fichas do mesmo modelo usam a mesma). Como gravar:
+`DEPLOY.md`, seção 3.1.
 
 ### GET /api/v2/app (público)
 ```json
@@ -91,8 +99,10 @@ cadastrados por todas as contas: o admin e os planos em que o admin desligou "V�
 - `GET /api/v2/acervo?q=&marca=&fase=&polos=&ranhuras=&favoritos=1&ordem=&pagina=&limite=` -> `{ total, itens, pagina, limite }` (ordem padrão: marca)
 - `GET /api/v2/acervo/:id` (id estável `a_<16 hex>`) -> `{ motor }`
 - `GET /api/v2/acervo/pacote/versao` -> `{ versao, total }`
-- `GET /api/v2/acervo/pacote` -> `{ versao, total, motores }`, com `ETag: "<versao>:<total>"`
-  (envie `If-None-Match` para receber 304) e gzip.
+- `GET /api/v2/acervo/pacote` -> `{ versao, total, motores }`, com `ETag: "<versao>"`
+  (envie `If-None-Match` para receber 304) e gzip. A versão é `<seed>:<total>`, mais `:f<lote>` quando há fotos:
+  gravar um lote novo de fotos muda a versão e o app baixa o pacote de novo.
+- Cada ficha (lista, detalhe e pacote) traz `foto`: id da foto do motor ou `null`.
 
 ### Favoritos
 - `GET /api/v2/favoritos` -> `{ motores:[ids], acervo:[ids] }`

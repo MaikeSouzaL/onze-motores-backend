@@ -43,6 +43,10 @@ const acervoSchema = new mongoose.Schema(
     hashOrigem: String, // th
     enrolamentos: [mongoose.Schema.Types.Mixed], // e[]
 
+    // Foto do motor (id em "acervofotos"), gravada por `npm run seed:acervo-fotos`; o seed do acervo não mexe nela.
+    foto: String,
+    fotoVersao: String, // versão do lote de fotos: entra na versão do pacote offline
+
     busca: String, // texto normalizado (sem acento, minúsculo) para busca "contém"
   },
   { timestamps: true, collection: "acervomotors" }

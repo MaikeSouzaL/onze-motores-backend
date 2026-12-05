@@ -91,10 +91,11 @@ let cachePacote = { versao: null, json: null, gzip: null };
 
 async function versaoAtual() {
   const [r] = await AcervoMotor.aggregate([
-    { $group: { _id: null, total: { $sum: 1 }, seed: { $max: "$seedVersao" } } },
+    { $group: { _id: null, total: { $sum: 1 }, seed: { $max: "$seedVersao" }, fotos: { $max: "$fotoVersao" } } },
   ]);
   const total = r?.total || 0;
-  return { total, versao: `${r?.seed || "vazio"}:${total}` };
+  // Com fotos, a versão do lote entra na versão: o app que já tem o pacote baixa de novo e recebe o campo `foto`.
+  return { total, versao: `${r?.seed || "vazio"}:${total}${r?.fotos ? `:f${r.fotos}` : ""}` };
 }
 
 /** GET /api/v2/acervo/pacote/versao -> { versao, total } (consulta barata) */

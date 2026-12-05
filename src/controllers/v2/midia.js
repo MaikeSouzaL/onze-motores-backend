@@ -1,14 +1,16 @@
 /**
  * Imagens de conteúdo do app 2.0, servidas pela API (o app não leva foto de conteúdo embutida).
  *
- * Fotos ilustrativas por tipo de motor: o acervo não tem foto de cada modelo, então o app mostra a foto do tipo
- * (trifásico, submerso, motobomba...). São fotos de licença livre do Wikimedia Commons, recortadas e reduzidas.
+ * Fotos ilustrativas por tipo de motor: reserva para a ficha do acervo sem foto própria (trifásico, submerso,
+ * motobomba...). São fotos de licença livre do Wikimedia Commons, recortadas e reduzidas.
  * GET /api/v2/midia/tipos-motor         → lista com URL e créditos (público)
  * GET /api/v2/midia/tipos-motor/<tipo>.jpg → a imagem (público, cache de 7 dias)
+ * GET /api/v2/midia/acervo/<id>.jpg | <id>-mini.jpg → foto de um motor do acervo, do banco (público, cache de 1 ano)
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
+import AcervoFoto from "../../models/AcervoFoto.js";
 
 const PASTA_TIPOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../midia/tipos-motor");
 
@@ -34,6 +36,36 @@ export function listarFotosTipo(_req, res) {
       fotos: FOTOS_TIPO_MOTOR.map(({ arquivo, ...resto }) => ({ ...resto, url: `/api/v2/midia/tipos-motor/${arquivo}?v=${VERSAO_FOTOS_TIPO}` })),
     },
   });
+}
+
+/**
+ * GET /api/v2/midia/acervo/<id>.jpg (foto grande) e <id>-mini.jpg (miniatura da lista) — público.
+ * As fotos ficam no banco ("acervofotos"). O id vem do conteúdo da foto: a URL nunca muda de imagem,
+ * então o celular guarda em cache por um ano.
+ */
+export async function fotoAcervo(req, res) {
+  const m = /^([0-9a-f]{16})(-mini)?\.jpg$/.exec(String(req.params.arquivo || ""));
+  if (!m) return res.status(404).json({ success: false, codigo: "NAO_ENCONTRADO", message: "Imagem não encontrada." });
+  const [, id, mini] = m;
+  const etag = `"${id}${mini ? "-m" : ""}"`;
+  const cabecalhos = () => {
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    res.setHeader("ETag", etag);
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  };
+  const inm = req.headers["if-none-match"];
+  if (inm && inm.split(",").map((s) => s.trim().replace(/^W\//, "")).includes(etag)) {
+    cabecalhos();
+    return res.status(304).end();
+  }
+  const foto = await AcervoFoto.findById(id).select(mini ? "mini" : "grande").lean();
+  const dados = foto?.[mini ? "mini" : "grande"];
+  if (!dados) return res.status(404).json({ success: false, codigo: "NAO_ENCONTRADO", message: "Imagem não encontrada." });
+  const buf = Buffer.isBuffer(dados) ? dados : Buffer.from(dados.buffer ?? dados);
+  cabecalhos();
+  res.setHeader("Content-Type", "image/jpeg");
+  res.setHeader("Content-Length", String(buf.length));
+  return res.status(200).end(buf);
 }
 
 /** Arquivos da pasta midia/tipos-motor: só os listados acima, sem índice nem arquivos ocultos. */
