@@ -259,3 +259,34 @@ Tudo aditivo: o Stripe e o app antigo seguem como estavam.
 4. Criar na Play os produtos de assinatura (`onze_motores_mensal` e `onze_motores_anual`, ou outros ids e ajustar em `POST /api/config`).
 5. AdMob: `ADMOB_APP_ADS_TXT=google.com, pub-XXXX, DIRECT, f08c47fec0942fa0` (use `\n` entre linhas) e ligar em `ads` do admin.
 6. Reiniciar o servidor. Variáveis documentadas em `.env.example`.
+
+## 9. Painel admin na web (branch `painel-admin`)
+
+Página em `/painel-admin` (fora do `/api`), servida pela API, para configurar o app e ver os números sem o celular.
+Usa as mesmas rotas da área admin do app (`/api/config`, `/api/admin/users`, `/api/satellites/esquema-pedidos`,
+`/api/v2/admin/pedidos-exclusao`, `/api/v2/admin/google-play`, `/api/v2/motores`, `/api/v2/arquivos`...) e acrescenta as de
+baixo. Tudo aditivo; o app não muda. Publicar e configurar: `DEPLOY.md`, seção 8.
+
+### Rotas novas
+- `GET /api/painel/eu` (admin): `{ uid, nome, email, foto }` de quem entrou. Fica fora do `/api/v2` para não criar conta no
+  primeiro acesso; sem token 401, quem não é admin 403.
+- `GET /api/v2/admin/painel/resumo` (admin): números da visão geral (usuários e novos por dia, contas por situação, pagantes
+  e receita mensal estimada com o preço de hoje, motores, fichas do acervo, pedidos, anúncios premiados e uso das funções).
+- `GET /api/v2/admin/painel/motores?q=&dono=admin&uid=&pagina=&limite=` (admin): motores de todas as contas, mais recentes
+  primeiro, com o dono `{ uid, nome, email, admin, eu }`. `q` busca em marca, modelo, potência, tensão e etiquetas (texto
+  escapado); `limite` de 1 a 200 (padrão 50). Resposta `{ itens, total, pagina, limite }`.
+- `GET /api/v2/admin/painel/motores/:id` (admin): o motor como está gravado (sem `esquemaLigacao`; avisa
+  `temDesenhoAntigo`), para editar no painel. 400 id inválido, 404 não existe. O cadastro e a edição usam `POST`/`PUT
+  /api/v2/motores` (o admin pode editar motor de outra conta; motor antigo sem bobinagem só muda os dados da placa).
+- `GET /api/v2/admin/painel/usuarios/:uid` (admin): o usuário com assinatura, situação, motores, pedidos de ficha e uso de hoje.
+- `GET /api/v2/admin/admob[?atualizar=1]` (admin): estado da conexão e, conectado, o ganho dos últimos 30 dias (hoje, 7 dias,
+  mês, por dia e por formato), com 10 minutos de cache.
+- `POST /api/v2/admin/admob/conectar` (admin, 10 por minuto) devolve `{ url }` da autorização na Google;
+  `POST /api/v2/admin/admob/desconectar` (admin) apaga o token.
+- `GET /api/admob/oauth` (público): volta da Google com `state` assinado pelo servidor (15 minutos, ligado ao admin que pediu).
+  Redireciona para `/painel-admin/#/receita?admob=ok|cancelado|erro|expirou|negado|sem-refresh`.
+- `GET /painel-admin/config.json` (público): `{ firebase: { apiKey, authDomain, projectId, appId } | null, tokenDeTeste }`.
+
+### Banco
+- Coleção nova `integracoes` (`Integracao`): `{ chave: "admob", segredo, conta, publisherId, moeda, fusoHorario, conectadoEm, conectadoPor }`.
+  `segredo` (fora das consultas por padrão) é o refresh token cifrado com AES-256-GCM (chave derivada do `JWT_SECRET`), então o backup do banco não leva o token em texto.

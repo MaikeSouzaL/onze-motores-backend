@@ -29,6 +29,11 @@ Todas têm padrão seguro. Nenhuma é obrigatória para o servidor subir, mas
 | `ARMAZENAMENTO` | `drive` | **Não definir em produção.** `local` grava fotos e PDFs em disco em vez do Drive, só para desenvolvimento e QA no celular. Vale também para as rotas antigas (termos, motores, renomear PDF): nesse modo elas nunca enviam, renomeiam ou apagam arquivos no Drive real. Um id do Drive vindo de uma cópia do banco de produção é ignorado. |
 | `ARMAZENAMENTO_PASTA` | `./uploads-local` | Pasta do modo `local` (fica fora do git). |
 | `ARMAZENAMENTO_URL_BASE` | vazio | Endereço da API que o celular enxerga no modo `local` (ex.: `http://192.168.1.8:4882`), para as URLs das fotos. |
+| `FIREBASE_WEB_API_KEY` | vazio (o painel admin mostra "login não configurado") | Chave web do projeto Firebase do app, para a entrada com a conta Google no painel `/painel-admin` (seção 8). Não é segredo de servidor (vai para o navegador), mas fica no `.env`, fora do repositório público. |
+| `FIREBASE_WEB_APP_ID` | vazio | Opcional. Id do app web do Firebase, se houver um registrado. |
+| `FIREBASE_AUTH_DOMAIN` | `<FIREBASE_PROJECT_ID>.firebaseapp.com` | Opcional. Domínio da janela de login da Google no painel. |
+| `ADMOB_OAUTH_CLIENT_ID`, `ADMOB_OAUTH_CLIENT_SECRET` | vazio (a Receita do painel mostra só os anúncios premiados contados pelo servidor) | Cliente OAuth "Aplicativo da Web" do Google Cloud com a AdMob API ativada, para o painel ler quanto os anúncios rendem (seção 8). |
+| `ADMOB_OAUTH_RETORNO` | `https://api.onzemotores.com.br/api/admob/oauth` | Opcional. Endereço de retorno da autorização do AdMob; tem de ser igual ao cadastrado no cliente OAuth. |
 
 Variáveis existentes que continuam iguais: `PORT`, `NODE_ENV`, `MONGODB_URI`, `JWT_SECRET`,
 `STRIPE_*`, `ALLOWED_ORIGINS` e as do Google Drive (`GOOGLE_DRIVE_*`, `DRIVE_*`).
@@ -103,13 +108,16 @@ Os uploads do app novo chegam em base64 pelo JSON (até 15 MB de PDF = cerca de 
 - Telas administrativas do app antigo usam JWT legado sem prova. Com `AUTH_ADMIN_LEGADO=0` elas recebem 403;
   atualize o app ou ligue `AUTH_ADMIN_LEGADO=1` temporariamente.
 - Defina `CORS_ORIGENS` e confirme `JWT_SECRET` forte.
+- Painel admin na web: domínio autorizado no Firebase, `FIREBASE_WEB_API_KEY` e, para o ganho com anúncios, o cliente
+  OAuth do AdMob (seção 8).
 
 ## 6. Compatibilidade
 
 - Docker, PM2 (`ecosystem*.json`), `deploy-ubuntu.sh` e o export da Vercel: sem mudanças. O `src/server.js` continua
   exportando `getApp`; a montagem do app está em `src/app.js`.
 - Banco: só mudanças aditivas (campos opcionais, entre eles `aceiteTermos` no usuário e os blocos `offer` e `freeFeatures` na configuração, e quatro coleções novas:
-  `acervomotors`, `favoritoacervos`, `arquivos` e `usosdiarios`, esta com TTL de 45 dias criado pelo próprio Mongoose). Sem migração. `esquemaLigacao` não é lido nem alterado pela API nova.
+  `acervomotors`, `favoritoacervos`, `arquivos` e `usosdiarios`, esta com TTL de 45 dias criado pelo próprio Mongoose; o painel admin
+  acrescenta `integracoes`, só com a conexão do AdMob). Sem migração. `esquemaLigacao` não é lido nem alterado pela API nova.
 - Respostas das rotas antigas em `/api` mantêm o formato; muda apenas o acesso (401/403) e as validações (400).
 
 ## 7. Testes
@@ -119,3 +127,39 @@ npm test
 ```
 
 Usa o banco local `onze-motores-test` (apagado no fim), sem Stripe, Drive, push nem e-mail.
+
+## 8. Painel admin na web (`/painel-admin`)
+
+Página estática servida pela própria API em `https://api.onzemotores.com.br/painel-admin` (pasta `painel-admin/`, rota
+`src/routes/painelAdmin.js`). Não precisa de build, de mudança no nginx (o `api.onzemotores.com.br` já leva tudo para a
+porta da API) nem de `CORS_ORIGENS` (o painel chama a API no mesmo endereço).
+
+- **Quem entra:** só quem tem `role: "admin"` no banco. A entrada é com a conta Google (Firebase), a mesma do app. Cada
+  chamada é conferida no servidor (`exigirAdmin`); quem não é admin vê "acesso só para administradores" e nada é gravado.
+  `GET /api/painel/eu` fica fora do `/api/v2` de propósito: não cria conta para quem entra com uma conta Google qualquer.
+- **Cabeçalhos:** a rota tem CSP própria (libera só o SDK do Firebase em `www.gstatic.com` e a janela de login da Google),
+  `noindex` e nenhum cache dos arquivos (`no-cache`), então uma versão nova aparece ao recarregar.
+- **Token de teste:** em `NODE_ENV` diferente de `production` e com o JWT antigo aceito, a tela de entrada oferece colar um
+  token para testes locais. Em produção (`NODE_ENV=production`) essa opção não existe.
+
+Para ligar em produção (ações do dono):
+
+1. **Login no painel.** No console do Firebase do app (projeto de `FIREBASE_PROJECT_ID`):
+   - Authentication > Configurações > Domínios autorizados: adicionar `api.onzemotores.com.br`.
+   - Configurações do projeto > Geral: copiar a "Chave de API da Web" para `FIREBASE_WEB_API_KEY` no `.env` do servidor
+     (se houver um app da Web registrado, o id dele pode ir em `FIREBASE_WEB_APP_ID`).
+   - O provedor Google já está ligado (é o login do app).
+2. **Ganho com anúncios (opcional).** No Google Cloud (pode ser o mesmo projeto do app):
+   - Ativar a **AdMob API**.
+   - APIs e serviços > Credenciais: criar um "ID do cliente OAuth" do tipo **Aplicativo da Web**, com o URI de
+     redirecionamento autorizado `https://api.onzemotores.com.br/api/admob/oauth`. Se a tela de consentimento estiver
+     em "Teste", incluir a conta Google dona do AdMob como usuário de teste.
+   - Pôr o id e a chave em `ADMOB_OAUTH_CLIENT_ID` e `ADMOB_OAUTH_CLIENT_SECRET`.
+   - Reiniciar a API, abrir o painel > Receita > **Conectar o AdMob** e autorizar com a conta dona do AdMob (escopo só de
+     leitura de relatórios). O refresh token fica cifrado na coleção nova `integracoes`, com chave derivada do
+     `JWT_SECRET`: se o `JWT_SECRET` mudar, basta conectar de novo. "Desconectar" apaga o token.
+   - Sem esse passo, a Receita mostra as assinaturas e os anúncios premiados contados pelo próprio servidor.
+3. Reiniciar a API (`pm2 restart onze-motores-api`) e abrir `https://api.onzemotores.com.br/painel-admin`.
+
+A área admin do app continua no app até o dono aprovar tirá-la de lá; o painel usa as mesmas rotas que ela, então os dois
+podem ficar no ar juntos.

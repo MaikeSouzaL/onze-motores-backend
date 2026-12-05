@@ -14,6 +14,8 @@ import { guardaEntrada, authContext } from "./middleware/auth.js";
 import { avisarSeSemProjetoFirebase, getAuthModo } from "./config/auth.js";
 import paginasPublicas from "./routes/paginasPublicas.js";
 import { receberAvisoAdmob } from "./controllers/anuncioPremiado.controller.js";
+import { retornoOauthAdmob } from "./controllers/v2/painel.js";
+import painelAdmin from "./routes/painelAdmin.js";
 import { armazenamentoLocal, lerArquivoLocal } from "./services/armazenamento.service.js";
 
 /** Limite do corpo JSON por rota. Termos/fotos legados usam base64 (padrão 25 MB). */
@@ -77,6 +79,12 @@ export function buildApp() {
 
   // Aviso do AdMob de anúncio premiado assistido: sem login, a URL vem assinada pela Google (conferida no controller).
   app.get("/api/admob/recompensa", (req, res, next) => receberAvisoAdmob(req, res).catch(next));
+
+  // Volta da autorização do AdMob (painel admin): sem login, o admin vem no `state` assinado pelo servidor.
+  app.get("/api/admob/oauth", (req, res, next) => retornoOauthAdmob(req, res).catch(next));
+
+  // Painel admin na web (arquivos estáticos; os dados vêm da API, que confere o admin em cada chamada).
+  app.use("/painel-admin", painelAdmin);
 
   app.use("/api", guardaEntrada, authContext, routes);
 

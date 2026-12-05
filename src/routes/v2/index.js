@@ -28,6 +28,15 @@ import { enviarArquivo, apagarArquivo } from "../../controllers/v2/arquivos.js";
 import { usarRecurso } from "../../controllers/v2/uso.js";
 import { recompensaDeTeste } from "../../controllers/anuncioPremiado.controller.js";
 import { listarFotosTipo, arquivosFotosTipo, fotoAcervo } from "../../controllers/v2/midia.js";
+import {
+  resumoPainel,
+  listarMotoresPainel,
+  obterMotorPainel,
+  usuarioPainel,
+  verAdmob,
+  conectarAdmob,
+  desconectarAdmobRota,
+} from "../../controllers/v2/painel.js";
 
 const router = express.Router();
 const assinc = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -104,6 +113,15 @@ router.get("/admin/pedidos-exclusao", exigirAdmin, assinc(listarPedidos));
 router.get("/admin/google-play", exigirAdmin, assinc(verPlayAdmin));
 router.post("/admin/google-play/sincronizar", exigirAdmin, limitarTaxa({ nome: "playsync", max: 20 }), assinc(sincronizarPlayAdmin));
 router.post("/admin/pedidos-exclusao/:id/concluir", exigirAdmin, assinc(concluirPedido));
+
+// Painel admin na web: números, motores de todas as contas, um usuário e o ganho com anúncios (AdMob)
+router.get("/admin/painel/resumo", exigirAdmin, assinc(resumoPainel));
+router.get("/admin/painel/motores", exigirAdmin, assinc(listarMotoresPainel));
+router.get("/admin/painel/motores/:id", exigirAdmin, assinc(obterMotorPainel));
+router.get("/admin/painel/usuarios/:uid", exigirAdmin, assinc(usuarioPainel));
+router.get("/admin/admob", exigirAdmin, assinc(verAdmob));
+router.post("/admin/admob/conectar", exigirAdmin, limitarTaxa({ nome: "admobconectar", max: 10 }), assinc(conectarAdmob));
+router.post("/admin/admob/desconectar", exigirAdmin, assinc(desconectarAdmobRota));
 
 router.post("/arquivos", limiteUpload, assinc(enviarArquivo));
 router.delete("/arquivos/:id", assinc(apagarArquivo));
