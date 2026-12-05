@@ -213,7 +213,7 @@ Em `transicao`, todas as rotas antigas respondem sem token (com log `[AUTH:trans
 
 ## 7. Testes
 
-`npm test` (`node --test --test-force-exit "test/*.test.js"`): 89 testes (19 novos em `test/loja-play.test.js`, banco `onze-motores-test-loja`), banco `onze-motores-test`, sem serviços externos.
+`npm test` (`node --test --test-force-exit "test/*.test.js"`): 90 testes (19 novos em `test/loja-play.test.js`, banco `onze-motores-test-loja`), banco `onze-motores-test`, sem serviços externos.
 Última execução: 05/12/2026, 65 de 65, contando os testes novos de funcionários e notificações do QA (os 4 de `test/motores-catalogo.test.js`, banco `onze-motores-test-catalogo`, cobrem o catálogo de motores; antes deles, o que confere que o admin, no modo estrito, ainda vê os pedidos de ficha de todos; os 3 anteriores cobrem as fotos servidas pela API; os 2 anteriores, o backup: senha fora do log e banco lido da URI; o mais novo cobre o `segue` das funções novas, fotos e excluir independentes de
 editar e a contagem separada de cada vista do desenho; os 2 anteriores cobrem as funções do plano pago: validação, espelho no
 `freeTier`, gravação campo a campo, contagem por dia, o mesmo item que não conta de novo, pago, livre, quem paga e admin).
