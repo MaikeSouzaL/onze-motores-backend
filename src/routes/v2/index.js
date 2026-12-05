@@ -4,8 +4,10 @@
  */
 import express from "express";
 import User from "../../models/User.js";
-import { exigirLogin } from "../../middleware/auth.js";
-import { limiteUpload } from "../../middleware/hardening.js";
+import { exigirLogin, exigirAdmin } from "../../middleware/auth.js";
+import { limiteUpload, limitarTaxa } from "../../middleware/hardening.js";
+import { ativarCompraPlay } from "../../controllers/googlePlay.controller.js";
+import { excluirMinhaConta, listarPedidos, concluirPedido } from "../../controllers/v2/conta.js";
 import { obterContexto } from "../../services/plano.service.js";
 import { me, appPublico, registrarAceiteTermos } from "../../controllers/v2/me.js";
 import {
@@ -86,6 +88,16 @@ router.delete("/favoritos/:tipo/:id", assinc(removerFavoritoPorCaminho));
 router.delete("/favoritos", assinc(removerFavoritoPorQuery));
 
 router.post("/uso/:recurso", assinc(usarRecurso));
+
+// Assinatura pela Google Play: o uid vem do token de login, nunca do corpo.
+router.post("/assinatura/google-play", limitarTaxa({ nome: "playcompra", max: 20 }), assinc(ativarCompraPlay));
+
+// Exclusão da própria conta (exigência da Google Play)
+router.post("/conta/excluir", limitarTaxa({ nome: "excluirconta", max: 5 }), assinc(excluirMinhaConta));
+
+// Pedidos de exclusão feitos pela página pública (só admin)
+router.get("/admin/pedidos-exclusao", exigirAdmin, assinc(listarPedidos));
+router.post("/admin/pedidos-exclusao/:id/concluir", exigirAdmin, assinc(concluirPedido));
 
 router.post("/arquivos", limiteUpload, assinc(enviarArquivo));
 router.delete("/arquivos/:id", assinc(apagarArquivo));

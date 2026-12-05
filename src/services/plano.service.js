@@ -12,10 +12,24 @@ import Funcionario from "../models/Funcionario.js";
 import UsoDiario from "../models/UsoDiario.js";
 import { calcularEstadoPlano, normalizarTier, PADRAO_FREE, PADRAO_PAGO } from "../utils/planoUtils.js";
 import { CHAVES_RECURSO, diaDeHoje, modosDoPlanoGratis } from "../constants/recursos.js";
+import { produtosDoConfig } from "./googlePlay.service.js";
 
 const DIA_MS = 24 * 60 * 60 * 1000;
 
-/** Bloco "app" (público): manutenção / atualização forçada. */
+/** Anúncios (AdMob) como o app lê: intervalo da tela cheia 0 (desligada) ou 3 a 120 minutos. */
+function blocoAnuncios(cfg) {
+  const a = cfg?.ads || {};
+  const min = Number(a.interstitialEveryMinutes);
+  return {
+    ativo: a.enabled === true,
+    banner: a.banner !== false,
+    intersticialMinutos: Number.isFinite(min) && min >= 3 ? Math.min(Math.floor(min), 120) : 0,
+    bannerId: typeof a.bannerUnitId === "string" && a.bannerUnitId.trim() ? a.bannerUnitId.trim() : null,
+    intersticialId: typeof a.interstitialUnitId === "string" && a.interstitialUnitId.trim() ? a.interstitialUnitId.trim() : null,
+  };
+}
+
+/** Bloco "app" (público): manutenção / atualização forçada, produtos da Google Play e anúncios. */
 export async function obterBlocoApp() {
   const cfg = await AppConfig.findOne({ key: "settings" }).lean();
   const g = cfg?.general || {};
@@ -26,7 +40,25 @@ export async function obterBlocoApp() {
     versaoMinima: g.minVersion || "1.0.0",
     forcarAtualizacao: g.forceUpdate === true,
     bloquearMotoresGratis: g.blockMotorsForFree === true,
+    assinaturaPlay: (({ mensal, anual }) => ({ mensal, anual }))(produtosDoConfig(cfg)),
+    anuncios: blocoAnuncios(cfg),
   };
+}
+
+/**
+ * Este usuário vê anúncio? Só quando os anúncios estão ligados e ele não paga: nem assinatura, nem teste,
+ * nem admin, nem funcionário de uma conta paga.
+ */
+async function deveMostrarAnuncios({ cfg, admin, usaPago, user, uid, agora }) {
+  if (cfg?.ads?.enabled !== true || admin || usaPago) return false;
+  if (user?.email) {
+    const vinculos = await Funcionario.find({ email: user.email, ativo: true, uid: { $ne: uid } }).select("uid").lean();
+    if (vinculos.length) {
+      const donos = await Subscription.find({ uid: { $in: vinculos.map((f) => f.uid) } }).lean();
+      if (donos.some((s) => { const e = calcularEstadoPlano(s, agora); return e.isPremium || e.isTrial; })) return false;
+    }
+  }
+  return true;
 }
 
 function mapearPermissoes(tier, admin) {
@@ -145,11 +177,14 @@ export async function obterContexto(uid, usuarioDoc = null, agora = new Date()) 
     if (func) papel = "funcionario";
   }
 
+  const mostrarAnuncios = await deveMostrarAnuncios({ cfg, admin, usaPago, user, uid, agora });
+
   return {
     admin,
     papel,
     user,
     usaPago,
+    mostrarAnuncios,
     recursos,
     // Só para o admin: como está o plano gratuito, para a tela de funções pagas.
     recursosPlanoGratis: admin ? modosGratis : undefined,
@@ -169,8 +204,9 @@ export async function obterContexto(uid, usuarioDoc = null, agora = new Date()) 
 
 /** Resposta pública de GET /v2/me (sem campos internos). */
 export function paraRespostaMe(ctx) {
-  const { usuario, plano, permissoes, limites, app, recursos, recursosPlanoGratis } = ctx;
-  return { usuario, plano, permissoes, limites, recursos, app, ...(recursosPlanoGratis ? { recursosPlanoGratis } : {}) };
+  const { usuario, plano, permissoes, limites, app, recursos, recursosPlanoGratis, mostrarAnuncios } = ctx;
+  // mostrarAnuncios fica dentro de "plano" para não mudar as chaves de topo que o app já conhece.
+  return { usuario, plano: { ...plano, mostrarAnuncios: mostrarAnuncios === true }, permissoes, limites, recursos, app, ...(recursosPlanoGratis ? { recursosPlanoGratis } : {}) };
 }
 
 /**

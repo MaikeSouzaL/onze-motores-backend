@@ -7,6 +7,7 @@ import { config } from "./config/index.js";
 import { connectDB } from "./config/database.js";
 import { buildApp } from "./app.js";
 import { startMotorWatcher } from "./services/motorWatcher.service.js";
+import { iniciarReconferenciaPlay } from "./services/googlePlay.service.js";
 
 // Importar serviço de backup (CommonJS)
 import { createRequire } from "module";
@@ -18,6 +19,7 @@ async function createApp() {
   try {
     await connectDB(); // MongoDB (Banco de dados principal)
     startMotorWatcher(); // Watcher de mudanças
+    await iniciarReconferenciaPlay(); // Reconsulta as assinaturas da Google Play a cada 6 h (só com credencial)
 
     // Iniciar agendador de backups automáticos (desligável só fora de produção: cópia local não vai para o Drive)
     if (process.env.BACKUP_DESLIGADO === "1") {

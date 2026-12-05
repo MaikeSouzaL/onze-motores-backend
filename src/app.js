@@ -12,6 +12,7 @@ import { rawBodyMiddleware, handleWebhook } from "./controllers/webhook.controll
 import { securityHeaders, respostasDeErroSeguras } from "./middleware/hardening.js";
 import { guardaEntrada, authContext } from "./middleware/auth.js";
 import { avisarSeSemProjetoFirebase, getAuthModo } from "./config/auth.js";
+import paginasPublicas from "./routes/paginasPublicas.js";
 import { armazenamentoLocal, lerArquivoLocal } from "./services/armazenamento.service.js";
 
 /** Limite do corpo JSON por rota. Termos/fotos legados usam base64 (padrão 25 MB). */
@@ -69,6 +70,9 @@ export function buildApp() {
       return res.send(arq.buffer);
     });
   }
+
+  // Páginas públicas (privacidade, termos, exclusão de conta) e app-ads.txt: fora de /api, sem login.
+  app.use(paginasPublicas);
 
   app.use("/api", guardaEntrada, authContext, routes);
 

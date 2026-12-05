@@ -2,7 +2,49 @@ import AppConfig from '../models/AppConfig.js';
 import { normalizarRecursosGratis } from '../constants/recursos.js';
 
 /** Blocos que o admin pode alterar via POST /api/config (lista branca, D-003). */
-const BLOCOS_PERMITIDOS = ['pricing', 'freeTier', 'paidTier', 'general', 'freeTrial', 'offer'];
+const BLOCOS_PERMITIDOS = ['pricing', 'freeTier', 'paidTier', 'general', 'freeTrial', 'offer', 'googlePlay', 'ads'];
+
+/** Blocos da loja (Google Play e anúncios): gravados só depois de validados campo a campo. */
+const ID_PRODUTO = /^[a-z0-9._]{1,100}$/;
+function validarBlocosLoja(entrada) {
+  const salvar = {};
+  const g = entrada.googlePlay;
+  if (g !== undefined) {
+    if (!g || typeof g !== 'object' || Array.isArray(g)) return { erro: 'googlePlay inválido.' };
+    for (const campo of ['monthlyProductId', 'annualProductId']) {
+      if (g[campo] === undefined) continue;
+      if (typeof g[campo] !== 'string' || !ID_PRODUTO.test(g[campo])) {
+        return { erro: `googlePlay.${campo}: use de 1 a 100 caracteres entre a-z, 0-9, ponto e sublinhado.` };
+      }
+      salvar[`googlePlay.${campo}`] = g[campo];
+    }
+  }
+  const a = entrada.ads;
+  if (a !== undefined) {
+    if (!a || typeof a !== 'object' || Array.isArray(a)) return { erro: 'ads inválido.' };
+    for (const campo of ['enabled', 'banner']) {
+      if (a[campo] === undefined) continue;
+      if (typeof a[campo] !== 'boolean') return { erro: `ads.${campo} deve ser verdadeiro ou falso.` };
+      salvar[`ads.${campo}`] = a[campo];
+    }
+    for (const campo of ['bannerUnitId', 'interstitialUnitId']) {
+      if (a[campo] === undefined) continue;
+      const v = typeof a[campo] === 'string' ? a[campo].trim() : null;
+      if (v === null || v.length > 100 || (v !== '' && !/^ca-app-pub-\d+\/\d+$/.test(v))) {
+        return { erro: `ads.${campo}: use o formato ca-app-pub-<números>/<números> (até 100 caracteres) ou deixe vazio.` };
+      }
+      salvar[`ads.${campo}`] = v;
+    }
+    if (a.interstitialEveryMinutes !== undefined) {
+      const n = a.interstitialEveryMinutes;
+      if (!Number.isInteger(n) || !(n === 0 || (n >= 3 && n <= 120))) {
+        return { erro: 'ads.interstitialEveryMinutes: use 0 (sem tela cheia) ou um número inteiro de 3 a 120.' };
+      }
+      salvar['ads.interstitialEveryMinutes'] = n;
+    }
+  }
+  return { salvar };
+}
 
 /**
  * @desc    Obter configurações do aplicativo
@@ -55,12 +97,18 @@ export const updateAppConfig = async (req, res) => {
     // tela acabou de gravar. Quem manda o bloco inteiro (app antigo) fica com o mesmo resultado de antes.
     const updateData = {};
     for (const bloco of permitidos) {
+      if (bloco === 'googlePlay' || bloco === 'ads') continue; // validados abaixo
       const valor = entrada[bloco];
       if (valor === undefined) continue;
       if (valor && typeof valor === 'object' && !Array.isArray(valor)) {
         for (const [campo, v] of Object.entries(valor)) if (v !== undefined) updateData[`${bloco}.${campo}`] = v;
       } else updateData[bloco] = valor;
     }
+
+    // Google Play e anúncios: só os campos conhecidos e válidos.
+    const loja = validarBlocosLoja(entrada);
+    if (loja.erro) return res.status(400).json({ success: false, codigo: 'CONFIG_INVALIDA', message: loja.erro });
+    Object.assign(updateData, loja.salvar);
 
     // Funções do plano gratuito (app 2.0). Grava só as funções enviadas e espelha no freeTier o que
     // o app antigo entende (pago = false; livre ou por dia = true).

@@ -1,0 +1,24 @@
+{
+  "versao": "2026-12-05",
+  "termos": {
+    "titulo": "Termos de Serviço",
+    "paragrafos": [
+      "TEXTO PROVISÓRIO. Substitua pelo texto final copiado do aplicativo.",
+      "O Onze Motores é um aplicativo para oficinas de rebobinagem criarem e guardarem fichas técnicas de motores, orçamentos e documentos.",
+      "Ao criar uma conta você declara que as informações que cadastra são suas ou que você tem autorização para usá-las.",
+      "A assinatura é cobrada pela Google Play (ou pelo meio de pagamento informado no app) e pode ser cancelada a qualquer momento; o acesso continua até o fim do período já pago.",
+      "Podemos alterar estes termos. Quando a versão mudar, o aplicativo pede um novo aceite."
+    ]
+  },
+  "privacidade": {
+    "titulo": "Política de Privacidade",
+    "paragrafos": [
+      "TEXTO PROVISÓRIO. Substitua pelo texto final copiado do aplicativo.",
+      "Guardamos os dados que você informa para o aplicativo funcionar: e-mail e nome da conta, dados da sua oficina, clientes, motores, orçamentos, fotos e documentos que você cadastra.",
+      "Usamos esses dados apenas para prestar o serviço, cobrar a assinatura, dar suporte e cumprir obrigações legais. Não vendemos seus dados.",
+      "Para quem não assina, o aplicativo pode exibir anúncios (Google AdMob), que podem usar o identificador de publicidade do aparelho.",
+      "Você pode excluir sua conta e seus dados no aplicativo (Mais, Perfil, Excluir minha conta) ou pela página de exclusão de conta. Registros de pagamento e de acesso são mantidos pelo prazo exigido em lei.",
+      "Dúvidas sobre privacidade: use o contato informado no aplicativo."
+    ]
+  }
+}

@@ -2,8 +2,8 @@
  * Regras de plano calculadas NO SERVIDOR (espelham o app, com as correções de D-069/F-16):
  *
  *  - premium  : status "active" com endDate futura (ou sem endDate), ou "canceled" com endDate futura.
- *               Trial local (sem assinatura Stripe) NÃO conta como premium.
- *  - trial    : trial.isTrial com trialEndDate futura e sem assinatura Stripe.
+ *               Trial local (sem assinatura Stripe nem Google Play) NÃO conta como premium.
+ *  - trial    : trial.isTrial com trialEndDate futura e sem assinatura Stripe nem Google Play.
  *               (o trial antigo também grava status "active"; aqui ele é tratado como trial,
  *               e expira sozinho na data, sem depender de cron)
  *  - free     : o restante (inclui past_due, expired, trial vencido).
@@ -14,7 +14,9 @@ export function calcularEstadoPlano(sub, agora = new Date()) {
 
   const fim = sub.endDate ? new Date(sub.endDate) : null;
   const fimValido = !fim || fim > agora;
-  const trialLocal = !!(sub.trial && sub.trial.isTrial) && !sub.stripeSubscriptionId;
+  // Trial local = sem assinatura paga em nenhum provedor (Stripe ou Google Play).
+  const temAssinaturaPaga = !!sub.stripeSubscriptionId || (!!sub.googlePlay?.purchaseToken && !String(sub.googlePlay.state || "").endsWith("PENDING")); // compra pendente ainda não é assinatura
+  const trialLocal = !!(sub.trial && sub.trial.isTrial) && !temAssinaturaPaga;
   const trialAteDate = sub.trial?.trialEndDate ? new Date(sub.trial.trialEndDate) : null;
 
   const isTrial = trialLocal && !!trialAteDate && trialAteDate > agora;

@@ -30,7 +30,9 @@ import clientRoutes from "./clientRoutes.js";
 import exportRoutes from "./exportRoutes.js";
 import v2Routes from "./v2/index.js";
 import { exigirAdmin } from "../middleware/auth.js";
-import { limiteBackup } from "../middleware/hardening.js";
+import { limiteBackup, limitarTaxa } from "../middleware/hardening.js";
+import { receberRtdn } from "../controllers/googlePlay.controller.js";
+import { criarPedidoPublico } from "../controllers/exclusaoPublica.controller.js";
 
 // Importar rotas de backup (CommonJS)
 import { createRequire } from "module";
@@ -59,6 +61,11 @@ router.get("/health", (req, res) => {
     timestamp: new Date().toISOString(),
   });
 });
+
+// Públicas (sem login): aviso em tempo real da Google Play (protegido por ?token=) e pedido de exclusão de conta.
+const assinc = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+router.post("/google-play/rtdn", limitarTaxa({ nome: "rtdn", max: 300 }), assinc(receberRtdn));
+router.post("/public/pedido-exclusao", limitarTaxa({ nome: "pedidoexclusao", max: 5, janelaMs: 60 * 60 * 1000 }), assinc(criarPedidoPublico));
 
 // Admin (D-006): TODAS as rotas /admin/* exigem login + papel admin, nos dois modos
 router.use("/admin", exigirAdmin);

@@ -213,7 +213,49 @@ Em `transicao`, todas as rotas antigas respondem sem token (com log `[AUTH:trans
 
 ## 7. Testes
 
-`npm test` (`node --test --test-force-exit "test/*.test.js"`): 58 testes, banco `onze-motores-test`, sem serviços externos.
+`npm test` (`node --test --test-force-exit "test/*.test.js"`): 89 testes (19 novos em `test/loja-play.test.js`, banco `onze-motores-test-loja`), banco `onze-motores-test`, sem serviços externos.
 Última execução: 05/12/2026, 65 de 65, contando os testes novos de funcionários e notificações do QA (os 4 de `test/motores-catalogo.test.js`, banco `onze-motores-test-catalogo`, cobrem o catálogo de motores; antes deles, o que confere que o admin, no modo estrito, ainda vê os pedidos de ficha de todos; os 3 anteriores cobrem as fotos servidas pela API; os 2 anteriores, o backup: senha fora do log e banco lido da URI; o mais novo cobre o `segue` das funções novas, fotos e excluir independentes de
 editar e a contagem separada de cada vista do desenho; os 2 anteriores cobrem as funções do plano pago: validação, espelho no
 `freeTier`, gravação campo a campo, contagem por dia, o mesmo item que não conta de novo, pago, livre, quem paga e admin).
+
+## 8. Loja: Google Play, anúncios e exclusão de conta (branch `loja-play`)
+
+Tudo aditivo: o Stripe e o app antigo seguem como estavam.
+
+### Rotas novas
+- `POST /api/v2/assinatura/google-play` (login). Corpo `{ productId, purchaseToken }`; o uid vem do token de login. O servidor
+  consulta o Google (nunca confia no app), confere `obfuscatedExternalAccountId === sha256(uid)` (sha256 do uid, em hexadecimal),
+  grava a assinatura e reconhece (acknowledge) a compra. Respostas: `200 { success, data: <assinatura, igual a GET /api/subscriptions/:uid> }`;
+  `202 { success, pendente: true, data }` quando a compra está PENDENTE (Pix/boleto: guarda token->uid sem ativar; o RTDN ativa depois);
+  400 `DADOS_INVALIDOS`/`COMPRA_INVALIDA`/`PRODUTO_DESCONHECIDO`; 403 `COMPRA_NAO_PERTENCE_A_CONTA`; 409 `COMPRA_DE_OUTRA_CONTA`;
+  502 `GOOGLE_PLAY_FALHA`; 503 `GOOGLE_PLAY_NAO_CONFIGURADO`.
+- `POST /api/google-play/rtdn?token=...` (público, Pub/Sub push `{ message: { data: base64 } }`). Sem `GOOGLE_PLAY_RTDN_TOKEN` 503; token errado 401;
+  mensagem inválida 400; sucesso, teste e token desconhecido 204 (o desconhecido vai para o log WARN); falha do Google 500 (o Pub/Sub repete).
+- Tarefa a cada 6 h (`server.js`, só com `GOOGLE_PLAY_SERVICE_ACCOUNT_FILE`): reconsulta as assinaturas da Play que vencem em até 24 h.
+- `POST /api/v2/conta/excluir` (login) `{ confirmacao: "EXCLUIR" }` -> `200 { success, resumo, assinaturaPlayAtiva, assinaturaStripeAtiva }`.
+  Admin não se exclui por aqui (400 `ADMIN_NAO_PODE_EXCLUIR`). Os recibos ficam, com o uid trocado por um código sem volta e `anonimizado: true`.
+- `POST /api/public/pedido-exclusao` (público, 5 por hora por IP) `{ email, motivo? }` -> 201 `{ success, data: { id } }`.
+- `GET /api/v2/admin/pedidos-exclusao` e `POST /api/v2/admin/pedidos-exclusao/:id/concluir` `{ apagarDados }` (admin).
+  Sem usuário com aquele e-mail: status `nao-encontrado`; com usuário: `concluido` (e, com `apagarDados`, roda a exclusão e grava o `resumo`).
+- Páginas HTML públicas, na raiz: `GET /privacidade`, `GET /termos`, `GET /excluir-conta` (+ `POST /excluir-conta`, formulário sem JavaScript) e
+  `GET /app-ads.txt`. O texto vem de `src/legal/textosLegais.json` (hoje PROVISÓRIO: trocar pelo texto final do app).
+
+### Mudanças em rotas existentes
+- `GET /api/v2/app` ganhou `assinaturaPlay: { mensal, anual }` e `anuncios: { ativo, banner, intersticialMinutos, bannerId, intersticialId }`.
+- `GET /api/v2/me`: **`plano.mostrarAnuncios`** (boolean) = anúncios ligados e o usuário não é admin, não assina, não está em teste e não é
+  funcionário de conta paga. Ficou dentro de `plano` para não mudar as chaves de topo.
+- `POST /api/config` (admin) aceita os blocos `googlePlay` (`monthlyProductId`, `annualProductId`: `[a-z0-9._]`, 1 a 100) e
+  `ads` (`enabled`, `banner`, `interstitialEveryMinutes` 0 ou 3 a 120, `bannerUnitId`, `interstitialUnitId`: `ca-app-pub-<n>/<n>` ou vazio). Inválido: 400 `CONFIG_INVALIDA`.
+- `Subscription` ganhou `provider` e `googlePlay`; `calcularEstadoPlano` não trata como trial quem tem `googlePlay.purchaseToken` (exceto compra pendente).
+
+### O que o dono configura
+1. Play Console > Configuração > Acesso à API: vincular um projeto do Google Cloud e criar uma conta de serviço; dar a ela as permissões
+   "Ver informações do app e baixar relatórios em massa", "Ver dados financeiros" e "Gerenciar pedidos e assinaturas". Baixar o JSON.
+2. Copiar o JSON para o servidor (fora do repositório, permissão 600) e definir `GOOGLE_PLAY_SERVICE_ACCOUNT_FILE=/caminho/arquivo.json`.
+3. Google Cloud: ativar a API Google Play Android Developer, criar um tópico Pub/Sub e dar ao `google-play-developer-notifications@system.gserviceaccount.com`
+   a função de publicador no tópico. Criar uma assinatura **push** para `https://api.onzemotores.com.br/api/google-play/rtdn?token=<segredo>`,
+   definir `GOOGLE_PLAY_RTDN_TOKEN=<segredo>` e, na Play Console > Monetização > Configuração de monetização, informar o tópico.
+   Enviar a notificação de teste e conferir 204 no log.
+4. Criar na Play os produtos de assinatura (`onze_motores_mensal` e `onze_motores_anual`, ou outros ids e ajustar em `POST /api/config`).
+5. AdMob: `ADMOB_APP_ADS_TXT=google.com, pub-XXXX, DIRECT, f08c47fec0942fa0` (use `\n` entre linhas) e ligar em `ads` do admin.
+6. Reiniciar o servidor. Variáveis documentadas em `.env.example`.

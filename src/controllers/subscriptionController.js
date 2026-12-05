@@ -3,14 +3,14 @@ import User from '../models/User.js';
 import AppConfig from '../models/AppConfig.js';
 
 /** Resposta compatível com o app antigo + campos de conveniência (aditivos). */
-function paraResposta(sub) {
+export function paraResposta(sub) {
   const obj = typeof sub.toObject === 'function' ? sub.toObject() : { ...sub };
   obj.premiumWelcomeShown = obj.flags?.premiumWelcomeShown ?? false;
   obj.trialWelcomeShown = obj.trial?.trialWelcomeShown ?? false;
   return obj;
 }
 
-function assinaturaGratisPadrao(uid) {
+export function assinaturaGratisPadrao(uid) {
   return { uid, status: 'free', plan: null, trial: { isTrial: false, trialUsed: false }, flags: {} };
 }
 

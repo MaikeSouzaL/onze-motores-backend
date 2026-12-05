@@ -12,6 +12,12 @@ const paymentReceiptSchema = new mongoose.Schema({
   stripeSubscriptionId: { type: String },
   stripeSessionId: { type: String },
   
+  // Google Play (aditivo): um recibo por pedido (latestOrderId); índice único evita duplicar.
+  provider: { type: String },
+  googlePlayOrderId: { type: String, unique: true, sparse: true },
+  // Conta excluída: o recibo fica (obrigação fiscal), sem ligação com a pessoa.
+  anonimizado: { type: Boolean, default: false },
+
   paymentDate: { type: Date, required: true },
   receiptNumber: { type: String, required: true },
 

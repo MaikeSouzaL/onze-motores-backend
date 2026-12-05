@@ -25,6 +25,21 @@ const subscriptionSchema = new mongoose.Schema({
   stripeSubscriptionId: { type: String },
   stripePriceId: { type: String },
   
+  // Quem cobra a assinatura. null = registros antigos (Stripe ou sem pagamento). Aditivo.
+  provider: { type: String, enum: ['stripe', 'google_play', null], default: null },
+
+  // Integração Google Play Billing (preenchido por sincronizarCompraPlay; nunca pelo app).
+  googlePlay: {
+    purchaseToken: { type: String, unique: true, sparse: true },
+    linkedPurchaseToken: { type: String }, // token da compra anterior (upgrade/troca de plano)
+    productId: { type: String },
+    latestOrderId: { type: String },
+    autoRenewing: { type: Boolean },
+    state: { type: String }, // subscriptionState devolvido pelo Google (ex.: SUBSCRIPTION_STATE_ACTIVE)
+    acknowledged: { type: Boolean },
+    ultimaConferencia: { type: Date },
+  },
+
   // Controle de Trial
   trial: {
     isTrial: { type: Boolean, default: false },

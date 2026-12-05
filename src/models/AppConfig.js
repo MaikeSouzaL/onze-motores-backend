@@ -83,6 +83,23 @@ const appConfigSchema = new mongoose.Schema({
     everyDays: { type: Number, default: 0, min: 0, max: 30 },
   },
 
+  // Produtos da assinatura na Google Play (app Android). Aditivo: doc antigo usa os padrões.
+  googlePlay: {
+    monthlyProductId: { type: String, default: 'onze_motores_mensal', maxlength: 100, trim: true },
+    annualProductId: { type: String, default: 'onze_motores_anual', maxlength: 100, trim: true },
+  },
+
+  // Anúncios (AdMob) para quem não assina. Aditivo: desligado por padrão.
+  // interstitialEveryMinutes: 0 = sem tela cheia; 3 a 120 = intervalo mínimo entre telas cheias.
+  ads: {
+    enabled: { type: Boolean, default: false },
+    banner: { type: Boolean, default: true },
+    interstitialEveryMinutes: { type: Number, default: 0, min: 0, max: 120 },
+    // IDs das unidades do AdMob (ca-app-pub-XXXX/YYYY). Vazio = o app usa o padrão dele.
+    bannerUnitId: { type: String, default: '', maxlength: 100, trim: true },
+    interstitialUnitId: { type: String, default: '', maxlength: 100, trim: true },
+  },
+
   // Funções do plano gratuito (app 2.0): livre, pago ou por dia, escolhido pelo admin. Aditivo: doc antigo
   // fica sem nada e vale o freeTier (o app antigo continua lendo o freeTier, que o servidor mantém espelhado).
   freeFeatures: Object.fromEntries(CHAVES_RECURSO.map((k) => [k, { type: recursoGratisSchema, default: undefined }])),
