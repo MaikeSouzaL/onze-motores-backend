@@ -1,5 +1,7 @@
 import AppConfig from '../models/AppConfig.js';
 import { normalizarRecursosGratis } from '../constants/recursos.js';
+import { produtosDoConfig } from '../services/googlePlay.service.js';
+import { sincronizarPrecosPlay } from '../services/playPrecos.service.js';
 
 /** Blocos que o admin pode alterar via POST /api/config (lista branca, D-003). */
 const BLOCOS_PERMITIDOS = ['pricing', 'freeTier', 'paidTier', 'general', 'freeTrial', 'offer', 'googlePlay', 'ads'];
@@ -8,6 +10,17 @@ const BLOCOS_PERMITIDOS = ['pricing', 'freeTier', 'paidTier', 'general', 'freeTr
 const ID_PRODUTO = /^[a-z0-9._]{1,100}$/;
 function validarBlocosLoja(entrada) {
   const salvar = {};
+  // Preço vira o preço cobrado na Google Play: número em reais, maior que zero, com até 2 casas.
+  const p = entrada.pricing;
+  if (p !== undefined && p !== null && typeof p === 'object' && !Array.isArray(p)) {
+    for (const campo of ['monthly', 'annual']) {
+      if (p[campo] === undefined) continue;
+      const n = p[campo];
+      if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0 || n > 100000 || Math.abs(Math.round(n * 100) - n * 100) > 1e-6) {
+        return { erro: `pricing.${campo}: use um valor em reais maior que zero, com até 2 casas decimais.` };
+      }
+    }
+  }
   const g = entrada.googlePlay;
   if (g !== undefined) {
     if (!g || typeof g !== 'object' || Array.isArray(g)) return { erro: 'googlePlay inválido.' };
@@ -60,8 +73,9 @@ function validarBlocosLoja(entrada) {
  */
 export const getAppConfig = async (req, res) => {
   try {
-    // Busca o documento único de configuração (padrão 'settings')
-    let config = await AppConfig.findOne({ key: 'settings' });
+    // Busca o documento único de configuração (padrão 'settings'). A rota é pública: o resultado do envio dos
+    // preços à Google Play fica só para o admin (GET /api/v2/admin/google-play).
+    let config = await AppConfig.findOne({ key: 'settings' }).select('-googlePlay.sync');
 
     if (!config) {
       // Se não existir, cria com valores padrão
@@ -127,15 +141,45 @@ export const updateAppConfig = async (req, res) => {
       for (const [campo, valor] of Object.entries(r.legado)) updateData[`freeTier.${campo}`] = valor;
     }
 
-    const config = await AppConfig.findOneAndUpdate(
+    const antes = await AppConfig.findOne({ key: 'settings' }).select('pricing googlePlay').lean();
+    let config = await AppConfig.findOneAndUpdate(
       { key: 'settings' },
       updateData,
       { new: true, upsert: true, runValidators: true }
     );
 
+    // Preço ou produto mudou: o servidor manda o preço novo para a Google Play (pedido do dono em 05/12/2026).
+    // O salvamento já valeu; o resultado do envio volta em playSync e fica guardado para o admin.
+    const precoDe = (c, k) => Math.round(Number(c?.pricing?.[k]) * 100);
+    const pa = produtosDoConfig(antes);
+    const pd = produtosDoConfig(config);
+    const mudouLoja =
+      !antes || precoDe(antes, 'monthly') !== precoDe(config, 'monthly') || precoDe(antes, 'annual') !== precoDe(config, 'annual') || pa.mensal !== pd.mensal || pa.anual !== pd.anual;
+    let playSync;
+    if (mudouLoja) {
+      // Espera a Google até 12 s (o app desiste em 20 s). Se demorar mais, o envio continua e o resultado fica
+      // guardado: o admin vê em Planos e limites.
+      const envio = sincronizarPrecosPlay().catch((e) => {
+        console.error('[GOOGLE_PLAY] envio dos preços falhou:', e?.message || e);
+        return null;
+      });
+      let relogio;
+      const limite = new Promise((ok) => {
+        relogio = setTimeout(() => ok('demorou'), 12000);
+      });
+      const r = await Promise.race([envio, limite]);
+      clearTimeout(relogio);
+      playSync =
+        r && r !== 'demorou'
+          ? r
+          : { em: new Date(), ok: false, pendente: true, emAndamento: r === 'demorou', mensagem: r === 'demorou' ? 'A Google Play está demorando. O envio continua e o resultado aparece em Planos e limites em instantes.' : 'Não foi possível enviar os preços à Google Play agora. Tente de novo em Planos e limites.', planos: {} };
+      config = await AppConfig.findOne({ key: 'settings' });
+    }
+
     res.status(200).json({
       success: true,
       data: config,
+      ...(playSync ? { playSync } : {}),
       message: 'Configurações atualizadas com sucesso'
     });
   } catch (error) {

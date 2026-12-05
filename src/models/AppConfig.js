@@ -87,6 +87,10 @@ const appConfigSchema = new mongoose.Schema({
   googlePlay: {
     monthlyProductId: { type: String, default: 'onze_motores_mensal', maxlength: 100, trim: true },
     annualProductId: { type: String, default: 'onze_motores_anual', maxlength: 100, trim: true },
+    // Último envio dos preços do admin à Play (playPrecos.service.js): { em, ok, pendente, codigo?, mensagem?,
+    // planos: { monthly|annual: { productId, acao, basePlanId, preco, anterior, estado } | { productId, erro } } }.
+    // Escrito só pelo servidor; a rota pública da configuração não mostra.
+    sync: { type: mongoose.Schema.Types.Mixed, default: null },
   },
 
   // Anúncios (AdMob) para quem não assina. Aditivo: desligado por padrão.

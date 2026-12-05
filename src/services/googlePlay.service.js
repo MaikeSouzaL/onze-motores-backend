@@ -8,9 +8,15 @@
  * Variáveis de ambiente:
  *   GOOGLE_PLAY_SERVICE_ACCOUNT_FILE  caminho do JSON da conta de serviço (acesso à Play Console)
  *   GOOGLE_PLAY_PACKAGE               pacote do app (padrão com.onzemotores.orcamento)
- *   GOOGLE_PLAY_RTDN_TOKEN            segredo da URL do aviso em tempo real (rota /api/google-play/rtdn)
+ *   GOOGLE_PLAY_RTDN_EMAIL            e-mail da conta de serviço que assina o token OIDC do aviso em tempo real (Pub/Sub push)
+ *   GOOGLE_PLAY_RTDN_AUDIENCE         público do token OIDC (padrão: a própria URL da rota /api/google-play/rtdn)
+ *   GOOGLE_PLAY_RTDN_TOKEN            alternativa ao OIDC: segredo na URL do aviso (?token=)
  *
  * Nos testes o cliente do Google é trocado por um falso via definirClientePlay().
+ *
+ * O mesmo cliente cria e muda o preço das assinaturas na Play (monetization), a partir do preço do admin:
+ * ver playPrecos.service.js. A conta de serviço precisa, na Play Console, das permissões de ver informações do
+ * app, ver dados financeiros, gerenciar pedidos e assinaturas e gerenciar a presença na loja (produtos).
  */
 
 import crypto from "node:crypto";
@@ -23,6 +29,8 @@ export const PRODUTO_MENSAL_PADRAO = "onze_motores_mensal";
 export const PRODUTO_ANUAL_PADRAO = "onze_motores_anual";
 
 const ESCOPO = "https://www.googleapis.com/auth/androidpublisher";
+// Versão das regiões e moedas da Play usada ao criar e mudar preços (a mais nova publicada pela Google).
+export const VERSAO_REGIOES_PLAY = "2022/02";
 const HORA_MS = 60 * 60 * 1000;
 
 /** Erro com status HTTP e código estável, para as rotas responderem direto. */
@@ -63,13 +71,61 @@ function criarClienteReal() {
         requestBody: {},
       });
     },
+    // ---- catálogo (preços do admin -> Play)
+    /** A assinatura como a Play guarda, ou null se ela não existe. */
+    async lerProduto(productId) {
+      try {
+        const r = await api.monetization.subscriptions.get({ packageName: pacotePlay(), productId });
+        return r.data;
+      } catch (e) {
+        // 404 = a assinatura não existe (se for o app que não existe, criar falha e diz o motivo).
+        if (Number(e?.response?.status || e?.code) === 404) return null;
+        throw e;
+      }
+    },
+    async criarProduto(productId, assinatura) {
+      const r = await api.monetization.subscriptions.create({
+        packageName: pacotePlay(),
+        productId,
+        "regionsVersion.version": VERSAO_REGIOES_PLAY,
+        requestBody: assinatura,
+      });
+      return r.data;
+    },
+    /** Troca os planos base (preços) da assinatura. */
+    async atualizarProduto(productId, assinatura) {
+      const r = await api.monetization.subscriptions.patch({
+        packageName: pacotePlay(),
+        productId,
+        updateMask: "basePlans",
+        "regionsVersion.version": VERSAO_REGIOES_PLAY,
+        requestBody: assinatura,
+      });
+      return r.data;
+    },
+    async ativarPlanoBase(productId, basePlanId) {
+      await api.monetization.subscriptions.basePlans.activate({
+        packageName: pacotePlay(),
+        productId,
+        basePlanId,
+        requestBody: { packageName: pacotePlay(), productId, basePlanId },
+      });
+    },
+    /** Preço convertido pela Google para as outras regiões e moedas. */
+    async converterPreco(price) {
+      const r = await api.monetization.convertRegionPrices({ packageName: pacotePlay(), requestBody: { price } });
+      return r.data;
+    },
   };
 }
 
 let clienteInjetado = null;
 let clienteReal = null;
 
-/** Injeta um cliente falso ({ consultarAssinatura(token), reconhecer(productId, token) }). Sem argumento restaura o real. */
+/**
+ * Injeta um cliente falso ({ consultarAssinatura, reconhecer, lerProduto, criarProduto, atualizarProduto,
+ * ativarPlanoBase, converterPreco }). Sem argumento restaura o real.
+ */
 export function definirClientePlay(c) {
   clienteInjetado = c || null;
   clienteReal = null;
@@ -105,6 +161,11 @@ function traduzirFalhaGoogle(e) {
   }
   console.error("[GOOGLE_PLAY] falha ao falar com o Google:", e?.message || e);
   return new ErroLoja(502, "GOOGLE_PLAY_FALHA", "Não foi possível confirmar a compra com o Google Play agora. Tente de novo.");
+}
+
+/** O cliente do Google e o pacote do app, para quem mexe no catálogo (playPrecos.service.js). */
+export function clientePlay() {
+  return { cliente: obterCliente(), pacote: pacotePlay() };
 }
 
 // ---------------------------------------------------------------- mapeamentos
@@ -157,9 +218,18 @@ function formatarReais(valor) {
 
 // ---------------------------------------------------------------- sincronização
 
-async function gravarRecibo({ sub, orderId, plano, cfg, dados, agora }) {
+/** Preço que a Google cobra nesta assinatura (recurringPrice), em reais; null se ela não informar ou não for real. */
+export function precoCobrado(item) {
+  const m = item?.autoRenewingPlan?.recurringPrice;
+  if (!m || (m.currencyCode && m.currencyCode !== "BRL")) return null;
+  const v = Number(m.units || 0) + Number(m.nanos || 0) / 1e9;
+  return v > 0 ? Math.round(v * 100) / 100 : null;
+}
+
+async function gravarRecibo({ sub, orderId, plano, cfg, dados, item, agora }) {
   if (!orderId) return false;
-  const preco = Number(plano === "annual" ? cfg?.pricing?.annual : cfg?.pricing?.monthly) || 0;
+  // O que a Google cobrou de fato; sem essa informação, o preço do admin.
+  const preco = precoCobrado(item) ?? (Number(plano === "annual" ? cfg?.pricing?.annual : cfg?.pricing?.monthly) || 0);
   const renovacao = /\.\.\d+$/.test(orderId); // GPA.xxxx = 1ª cobrança; GPA.xxxx..N = renovações
   const inicio = dados.startTime ? new Date(dados.startTime) : null;
   const r = await PaymentReceipt.updateOne(
@@ -300,7 +370,7 @@ export async function sincronizarCompraPlay({ uid, productId, purchaseToken, ago
 
   // Recibo (um por pedido), só quando há pagamento efetivo.
   if (["ACTIVE", "CANCELED"].includes(nomeEstado(dados.subscriptionState)) && status !== "expired") {
-    await gravarRecibo({ sub, orderId: dados.latestOrderId, plano, cfg, dados, agora });
+    await gravarRecibo({ sub, orderId: dados.latestOrderId, plano, cfg, dados, item, agora });
   }
 
   // Sem reconhecer em 3 dias o Google estorna. Só reconhece compra viva.

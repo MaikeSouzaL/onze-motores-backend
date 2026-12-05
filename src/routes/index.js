@@ -62,7 +62,7 @@ router.get("/health", (req, res) => {
   });
 });
 
-// Públicas (sem login): aviso em tempo real da Google Play (protegido por ?token=) e pedido de exclusão de conta.
+// Públicas (sem login): aviso em tempo real da Google Play (token OIDC da Google ou ?token=) e pedido de exclusão de conta.
 const assinc = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 router.post("/google-play/rtdn", limitarTaxa({ nome: "rtdn", max: 300 }), assinc(receberRtdn));
 router.post("/public/pedido-exclusao", limitarTaxa({ nome: "pedidoexclusao", max: 5, janelaMs: 60 * 60 * 1000 }), assinc(criarPedidoPublico));

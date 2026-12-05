@@ -1,13 +1,19 @@
 /**
  * Rotas da Google Play:
- *   POST /api/v2/assinatura/google-play   o app manda o purchaseToken depois de comprar (exige login)
- *   POST /api/google-play/rtdn            aviso em tempo real do Google (Pub/Sub push), público com ?token=
+ *   POST /api/v2/assinatura/google-play          o app manda o purchaseToken depois de comprar (exige login)
+ *   POST /api/google-play/rtdn                   aviso em tempo real do Google (Pub/Sub push), público: vale o
+ *                                                token OIDC da Google (push com autenticação) ou ?token=
+ *   GET  /api/v2/admin/google-play               admin: credencial, produtos, preços na Play e o último envio
+ *   POST /api/v2/admin/google-play/sincronizar   admin: manda agora os preços do admin para a Play
  */
 import crypto from "node:crypto";
 import Joi from "joi";
+import { google } from "googleapis";
+import AppConfig from "../models/AppConfig.js";
 import { validar } from "../validators/v2.validator.js";
 import { paraResposta, assinaturaGratisPadrao } from "./subscriptionController.js";
-import { ErroLoja, sincronizarCompraPlay, pacotePlay } from "../services/googlePlay.service.js";
+import { ErroLoja, sincronizarCompraPlay, pacotePlay, playConfigurado, produtosDoConfig } from "../services/googlePlay.service.js";
+import { lerPrecosPlay, sincronizarPrecosPlay } from "../services/playPrecos.service.js";
 
 const respostaErro = (res, status, codigo, message) => res.status(status).json({ success: false, codigo, message });
 
@@ -45,15 +51,50 @@ function avisar(motivo, extra = {}) {
   console.log("WARN", { servico: "googlePlay.rtdn", motivo, ...extra, timestamp: new Date().toISOString() });
 }
 
+// ---------------------------------------------------------------- aviso com autenticação da Google (OIDC)
+
+let clienteOidc = null;
+/** Confere o token OIDC que o Pub/Sub manda (push com autenticação). Devolve o e-mail de quem assinou, ou null. */
+async function verificarOidcReal(token, audiencia) {
+  if (!clienteOidc) clienteOidc = new google.auth.OAuth2();
+  const ticket = await clienteOidc.verifyIdToken({ idToken: token, audience: audiencia });
+  const p = ticket.getPayload();
+  return p?.email && p.email_verified ? p.email : null;
+}
+let verificarOidc = verificarOidcReal;
+/** Nos testes: troca a conferência do token OIDC por uma falsa. Sem argumento restaura a real. */
+export function definirVerificadorRtdn(f) {
+  verificarOidc = f || verificarOidcReal;
+}
+
+/** Quem pode mandar o aviso: o Pub/Sub com o token OIDC da conta de serviço configurada, ou a URL com ?token=. */
+async function avisoAutorizado(req) {
+  const email = (process.env.GOOGLE_PLAY_RTDN_EMAIL || "").trim().toLowerCase();
+  const segredo = process.env.GOOGLE_PLAY_RTDN_TOKEN;
+  const cab = String(req.headers?.authorization || "");
+  if (email && /^Bearer\s+\S+/.test(cab)) {
+    const audiencia = (process.env.GOOGLE_PLAY_RTDN_AUDIENCE || "").trim() || `https://${req.get("host")}${String(req.originalUrl || "").split("?")[0]}`;
+    try {
+      const quem = await verificarOidc(cab.replace(/^Bearer\s+/, ""), audiencia);
+      if (quem && quem.toLowerCase() === email) return true;
+    } catch (e) {
+      avisar("token OIDC recusado", { erro: String(e?.message || e).slice(0, 120) });
+    }
+  }
+  const informado = typeof req.query?.token === "string" ? req.query.token : "";
+  return !!segredo && !!informado && tokenIgual(informado, segredo);
+}
+
 /**
- * POST /api/google-play/rtdn?token=...   corpo do Pub/Sub: { message: { data: base64(JSON) }, subscription }
+ * POST /api/google-play/rtdn   corpo do Pub/Sub: { message: { data: base64(JSON) }, subscription }
+ * Autenticação: token OIDC da Google (GOOGLE_PLAY_RTDN_EMAIL) ou ?token= (GOOGLE_PLAY_RTDN_TOKEN).
  * 204 = recebido (o Pub/Sub não repete); 500 = o Pub/Sub tenta de novo.
  */
 export async function receberRtdn(req, res) {
-  const segredo = process.env.GOOGLE_PLAY_RTDN_TOKEN;
-  if (!segredo) return respostaErro(res, 503, "RTDN_NAO_CONFIGURADO", "O aviso da Google Play não está configurado no servidor.");
-  const informado = typeof req.query?.token === "string" ? req.query.token : "";
-  if (!informado || !tokenIgual(informado, segredo)) return respostaErro(res, 401, "TOKEN_INVALIDO", "Token inválido.");
+  if (!process.env.GOOGLE_PLAY_RTDN_TOKEN && !(process.env.GOOGLE_PLAY_RTDN_EMAIL || "").trim()) {
+    return respostaErro(res, 503, "RTDN_NAO_CONFIGURADO", "O aviso da Google Play não está configurado no servidor.");
+  }
+  if (!(await avisoAutorizado(req))) return respostaErro(res, 401, "TOKEN_INVALIDO", "Token inválido.");
 
   const dataB64 = req.body?.message?.data;
   if (typeof dataB64 !== "string" || !dataB64) return respostaErro(res, 400, "ENTRADA_INVALIDA", "Mensagem do Pub/Sub inválida.");
@@ -92,4 +133,33 @@ export async function receberRtdn(req, res) {
     console.error("[GOOGLE_PLAY] falha ao processar o aviso:", e?.message || e);
     return respostaErro(res, 500, "FALHA_AO_PROCESSAR", "Falha ao processar o aviso. Tente de novo.");
   }
+}
+
+// ---------------------------------------------------------------- admin: preços na Play
+
+/** GET /api/v2/admin/google-play  o que o servidor sabe da Play: credencial, produtos, preços lá e o último envio. */
+export async function verPlayAdmin(req, res) {
+  const cfg = await AppConfig.findOne({ key: "settings" }).select("pricing googlePlay").lean();
+  const play = await lerPrecosPlay();
+  return res.json({
+    success: true,
+    data: {
+      configurado: playConfigurado(),
+      pacote: pacotePlay(),
+      produtos: produtosDoConfig(cfg),
+      precosAdmin: { monthly: cfg?.pricing?.monthly ?? null, annual: cfg?.pricing?.annual ?? null },
+      naPlay: play.planos,
+      ultimoEnvio: cfg?.googlePlay?.sync ?? null,
+    },
+  });
+}
+
+/**
+ * POST /api/v2/admin/google-play/sincronizar  manda agora os preços do admin para a Play.
+ * Sempre 200: o servidor respondeu; se a Play recusou ou não está configurada, o motivo vem em data (ok, mensagem,
+ * planos.*.erro). Assim o app não confunde falha da Google com servidor fora do ar.
+ */
+export async function sincronizarPlayAdmin(req, res) {
+  const r = await sincronizarPrecosPlay();
+  return res.json({ success: true, data: r });
 }

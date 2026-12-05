@@ -8,6 +8,7 @@ import { connectDB } from "./config/database.js";
 import { buildApp } from "./app.js";
 import { startMotorWatcher } from "./services/motorWatcher.service.js";
 import { iniciarReconferenciaPlay } from "./services/googlePlay.service.js";
+import { enviarPrecosPendentes } from "./services/playPrecos.service.js";
 
 // Importar serviço de backup (CommonJS)
 import { createRequire } from "module";
@@ -20,6 +21,8 @@ async function createApp() {
     await connectDB(); // MongoDB (Banco de dados principal)
     startMotorWatcher(); // Watcher de mudanças
     await iniciarReconferenciaPlay(); // Reconsulta as assinaturas da Google Play a cada 6 h (só com credencial)
+    // Preço do admin que ainda não foi para a Play (credencial nova, ou falha no último envio): manda agora.
+    enviarPrecosPendentes().catch((e) => console.error("[GOOGLE_PLAY] envio dos preços pendentes falhou:", e?.message || e));
 
     // Iniciar agendador de backups automáticos (desligável só fora de produção: cópia local não vai para o Drive)
     if (process.env.BACKUP_DESLIGADO === "1") {

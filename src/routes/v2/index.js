@@ -6,7 +6,7 @@ import express from "express";
 import User from "../../models/User.js";
 import { exigirLogin, exigirAdmin } from "../../middleware/auth.js";
 import { limiteUpload, limitarTaxa } from "../../middleware/hardening.js";
-import { ativarCompraPlay } from "../../controllers/googlePlay.controller.js";
+import { ativarCompraPlay, sincronizarPlayAdmin, verPlayAdmin } from "../../controllers/googlePlay.controller.js";
 import { excluirMinhaConta, listarPedidos, concluirPedido } from "../../controllers/v2/conta.js";
 import { obterContexto } from "../../services/plano.service.js";
 import { me, appPublico, registrarAceiteTermos } from "../../controllers/v2/me.js";
@@ -100,6 +100,9 @@ router.post("/conta/excluir", limitarTaxa({ nome: "excluirconta", max: 5 }), ass
 
 // Pedidos de exclusão feitos pela página pública (só admin)
 router.get("/admin/pedidos-exclusao", exigirAdmin, assinc(listarPedidos));
+// Preços da assinatura na Google Play (o servidor manda os preços do admin para a Play)
+router.get("/admin/google-play", exigirAdmin, assinc(verPlayAdmin));
+router.post("/admin/google-play/sincronizar", exigirAdmin, limitarTaxa({ nome: "playsync", max: 20 }), assinc(sincronizarPlayAdmin));
 router.post("/admin/pedidos-exclusao/:id/concluir", exigirAdmin, assinc(concluirPedido));
 
 router.post("/arquivos", limiteUpload, assinc(enviarArquivo));
