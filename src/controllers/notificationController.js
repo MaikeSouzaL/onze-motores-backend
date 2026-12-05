@@ -5,6 +5,10 @@ import { Expo } from 'expo-server-sdk';
 
 const expo = new Expo();
 
+// Id do Mongo em texto: sem isto, um id malformado virava 500 com a mensagem interna do banco.
+const idValido = (id) => typeof id === 'string' && /^[0-9a-fA-F]{24}$/.test(id);
+const ID_INVALIDO = { success: false, message: 'ID de notificação inválido' };
+
 /**
  * Criar notificação no banco e enviar push
  */
@@ -269,6 +273,7 @@ export const getUserNotifications = async (req, res) => {
 export const markAsRead = async (req, res) => {
   try {
     const { uid, notificationId } = req.params;
+    if (!idValido(notificationId)) return res.status(400).json(ID_INVALIDO);
 
     const notification = await Notification.findOneAndUpdate(
       { _id: notificationId, uid },
@@ -309,6 +314,7 @@ export const markAllAsRead = async (req, res) => {
 export const deleteNotification = async (req, res) => {
   try {
     const { uid, notificationId } = req.params;
+    if (!idValido(notificationId)) return res.status(400).json(ID_INVALIDO);
 
     const notification = await Notification.findOneAndDelete({ _id: notificationId, uid });
 

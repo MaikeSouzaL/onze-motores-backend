@@ -1,12 +1,18 @@
 import Funcionario from "../models/Funcionario.js";
 
+// Id do Mongo em texto: sem isto, um id malformado virava 500 com a mensagem interna do banco.
+const idValido = (id) => typeof id === "string" && /^[0-9a-fA-F]{24}$/.test(id);
+const ID_INVALIDO = { success: false, message: "ID de funcionário inválido" };
+
 /**
  * @desc    Criar funcionário
  * @route   POST /api/funcionarios
  */
 export const createFuncionario = async (req, res) => {
   try {
-    const { uid, nome, email, cor } = req.body;
+    const { uid, email, cor } = req.body;
+    // Nome só com espaços passava aqui e caía na validação do banco (500).
+    const nome = typeof req.body.nome === "string" ? req.body.nome.trim() : "";
 
     if (!uid || !nome) {
       return res.status(400).json({ 
@@ -81,13 +87,18 @@ export const updateFuncionario = async (req, res) => {
   try {
     const { id } = req.params;
     const { uid } = req.query;
-    const { nome, email, cor, ativo } = req.body;
+    const { email, cor, ativo } = req.body;
+    const nome = typeof req.body.nome === "string" ? req.body.nome.trim() : req.body.nome;
 
     if (!uid) {
-      return res.status(400).json({ 
-        success: false, 
-        message: "UID obrigatório" 
+      return res.status(400).json({
+        success: false,
+        message: "UID obrigatório"
       });
+    }
+    if (!idValido(id)) return res.status(400).json(ID_INVALIDO);
+    if (nome === "") {
+      return res.status(400).json({ success: false, message: "O nome não pode ficar em branco" });
     }
 
     const funcionario = await Funcionario.findById(id);
@@ -144,16 +155,17 @@ export const deleteFuncionario = async (req, res) => {
     if (!uid) {
       return res.status(400).json({ 
         success: false, 
-        message: "UID obrigatório" 
+        message: "UID obrigatório"
       });
     }
+    if (!idValido(id)) return res.status(400).json(ID_INVALIDO);
 
     const funcionario = await Funcionario.findById(id);
 
     if (!funcionario) {
-      return res.status(404).json({ 
-        success: false, 
-        message: "Funcionário não encontrado" 
+      return res.status(404).json({
+        success: false,
+        message: "Funcionário não encontrado"
       });
     }
 

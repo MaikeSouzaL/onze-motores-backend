@@ -927,3 +927,60 @@ test("uso por dia: conta, não conta a mesma ficha de novo, para no limite; pago
     await UsoDiario.deleteMany({});
   }
 });
+
+// QA 04/12/2026: entrada inválida nas rotas antigas de funcionários e avisos dava 500 com a mensagem interna do banco.
+test("rotas antigas: nome em branco e id malformado dão 400, não 500", async () => {
+  const { default: Funcionario } = await import("../src/models/Funcionario.js");
+  const { default: Notification } = await import("../src/models/Notification.js");
+  modo("transicao");
+  const t = fb("alice", "alice@t.com");
+  try {
+    let r = await api("POST", "/api/funcionarios", { token: t, corpo: { uid: "alice", nome: "   " } });
+    assert.equal(r.status, 400);
+    r = await api("POST", "/api/funcionarios", { token: t, corpo: { uid: "alice", nome: "  Zé  " } });
+    assert.equal(r.status, 201);
+    assert.equal(r.json.data.nome, "Zé");
+    const id = r.json.data._id;
+    r = await api("PUT", `/api/funcionarios/${id}?uid=alice`, { token: t, corpo: { nome: " " } });
+    assert.equal(r.status, 400);
+    assert.equal((await Funcionario.findById(id).lean()).nome, "Zé");
+    for (const [m, caminho] of [
+      ["PUT", "/api/funcionarios/nao-e-id?uid=alice"],
+      ["DELETE", "/api/funcionarios/nao-e-id?uid=alice"],
+      ["PUT", "/api/in-app-notifications/alice/nao-e-id/read"],
+      ["DELETE", "/api/in-app-notifications/alice/nao-e-id"],
+    ]) {
+      r = await api(m, caminho, { token: t, corpo: m === "PUT" ? { nome: "x" } : undefined });
+      assert.equal(r.status, 400, `${m} ${caminho}`);
+      assert.ok(!/Cast to ObjectId/.test(r.texto), `${m} ${caminho} vaza a mensagem do banco`);
+    }
+    // Id bem formado que não existe continua 404.
+    r = await api("DELETE", "/api/in-app-notifications/alice/000000000000000000000000", { token: t });
+    assert.equal(r.status, 404);
+  } finally {
+    await Funcionario.deleteMany({ uid: "alice" });
+    await Notification.deleteMany({ uid: "alice" });
+  }
+});
+
+// QA 04/12/2026: JSON malformado (400) ia para o log de erro com a pilha do body-parser e sem o caminho.
+test("JSON malformado: 400 registrado como WARN com método e caminho, sem console.error", async () => {
+  const erros = [];
+  const avisos = [];
+  const [erroOriginal, logOriginal] = [console.error, console.log];
+  console.error = (...a) => erros.push(a);
+  console.log = (...a) => avisos.push(a);
+  let r;
+  try {
+    r = await fetch(base + "/api/health", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{x" });
+  } finally {
+    console.error = erroOriginal;
+    console.log = logOriginal;
+  }
+  assert.equal(r.status, 400);
+  assert.equal(erros.filter((a) => String(a[0]).includes("Erro capturado")).length, 0);
+  const warn = avisos.find((a) => a[0] === "WARN" && a[1]?.status === 400);
+  assert.ok(warn, "o 400 deve aparecer como WARN");
+  assert.equal(warn[1].path, "/api/health");
+  assert.equal(warn[1].method, "POST");
+});
