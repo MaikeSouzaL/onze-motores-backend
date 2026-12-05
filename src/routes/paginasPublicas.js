@@ -3,23 +3,32 @@
  * e app-ads.txt do AdMob. Não passam por login nem pelo bloqueio de manutenção (que só existe no app).
  */
 import express from "express";
-import PedidoExclusao from "../models/PedidoExclusao.js";
 import { limitarTaxa } from "../middleware/hardening.js";
 import { paginaPrivacidade, paginaTermos, paginaExcluirConta, paginaPedidoRecebido } from "../legal/paginas.js";
-import { validarPedidoExclusao } from "../controllers/exclusaoPublica.controller.js";
+import { registrarPedidoExclusao, validarPedidoExclusao } from "../controllers/exclusaoPublica.controller.js";
 
 const router = express.Router();
 const assinc = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
-
-const limitePedido = limitarTaxa({ nome: "pedidoexclusao", max: 5, janelaMs: 60 * 60 * 1000 });
 
 /** O CSP global é `default-src 'none'`: estas páginas liberam só o CSS embutido e o envio do formulário. */
 function html(res, corpo, status = 200) {
   res.set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
   res.set("Content-Type", "text/html; charset=utf-8");
-  res.set("Cache-Control", "public, max-age=300");
+  if (!res.get("Cache-Control")) res.set("Cache-Control", "public, max-age=300"); // respostas de envio já vêm com no-store
   return res.status(status).send(corpo);
 }
+
+/** Quem passa do limite no navegador vê a própria página com o aviso, não o JSON da API. */
+const limitePedido = limitarTaxa({
+  nome: "pedidoexclusao",
+  max: 5,
+  janelaMs: 60 * 60 * 1000,
+  aoExceder: (_req, res, segundos) => {
+    const minutos = Math.max(1, Math.ceil(segundos / 60));
+    res.set("Cache-Control", "no-store");
+    return html(res, paginaExcluirConta({ erro: `Muitos pedidos enviados daqui. Tente de novo em ${minutos} min.` }), 429);
+  },
+});
 
 router.get("/privacidade", (_req, res) => html(res, paginaPrivacidade()));
 router.get("/termos", (_req, res) => html(res, paginaTermos()));
@@ -35,7 +44,7 @@ router.post(
     if (erro) {
       return html(res, paginaExcluirConta({ erro, valores: { email: req.body?.email, motivo: req.body?.motivo } }), 400);
     }
-    await PedidoExclusao.create({ ...valor, origem: "web" });
+    await registrarPedidoExclusao(valor);
     return html(res, paginaPedidoRecebido(), 201);
   })
 );

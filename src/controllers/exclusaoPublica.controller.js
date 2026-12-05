@@ -23,10 +23,20 @@ export function validarPedidoExclusao(corpo) {
   return { valor };
 }
 
+/**
+ * Grava o pedido. Se o e-mail já tem um pedido pendente, devolve esse: clique duplo ou envio repetido
+ * não vira pedido em dobro na lista do admin.
+ */
+export async function registrarPedidoExclusao(valor) {
+  const pendente = await PedidoExclusao.findOne({ email: valor.email, status: "pendente" });
+  if (pendente) return pendente;
+  return PedidoExclusao.create({ ...valor, origem: "web" });
+}
+
 export async function criarPedidoPublico(req, res) {
   const { valor, erro } = validarPedidoExclusao(req.body);
   if (erro) return res.status(400).json({ success: false, codigo: "DADOS_INVALIDOS", message: erro });
-  const pedido = await PedidoExclusao.create({ ...valor, origem: "web" });
+  const pedido = await registrarPedidoExclusao(valor);
   return res.status(201).json({
     success: true,
     message: "Pedido recebido. Vamos apagar a conta e os dados em até 30 dias.",

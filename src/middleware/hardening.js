@@ -28,7 +28,11 @@ setInterval(() => {
   for (const [k, v] of baldes) if (v.reinicia <= agora) baldes.delete(k);
 }, 60_000).unref();
 
-export function limitarTaxa({ nome, max, janelaMs = 60_000 }) {
+/**
+ * aoExceder(req, res, segundos): resposta própria quando passa do limite (ex.: página HTML).
+ * Sem ele, a resposta é o JSON da API.
+ */
+export function limitarTaxa({ nome, max, janelaMs = 60_000, aoExceder }) {
   return (req, res, next) => {
     if (process.env.RATE_LIMIT_DESLIGADO === "1") return next();
     const maxEfetivo = Number(process.env[`RATE_LIMIT_${nome.toUpperCase()}`]) || max;
@@ -44,7 +48,9 @@ export function limitarTaxa({ nome, max, janelaMs = 60_000 }) {
     res.setHeader("RateLimit-Limit", String(maxEfetivo));
     res.setHeader("RateLimit-Remaining", String(Math.max(0, maxEfetivo - b.n)));
     if (b.n > maxEfetivo) {
-      res.setHeader("Retry-After", String(Math.ceil((b.reinicia - agora) / 1000)));
+      const segundos = Math.ceil((b.reinicia - agora) / 1000);
+      res.setHeader("Retry-After", String(segundos));
+      if (aoExceder) return aoExceder(req, res, segundos);
       return res.status(429).json({
         success: false,
         codigo: "MUITAS_REQUISICOES",

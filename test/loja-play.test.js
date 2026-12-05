@@ -518,6 +518,10 @@ test("pedido público de exclusão + conclusão pelo admin", async () => {
 
   const a = await api("POST", "/api/public/pedido-exclusao", { corpo: { email: "Outro@T.com", motivo: "não uso mais" } });
   assert.equal(a.status, 201);
+  // Envio repetido do mesmo e-mail (clique duplo) devolve o pedido pendente, sem criar outro.
+  const a2 = await api("POST", "/api/public/pedido-exclusao", { corpo: { email: "outro@t.com" } });
+  assert.equal(a2.status, 201);
+  assert.equal(a2.json.data.id, a.json.data.id);
   const b = await api("POST", "/api/public/pedido-exclusao", { corpo: { email: "fantasma@t.com" } });
   assert.equal(b.status, 201);
 
@@ -574,6 +578,9 @@ test("POST /excluir-conta (formulário): cria o pedido, escapa o que foi digitad
   assert.equal(p.origem, "web");
   assert.equal(p.status, "pendente");
   assert.equal(p.motivo, "<b>teste</b>");
+  const de2 = await api("POST", "/excluir-conta", { form: { email: "form@t.com", motivo: "de novo" } });
+  assert.equal(de2.status, 201);
+  assert.equal(await PedidoExclusao.countDocuments({ email: "form@t.com" }), 1);
 
   const ruim = await api("POST", "/excluir-conta", { form: { email: "<script>x</script>", motivo: "m" } });
   assert.equal(ruim.status, 400);
