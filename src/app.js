@@ -13,6 +13,7 @@ import { securityHeaders, respostasDeErroSeguras } from "./middleware/hardening.
 import { guardaEntrada, authContext } from "./middleware/auth.js";
 import { avisarSeSemProjetoFirebase, getAuthModo } from "./config/auth.js";
 import paginasPublicas from "./routes/paginasPublicas.js";
+import { receberAvisoAdmob } from "./controllers/anuncioPremiado.controller.js";
 import { armazenamentoLocal, lerArquivoLocal } from "./services/armazenamento.service.js";
 
 /** Limite do corpo JSON por rota. Termos/fotos legados usam base64 (padrão 25 MB). */
@@ -73,6 +74,9 @@ export function buildApp() {
 
   // Páginas públicas (privacidade, termos, exclusão de conta) e app-ads.txt: fora de /api, sem login.
   app.use(paginasPublicas);
+
+  // Aviso do AdMob de anúncio premiado assistido: sem login, a URL vem assinada pela Google (conferida no controller).
+  app.get("/api/admob/recompensa", (req, res, next) => receberAvisoAdmob(req, res).catch(next));
 
   app.use("/api", guardaEntrada, authContext, routes);
 

@@ -380,7 +380,7 @@ test("GET /v2/app traz assinaturaPlay e anuncios; o admin grava googlePlay e ads
     "versaoMinima",
   ]);
   assert.deepEqual(app.json.assinaturaPlay, { mensal: "onze_motores_mensal", anual: "onze_motores_anual" });
-  assert.deepEqual(app.json.anuncios, { ativo: false, banner: true, intersticialMinutos: 0, bannerId: null, intersticialId: null });
+  assert.deepEqual(app.json.anuncios, { ativo: false, banner: true, intersticialMinutos: 0, bannerId: null, intersticialId: null, premiadoId: null });
 
   const adm = fb("adm");
   assert.equal((await api("POST", "/api/config", { token: fb("alice"), corpo: { ads: { enabled: true } } })).status, 403);
@@ -409,7 +409,7 @@ test("GET /v2/app traz assinaturaPlay e anuncios; o admin grava googlePlay e ads
   assert.equal(ok.status, 200);
   const dep = await api("GET", "/api/v2/app");
   assert.deepEqual(dep.json.assinaturaPlay, { mensal: "premium.mensal_v2", anual: "premium.anual_v2" });
-  assert.deepEqual(dep.json.anuncios, { ativo: true, banner: false, intersticialMinutos: 10, bannerId: "ca-app-pub-123/456", intersticialId: "ca-app-pub-123/789" });
+  assert.deepEqual(dep.json.anuncios, { ativo: true, banner: false, intersticialMinutos: 10, bannerId: "ca-app-pub-123/456", intersticialId: "ca-app-pub-123/789", premiadoId: null });
   await api("POST", "/api/config", { token: adm, corpo: { ads: { bannerUnitId: "", interstitialUnitId: "" } } });
   assert.equal((await api("GET", "/api/v2/app")).json.anuncios.bannerId, null);
   // volta os produtos padrão para os outros testes

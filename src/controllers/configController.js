@@ -22,12 +22,12 @@ function validarBlocosLoja(entrada) {
   const a = entrada.ads;
   if (a !== undefined) {
     if (!a || typeof a !== 'object' || Array.isArray(a)) return { erro: 'ads inválido.' };
-    for (const campo of ['enabled', 'banner']) {
+    for (const campo of ['enabled', 'banner', 'rewardedEnabled', 'rewardedPaidFunctions']) {
       if (a[campo] === undefined) continue;
       if (typeof a[campo] !== 'boolean') return { erro: `ads.${campo} deve ser verdadeiro ou falso.` };
       salvar[`ads.${campo}`] = a[campo];
     }
-    for (const campo of ['bannerUnitId', 'interstitialUnitId']) {
+    for (const campo of ['bannerUnitId', 'interstitialUnitId', 'rewardedUnitId']) {
       if (a[campo] === undefined) continue;
       const v = typeof a[campo] === 'string' ? a[campo].trim() : null;
       if (v === null || v.length > 100 || (v !== '' && !/^ca-app-pub-\d+\/\d+$/.test(v))) {
@@ -41,6 +41,13 @@ function validarBlocosLoja(entrada) {
         return { erro: 'ads.interstitialEveryMinutes: use 0 (sem tela cheia) ou um número inteiro de 3 a 120.' };
       }
       salvar['ads.interstitialEveryMinutes'] = n;
+    }
+    // Anúncio premiado: quantos anúncios valem 1 uso e quantos usos por dia cada pessoa pode ganhar.
+    for (const [campo, min, max] of [['rewardedAdsPerUnlock', 1, 10], ['rewardedMaxPerDay', 1, 20]]) {
+      if (a[campo] === undefined) continue;
+      const n = a[campo];
+      if (!Number.isInteger(n) || n < min || n > max) return { erro: `ads.${campo}: use um número inteiro de ${min} a ${max}.` };
+      salvar[`ads.${campo}`] = n;
     }
   }
   return { salvar };

@@ -442,7 +442,7 @@ test("GET /v2/app é público e /v2/me devolve o contrato completo", async () =>
 
   const r = await api("GET", "/api/v2/me", { token: fb("alice", "alice@t.com") });
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(r.json).sort(), ["app", "limites", "permissoes", "plano", "recursos", "usuario"]);
+  assert.deepEqual(Object.keys(r.json).sort(), ["app", "limites", "permissoes", "plano", "recompensa", "recursos", "usuario"]);
   // Funções do plano gratuito: sem escolha do admin, vale o freeTier (PDF pago) e o resto livre.
   assert.deepEqual(r.json.recursos.gerarPdf, { modo: "pago" });
   assert.deepEqual(r.json.recursos.abrirFicha, { modo: "livre" });

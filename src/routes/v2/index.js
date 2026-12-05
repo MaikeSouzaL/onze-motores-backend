@@ -26,6 +26,7 @@ import {
 } from "../../controllers/v2/favoritos.js";
 import { enviarArquivo, apagarArquivo } from "../../controllers/v2/arquivos.js";
 import { usarRecurso } from "../../controllers/v2/uso.js";
+import { recompensaDeTeste } from "../../controllers/anuncioPremiado.controller.js";
 import { listarFotosTipo, arquivosFotosTipo, fotoAcervo } from "../../controllers/v2/midia.js";
 
 const router = express.Router();
@@ -88,6 +89,8 @@ router.delete("/favoritos/:tipo/:id", assinc(removerFavoritoPorCaminho));
 router.delete("/favoritos", assinc(removerFavoritoPorQuery));
 
 router.post("/uso/:recurso", assinc(usarRecurso));
+// Só em desenvolvimento (anúncio premiado de teste não manda o aviso assinado do AdMob); em produção é 404.
+router.post("/anuncios/recompensa-teste", assinc(recompensaDeTeste));
 
 // Assinatura pela Google Play: o uid vem do token de login, nunca do corpo.
 router.post("/assinatura/google-play", limitarTaxa({ nome: "playcompra", max: 20 }), assinc(ativarCompraPlay));

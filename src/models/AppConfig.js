@@ -98,6 +98,14 @@ const appConfigSchema = new mongoose.Schema({
     // IDs das unidades do AdMob (ca-app-pub-XXXX/YYYY). Vazio = o app usa o padrão dele.
     bannerUnitId: { type: String, default: '', maxlength: 100, trim: true },
     interstitialUnitId: { type: String, default: '', maxlength: 100, trim: true },
+    // Anúncio premiado: quem não paga e travou numa função assiste a N anúncios até o fim e ganha 1 uso dela.
+    // Só o aviso assinado do AdMob (verificação no servidor) conta um anúncio.
+    rewardedEnabled: { type: Boolean, default: false },
+    rewardedUnitId: { type: String, default: '', maxlength: 100, trim: true },
+    rewardedAdsPerUnlock: { type: Number, default: 3, min: 1, max: 10 },
+    rewardedMaxPerDay: { type: Number, default: 3, min: 1, max: 20 },
+    // Também libera funções sem acesso grátis (0 por dia), não só as que acabaram o limite do dia.
+    rewardedPaidFunctions: { type: Boolean, default: true },
   },
 
   // Funções do plano gratuito (app 2.0): livre, pago ou por dia, escolhido pelo admin. Aditivo: doc antigo

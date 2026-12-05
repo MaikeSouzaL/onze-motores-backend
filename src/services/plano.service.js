@@ -10,8 +10,10 @@ import AppConfig from "../models/AppConfig.js";
 import Motor from "../models/Motor.js";
 import Funcionario from "../models/Funcionario.js";
 import UsoDiario from "../models/UsoDiario.js";
+import RecompensaAnuncio from "../models/RecompensaAnuncio.js";
 import { calcularEstadoPlano, normalizarTier, PADRAO_FREE, PADRAO_PAGO } from "../utils/planoUtils.js";
-import { CHAVES_RECURSO, diaDeHoje, modosDoPlanoGratis } from "../constants/recursos.js";
+import { CHAVES_RECURSO, RECURSOS, diaDeHoje, modosDoPlanoGratis } from "../constants/recursos.js";
+import { calcularLiberacoes, configPremiado, semVerificacaoPermitida } from "./anuncioPremiado.service.js";
 import { produtosDoConfig } from "./googlePlay.service.js";
 
 const DIA_MS = 24 * 60 * 60 * 1000;
@@ -26,6 +28,8 @@ function blocoAnuncios(cfg) {
     intersticialMinutos: Number.isFinite(min) && min >= 3 ? Math.min(Math.floor(min), 120) : 0,
     bannerId: typeof a.bannerUnitId === "string" && a.bannerUnitId.trim() ? a.bannerUnitId.trim() : null,
     intersticialId: typeof a.interstitialUnitId === "string" && a.interstitialUnitId.trim() ? a.interstitialUnitId.trim() : null,
+    // Bloco do anúncio premiado (assistir para liberar 1 uso). Quem pode assistir vem em /me (recompensa).
+    premiadoId: configPremiado(cfg).unitId,
   };
 }
 
@@ -46,11 +50,11 @@ export async function obterBlocoApp() {
 }
 
 /**
- * Este usuário vê anúncio? Só quando os anúncios estão ligados e ele não paga: nem assinatura, nem teste,
- * nem admin, nem funcionário de uma conta paga.
+ * Esta conta pode ver anúncio? Só quem não paga: nem assinatura, nem teste, nem admin, nem funcionário de uma
+ * conta paga. Vale para a faixa e a tela cheia (com os anúncios ligados) e para o anúncio premiado.
  */
-async function deveMostrarAnuncios({ cfg, admin, usaPago, user, uid, agora }) {
-  if (cfg?.ads?.enabled !== true || admin || usaPago) return false;
+async function contaPodeVerAnuncio({ admin, usaPago, user, uid, agora }) {
+  if (admin || usaPago) return false;
   if (user?.email) {
     const vinculos = await Funcionario.find({ email: user.email, ativo: true, uid: { $ne: uid } }).select("uid").lean();
     if (vinculos.length) {
@@ -79,6 +83,18 @@ function mapearPermissoes(tier, admin) {
     admin,
   };
 }
+
+/** Campo antigo do freeTier -> permissão do /me que ele liga (para a função paga liberada por anúncio). */
+const PERMISSAO_DO_LEGADO = {
+  canRegisterMotors: "cadastrarMotores",
+  canEditMotors: "editarMotores",
+  canAccessEsquemas: "esquemas",
+  canGeneratePDF: "gerarPdf",
+  canGenerateOrcamento: "orcamento",
+  canGenerateLaudo: "laudo",
+  canGenerateRecibo: "recibo",
+  canGenerateGarantia: "garantia",
+};
 
 const TODAS_LIBERADAS = {
   verMotores: true,
@@ -164,6 +180,40 @@ export async function obterContexto(uid, usuarioDoc = null, agora = new Date()) 
       CHAVES_RECURSO.map((k) => [k, modosGratis[k].modo === "limite" ? { ...modosGratis[k], usadosHoje: usado[k] ?? 0 } : { ...modosGratis[k] }])
     );
   }
+  // Anúncio premiado: usos ganhos hoje assistindo anúncios viram acessos a mais da função (a paga vira
+  // "por dia" com esses acessos), até a pessoa gastar. O que foi ganho vale o dia todo.
+  const podeVerAnuncio = await contaPodeVerAnuncio({ admin, usaPago, user, uid, agora });
+  const premiado = configPremiado(cfg);
+  const recompensa = { disponivel: false, porLiberacao: premiado.porLiberacao, maxPorDia: premiado.maxPorDia, liberadasHoje: 0, progresso: {} };
+  if (!usaPago) {
+    const eventos = await RecompensaAnuncio.find({ uid, dia: diaDeHoje(agora) }).select("recurso em").lean();
+    if (eventos.length) {
+      const permitido = (k) => !!modosGratis[k] && modosGratis[k].modo !== "livre" && (modosGratis[k].modo !== "pago" || premiado.funcoesPagas);
+      const { creditos, progresso, liberadas } = calcularLiberacoes(eventos, premiado, permitido);
+      recompensa.liberadasHoje = liberadas;
+      recompensa.progresso = progresso;
+      const pagasLiberadas = Object.keys(creditos).filter((k) => recursos[k].modo === "pago");
+      const usosPagas = pagasLiberadas.length
+        ? await UsoDiario.find({ uid, dia: diaDeHoje(agora), recurso: { $in: pagasLiberadas } }).select("recurso total").lean()
+        : [];
+      const usadoPaga = Object.fromEntries(usosPagas.map((u) => [u.recurso, u.total]));
+      for (const [k, c] of Object.entries(creditos)) {
+        const r = recursos[k];
+        if (r.modo === "limite") recursos[k] = { ...r, porDia: r.porDia + c, porAnuncio: c };
+        else if (r.modo === "pago") {
+          recursos[k] = { modo: "limite", porDia: c, usadosHoje: usadoPaga[k] ?? 0, porAnuncio: c };
+          // A permissão antiga que acompanha a função também abre (PDF, orçamento...), como no "por dia".
+          const p = PERMISSAO_DO_LEGADO[RECURSOS[k].legado];
+          if (p) permissoes[p] = true;
+          if (k === "excluirMotores") permissoes.excluirMotores = true;
+        }
+      }
+    }
+    recompensa.disponivel =
+      premiado.ativo && podeVerAnuncio && recompensa.liberadasHoje < premiado.maxPorDia && (!!premiado.unitId || semVerificacaoPermitida());
+    recompensa.funcoesPagas = premiado.funcoesPagas;
+  }
+
   const usados = await Motor.countDocuments({ uid });
   const maxBruto = admin ? "unlimited" : tier.maxMotors;
   const maximo = maxBruto === "unlimited" || maxBruto === null || maxBruto === undefined ? null : Number(maxBruto);
@@ -177,7 +227,7 @@ export async function obterContexto(uid, usuarioDoc = null, agora = new Date()) 
     if (func) papel = "funcionario";
   }
 
-  const mostrarAnuncios = await deveMostrarAnuncios({ cfg, admin, usaPago, user, uid, agora });
+  const mostrarAnuncios = cfg?.ads?.enabled === true && podeVerAnuncio;
 
   return {
     admin,
@@ -185,6 +235,7 @@ export async function obterContexto(uid, usuarioDoc = null, agora = new Date()) 
     user,
     usaPago,
     mostrarAnuncios,
+    recompensa,
     recursos,
     // Só para o admin: como está o plano gratuito, para a tela de funções pagas.
     recursosPlanoGratis: admin ? modosGratis : undefined,
@@ -204,9 +255,18 @@ export async function obterContexto(uid, usuarioDoc = null, agora = new Date()) 
 
 /** Resposta pública de GET /v2/me (sem campos internos). */
 export function paraRespostaMe(ctx) {
-  const { usuario, plano, permissoes, limites, app, recursos, recursosPlanoGratis, mostrarAnuncios } = ctx;
+  const { usuario, plano, permissoes, limites, app, recursos, recursosPlanoGratis, mostrarAnuncios, recompensa } = ctx;
   // mostrarAnuncios fica dentro de "plano" para não mudar as chaves de topo que o app já conhece.
-  return { usuario, plano: { ...plano, mostrarAnuncios: mostrarAnuncios === true }, permissoes, limites, recursos, app, ...(recursosPlanoGratis ? { recursosPlanoGratis } : {}) };
+  return {
+    usuario,
+    plano: { ...plano, mostrarAnuncios: mostrarAnuncios === true },
+    permissoes,
+    limites,
+    recursos,
+    recompensa,
+    app,
+    ...(recursosPlanoGratis ? { recursosPlanoGratis } : {}),
+  };
 }
 
 /**
