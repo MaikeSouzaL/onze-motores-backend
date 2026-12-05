@@ -1,0 +1,105 @@
+/**
+ * Painel admin na web: quem entrou e a lista de acesso (só o dono mexe). Fica fora do /v2 de propósito: lá o
+ * primeiro acesso cria a conta, e entrar no painel com uma conta Google qualquer não pode criar usuário.
+ *
+ * Quem entra sem acesso, com e-mail confirmado, vira um pedido para o dono aceitar (services/acessoPainel.service.js).
+ */
+import express from "express";
+import mongoose from "mongoose";
+import User from "../models/User.js";
+import { exigirLogin, motivoSemAdmin } from "../middleware/auth.js";
+import { limitarTaxa } from "../middleware/hardening.js";
+import { apagarAcesso, controleLigado, decidir, donosDoPainel, ehDono, liberarEmail, listarAcessos, marcarAcesso, normalizarEmail, registrarPedido } from "../services/acessoPainel.service.js";
+
+const router = express.Router();
+const assinc = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const negar = (res, status, codigo, message) => res.status(status).json({ success: false, codigo, message });
+
+router.get(
+  "/eu",
+  limitarTaxa({ nome: "paineleu", max: 60 }),
+  exigirLogin,
+  assinc(async (req, res) => {
+    const motivo = motivoSemAdmin(req);
+    if (!motivo) {
+      const u = await User.findOne({ uid: req.user.uid }).select("uid name email photoUrl").lean();
+      marcarAcesso(req.user).catch(() => undefined);
+      return res.json({
+        success: true,
+        data: {
+          uid: req.user.uid,
+          nome: u?.name ?? req.user.nome ?? null,
+          email: u?.email ?? req.user.email ?? null,
+          foto: u?.photoUrl ?? req.user.foto ?? null,
+          dono: ehDono(req.user),
+          controleDeAcesso: controleLigado(),
+        },
+      });
+    }
+    if (motivo[1] !== "SEM_PERMISSAO" || !controleLigado()) return negar(res, ...motivo);
+    if (!req.user.email || !req.user.emailVerificado) {
+      return negar(res, 403, "PAINEL_EMAIL_NAO_CONFIRMADO", "Entre com uma conta Google. Esta conta não tem o e-mail confirmado.");
+    }
+    const estado = await registrarPedido(req.user);
+    if (estado === "recusado") return negar(res, 403, "PAINEL_RECUSADO", "O dono do painel não liberou o acesso para esta conta.");
+    return negar(res, 403, "PAINEL_AGUARDANDO", "Pedido de acesso enviado. O dono do painel precisa aceitar antes de você entrar.");
+  }),
+);
+
+/** Só o dono (PAINEL_DONO_EMAIL, com e-mail confirmado) vê e muda quem entra. */
+function exigirDono(req, res, next) {
+  const motivo = motivoSemAdmin(req);
+  if (motivo) return negar(res, ...motivo);
+  if (!ehDono(req.user)) return negar(res, 403, "SO_DONO", "Só o dono do painel cuida de quem tem acesso.");
+  return next();
+}
+
+const idValido = (req, res, next) => (mongoose.isValidObjectId(req.params.id) ? next() : negar(res, 400, "ENTRADA_INVALIDA", "Pedido inválido."));
+
+router.get(
+  "/acessos",
+  exigirDono,
+  assinc(async (_req, res) => {
+    res.json({ success: true, data: { donos: donosDoPainel(), lista: await listarAcessos() } });
+  }),
+);
+
+router.post(
+  "/acessos",
+  exigirDono,
+  limitarTaxa({ nome: "painelacesso", max: 60 }),
+  assinc(async (req, res) => {
+    const email = normalizarEmail(req.body?.email);
+    if (!email) return negar(res, 400, "EMAIL_INVALIDO", "Digite um e-mail válido.");
+    if (donosDoPainel().includes(email)) return negar(res, 400, "JA_E_DONO", "Este e-mail é do dono e já tem acesso.");
+    res.json({ success: true, data: await liberarEmail(email, req.user.email) });
+  }),
+);
+
+for (const [acao, estado] of [
+  ["liberar", "liberado"],
+  ["recusar", "recusado"],
+]) {
+  router.post(
+    `/acessos/:id/${acao}`,
+    exigirDono,
+    idValido,
+    assinc(async (req, res) => {
+      const doc = await decidir(req.params.id, estado, req.user.email);
+      if (!doc) return negar(res, 404, "NAO_ENCONTRADO", "Pedido não encontrado.");
+      res.json({ success: true, data: doc });
+    }),
+  );
+}
+
+router.delete(
+  "/acessos/:id",
+  exigirDono,
+  idValido,
+  assinc(async (req, res) => {
+    if (!(await apagarAcesso(req.params.id))) return negar(res, 404, "NAO_ENCONTRADO", "Pedido não encontrado.");
+    res.json({ success: true });
+  }),
+);
+
+export default router;

@@ -6,8 +6,9 @@
  *   authContext    -> resolve req.user a partir do Bearer token
  *                     (ID token Firebase OU JWT legado) e aplica a política do AUTH_MODO
  *
- * req.user = { uid, email, role, via: 'firebase' | 'legado', prova: boolean }
- *   - role vem SEMPRE da coleção User (nunca do token).
+ * req.user = { uid, email, emailVerificado, role, via: 'firebase' | 'legado', prova: boolean, nome?, foto? }
+ *   - role vem SEMPRE do servidor (nunca do token): da coleção User ou, com o controle do painel ligado,
+ *     da lista de acesso do painel (services/acessoPainel.service.js).
  *   - prova=true quando a identidade foi comprovada (Firebase, ou JWT legado emitido
  *     a partir de um ID token verificado).
  */
@@ -22,6 +23,7 @@ import {
   avisarSeSemProjetoFirebase,
 } from "../config/auth.js";
 import User from "../models/User.js";
+import { papelEfetivo } from "../services/acessoPainel.service.js";
 import { verificarIdTokenFirebase } from "../services/firebaseAuth.service.js";
 import { acharOperadorMongo, CHAVES_DE_ID } from "../utils/seguranca.js";
 
@@ -65,10 +67,10 @@ function negar(res, status, codigo, message) {
   return res.status(status).json({ success: false, codigo, message });
 }
 
-/** Busca o papel real no banco. */
-async function lerPapel(uid) {
+/** Papel real: o do banco, ou o da lista de acesso do painel quando o controle está ligado. */
+async function lerPapel(uid, ident) {
   const u = await User.findOne({ uid: String(uid) }).select("role").lean();
-  return u?.role === "admin" ? "admin" : "user";
+  return papelEfetivo(u?.role === "admin" ? "admin" : "user", ident);
 }
 
 /**
@@ -88,22 +90,31 @@ export async function resolverToken(token) {
         return null;
       }
       const payload = await verificarIdTokenFirebase(token);
+      const email = typeof payload.email === "string" ? payload.email.toLowerCase() : undefined;
+      const emailVerificado = !!email && payload.email_verified === true;
       return {
         uid: payload.sub,
-        email: typeof payload.email === "string" ? payload.email.toLowerCase() : undefined,
-        role: await lerPapel(payload.sub),
+        email,
+        emailVerificado,
+        role: await lerPapel(payload.sub, { email, emailVerificado }),
         via: "firebase",
         prova: true,
+        nome: typeof payload.name === "string" ? payload.name : undefined,
+        foto: typeof payload.picture === "string" ? payload.picture : undefined,
       };
     }
 
     if (alg === "HS256" && aceitaJwtLegado()) {
       const payload = jwt.verify(token, config.jwtSecret, { algorithms: ["HS256"] });
       if (typeof payload.uid !== "string" || !payload.uid) return null;
+      const email = typeof payload.email === "string" ? payload.email.toLowerCase() : undefined;
+      // E-mail confirmado só quando o JWT veio de um ID token verificado (prova).
+      const emailVerificado = !!email && payload.prova === true;
       return {
         uid: payload.uid,
-        email: typeof payload.email === "string" ? payload.email.toLowerCase() : undefined,
-        role: await lerPapel(payload.uid), // papel do banco, ignora o claim "role"
+        email,
+        emailVerificado,
+        role: await lerPapel(payload.uid, { email, emailVerificado }), // ignora o claim "role"
         via: "legado",
         prova: payload.prova === true,
       };
@@ -224,18 +235,20 @@ export function exigirLogin(req, res, next) {
   return next();
 }
 
-/** Exige token válido e papel admin no banco (nos DOIS modos). */
-export function exigirAdmin(req, res, next) {
-  if (!req.user) return negar(res, 401, "NAO_AUTENTICADO", "Autenticação necessária.");
-  if (req.user.role !== "admin") return negar(res, 403, "SEM_PERMISSAO", "Acesso restrito a administradores.");
+/** Por que a chamada não é de admin: [status, codigo, mensagem], ou null quando é. */
+export function motivoSemAdmin(req) {
+  if (!req.user) return [401, "NAO_AUTENTICADO", "Autenticação necessária."];
+  if (req.user.role !== "admin") return [403, "SEM_PERMISSAO", "Acesso restrito a administradores."];
   if (req.user.via === "legado" && !req.user.prova && !adminViaLegado()) {
-    return negar(
-      res,
-      403,
-      "ADMIN_REQUER_LOGIN_VERIFICADO",
-      "Ações de administrador exigem login verificado (atualize o aplicativo)."
-    );
+    return [403, "ADMIN_REQUER_LOGIN_VERIFICADO", "Ações de administrador exigem login verificado (atualize o aplicativo)."];
   }
+  return null;
+}
+
+/** Exige token válido e papel admin (nos DOIS modos). */
+export function exigirAdmin(req, res, next) {
+  const motivo = motivoSemAdmin(req);
+  if (motivo) return negar(res, ...motivo);
   return next();
 }
 

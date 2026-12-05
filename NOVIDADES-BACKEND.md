@@ -268,12 +268,16 @@ Usa as mesmas rotas da área admin do app (`/api/config`, `/api/admin/users`, `/
 baixo. Tudo aditivo; o app não muda. Publicar e configurar: `DEPLOY.md`, seção 8.
 
 ### Rotas novas
-- `GET /api/painel/eu` (admin): `{ uid, nome, email, foto }` de quem entrou. Fica fora do `/api/v2` para não criar conta no
-  primeiro acesso; sem token 401, quem não é admin 403.
+- `GET /api/painel/eu` (admin): `{ uid, nome, email, foto, dono, controleDeAcesso }` de quem entrou. Fica fora do `/api/v2`
+  para não criar conta no primeiro acesso; sem token 401. Sem acesso, 403 com `codigo`: `PAINEL_AGUARDANDO` (virou pedido
+  para o dono), `PAINEL_RECUSADO`, `PAINEL_EMAIL_NAO_CONFIRMADO` ou, sem controle de acesso, `SEM_PERMISSAO`.
+- `GET /api/painel/acessos` (só o dono): `{ donos, lista }` com os pedidos, liberados e recusados.
+  `POST /api/painel/acessos { email }` libera um e-mail; `POST /api/painel/acessos/:id/liberar|recusar`;
+  `DELETE /api/painel/acessos/:id` apaga (a próxima tentativa volta como pedido). Quem não é o dono recebe 403 `SO_DONO`.
 - `GET /api/v2/admin/painel/resumo` (admin): números da visão geral (usuários e novos por dia, contas por situação, pagantes
   e receita mensal estimada com o preço de hoje, motores, fichas do acervo, pedidos, anúncios premiados e uso das funções).
 - `GET /api/v2/admin/painel/motores?q=&dono=admin&uid=&pagina=&limite=` (admin): motores de todas as contas, mais recentes
-  primeiro, com o dono `{ uid, nome, email, admin, eu }`. `q` busca em marca, modelo, potência, tensão e etiquetas (texto
+  primeiro, com `foto` (a da placa ou, sem ela, a primeira foto do motor) e o dono `{ uid, nome, email, admin, eu }`. `q` busca em marca, modelo, potência, tensão e etiquetas (texto
   escapado); `limite` de 1 a 200 (padrão 50). Resposta `{ itens, total, pagina, limite }`.
 - `GET /api/v2/admin/painel/motores/:id` (admin): o motor como está gravado (sem `esquemaLigacao`; avisa
   `temDesenhoAntigo`), para editar no painel. 400 id inválido, 404 não existe. O cadastro e a edição usam `POST`/`PUT
@@ -287,6 +291,16 @@ baixo. Tudo aditivo; o app não muda. Publicar e configurar: `DEPLOY.md`, seçã
   Redireciona para `/painel-admin/#/receita?admob=ok|cancelado|erro|expirou|negado|sem-refresh`.
 - `GET /painel-admin/config.json` (público): `{ firebase: { apiKey, authDomain, projectId, appId } | null, tokenDeTeste }`.
 
+### Quem é admin (`PAINEL_DONO_EMAIL`)
+- Com `PAINEL_DONO_EMAIL` definido (e sempre em produção), admin é o dono mais os e-mails liberados no painel, com o e-mail
+  confirmado no token. O `role` do banco deixa de valer para isso: um admin antigo fora da lista recebe 403 nas rotas de
+  admin e, se entrar no painel, vira pedido. Em produção sem o dono no `.env`, ninguém é admin. Fora de produção e sem o
+  dono, vale o `role` como antes (os testes antigos rodam assim).
+- `req.user` ganhou `emailVerificado` (token Firebase com `email_verified`, ou JWT antigo com `prova`), `nome` e `foto`.
+
 ### Banco
+- Coleção nova `acessospainel` (`AcessoPainel`): `{ email (único), estado: pendente|liberado|recusado, origem: pedido|manual,
+  nome, foto, uid, tentativas, ultimaTentativaEm, decididoEm, decididoPor, ultimoAcessoEm }`. No máximo 200 pedidos
+  pendentes guardados; tentar de novo só soma `tentativas`.
 - Coleção nova `integracoes` (`Integracao`): `{ chave: "admob", segredo, conta, publisherId, moeda, fusoHorario, conectadoEm, conectadoPor }`.
   `segredo` (fora das consultas por padrão) é o refresh token cifrado com AES-256-GCM (chave derivada do `JWT_SECRET`), então o backup do banco não leva o token em texto.

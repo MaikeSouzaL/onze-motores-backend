@@ -13,6 +13,8 @@ process.env.STRIPE_WEBHOOK_SECRET = "whsec_nao_usado";
 process.env.AUTH_MODO = "transicao";
 delete process.env.AUTH_ACEITAR_LEGADO;
 delete process.env.AUTH_ADMIN_LEGADO;
+// Controle de acesso do painel desligado (vale o User.role); o teste dele liga com um dono inventado.
+process.env.PAINEL_DONO_EMAIL = "";
 // Nunca usar credenciais reais de Drive nos testes
 for (const k of [
   "GOOGLE_CLIENT_EMAIL", "GOOGLE_PRIVATE_KEY", "GOOGLE_DRIVE_CLIENT_EMAIL", "GOOGLE_DRIVE_PRIVATE_KEY",

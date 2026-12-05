@@ -189,7 +189,7 @@ export async function listarMotoresPainel(req, res) {
   const [total, docs] = await Promise.all([
     Motor.countDocuments(filtro),
     Motor.find(filtro)
-      .select("uid marca modelo potencia rotacao voltagem fase frequencia totalFotos fotoPlacaUrl bobinagem.fases bobinagem.polos bobinagem.ranhuras createdAt updatedAt")
+      .select("uid marca modelo potencia rotacao voltagem fase frequencia totalFotos fotoPlacaUrl fotosMotorUrls bobinagem.fases bobinagem.polos bobinagem.ranhuras createdAt updatedAt")
       .sort({ updatedAt: -1 })
       .skip((pagina - 1) * limite)
       .limit(limite)
@@ -212,7 +212,8 @@ export async function listarMotoresPainel(req, res) {
       polos: d.bobinagem?.polos ?? null,
       ranhuras: d.bobinagem?.ranhuras ?? null,
       fotos: d.totalFotos ?? 0,
-      foto: d.fotoPlacaUrl || null,
+      // Miniatura da lista: a foto da placa ou, sem ela, a primeira foto do motor.
+      foto: d.fotoPlacaUrl || d.fotosMotorUrls?.find(Boolean) || null,
       criadoEm: d.createdAt,
       atualizadoEm: d.updatedAt,
       dono: { uid: d.uid, nome: dono?.name ?? null, email: dono?.email ?? null, admin: dono?.role === "admin", eu: d.uid === req.user.uid },

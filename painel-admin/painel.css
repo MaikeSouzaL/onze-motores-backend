@@ -434,6 +434,10 @@ svg.ic {
 .cartao + .cartao {
   margin-top: 16px;
 }
+/* Na grade o espaço vem do gap: sem isso o segundo cartão desce e as colunas ficam desalinhadas. */
+.grade > .cartao + .cartao {
+  margin-top: 0;
+}
 
 .grade {
   display: grid;
@@ -1431,8 +1435,8 @@ dialog.gaveta .dialogo-corpo {
 }
 .motor-foto {
   flex: none;
-  width: 40px;
-  height: 40px;
+  width: 52px;
+  height: 52px;
   border-radius: 8px;
   overflow: hidden;
   display: grid;
@@ -1602,6 +1606,39 @@ dialog.gaveta .dialogo-corpo {
   .grade-motor {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* ---------- acessos ao painel ---------- */
+
+.linha-adicionar {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.linha-adicionar .campo {
+  flex: 1 1 240px;
+}
+.lista-donos {
+  display: grid;
+  gap: 12px;
+}
+.acoes-linha {
+  display: inline-flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.so-leitor {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 @media (max-width: 900px) {

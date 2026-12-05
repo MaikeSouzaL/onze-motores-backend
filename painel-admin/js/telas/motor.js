@@ -6,7 +6,7 @@
 
 import { criarMotor, atualizarMotor, excluirMotor, enviarArquivo, lerMotor } from '../api.js';
 import { h, criarTela, cabecalho, cartao, botao, campo, segmentado, filtros, linhaInterruptor, aviso, dados, esqueleto, falhaAoCarregar, confirmar, avisar, verFoto, icone } from '../ui.js';
-import { dataBR, mensagemDeErro, plural } from '../util.js';
+import { dataBR, fotoReduzida, mensagemDeErro, plural } from '../util.js';
 import {
   CAMADAS,
   NOME_PARTIDA,
@@ -830,7 +830,11 @@ export default async function motor(alvo, ctx) {
     return h(
       'div',
       { class: 'miniatura', role: 'group', 'aria-label': rotulo },
-      h('button', { type: 'button', class: 'miniatura-abrir', 'aria-label': `Ver ${rotulo}`, onClick: () => verFoto(url, rotulo) }, h('img', { src: url, alt: '', loading: 'lazy' })),
+      h(
+        'button',
+        { type: 'button', class: 'miniatura-abrir', 'aria-label': `Ver ${rotulo}`, onClick: () => verFoto(fotoReduzida(url, 1600), rotulo) },
+        h('img', { src: fotoReduzida(url, 400), alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }),
+      ),
       h('button', { type: 'button', class: 'tirar', 'aria-label': `Tirar ${rotulo}`, title: 'Tirar', disabled: desabilitado, onClick: aoTirar }, icone('fechar', { width: 14, height: 14 })),
     );
   }

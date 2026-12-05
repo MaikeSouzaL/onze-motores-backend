@@ -5,7 +5,7 @@
 
 import { listarMotores } from '../api.js';
 import { h, criarTela, cabecalho, cartao, botao, busca, filtros, selo, esqueleto, falhaAoCarregar, vazio, icone, adiar } from '../ui.js';
-import { dataCurta, dataBR, mensagemDeErro, numero } from '../util.js';
+import { dataCurta, dataBR, fotoReduzida, mensagemDeErro, numero } from '../util.js';
 
 const LIMITE = 50;
 
@@ -158,7 +158,9 @@ export default async function motores(alvo, ctx) {
                           h(
                             'span',
                             { class: 'motor-foto', 'aria-hidden': 'true' },
-                            m.foto ? h('img', { src: m.foto, alt: '', loading: 'lazy', onError: (e) => e.currentTarget.replaceWith(icone('motor')) }) : icone('motor'),
+                            m.foto
+                              ? h('img', { src: fotoReduzida(m.foto, 120), alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', onError: (e) => e.currentTarget.replaceWith(icone('motor')) })
+                              : icone('motor'),
                           ),
                           h('div', null, h('b', null, nomeDoMotor(m)), h('span', null, placaCurta(m) || 'Sem dados da placa')),
                         ),

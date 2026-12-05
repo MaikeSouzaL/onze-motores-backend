@@ -1,7 +1,7 @@
 /** Casca do painel: entrada, menu, rotas (#/rota/param?x=y) e aviso de mudanças não salvas. */
 
 import { iniciarAuth, vigiarSessao, entrarComGoogle, entrarComTokenDeTeste, obterToken, sair, erroDeLogin } from './auth.js';
-import { configurarApi, lerEu, listarPedidos, listarExclusoes } from './api.js';
+import { configurarApi, lerEu, listarPedidos, listarExclusoes, listarAcessos } from './api.js';
 import { h, icone, avatar, renderizar, avisar, confirmar, aviso, botao, falhaAoCarregar, esqueleto } from './ui.js';
 import { mensagemDeErro, situacaoDoPedido } from './util.js';
 
@@ -18,7 +18,11 @@ const TELAS = {
   planos: () => import('./telas/planos.js'),
   funcoes: () => import('./telas/funcoes.js'),
   sistema: () => import('./telas/sistema.js'),
+  acessos: () => import('./telas/acessos.js'),
 };
+
+/** Telas só do dono do painel (o servidor também confere). */
+const SO_DONO = new Set(['acessos']);
 
 /** Tela de detalhe acende o item da lista dela no menu. */
 const MENU_DE = { usuario: 'usuarios', pedido: 'pedidos', motor: 'motores' };
@@ -48,13 +52,14 @@ const NAV = [
       { rota: 'sistema', texto: 'Sistema', ic: 'sistema' },
     ],
   },
+  { grupo: 'Painel', itens: [{ rota: 'acessos', texto: 'Acessos', ic: 'escudo', contador: 'acessos' }] },
 ];
 
 const raiz = document.getElementById('raiz');
 const estado = {
   modos: { google: false, tokenDeTeste: false },
   eu: null,
-  contadores: { pedidos: 0, exclusoes: 0 },
+  contadores: { pedidos: 0, exclusoes: 0, acessos: 0 },
   tela: null,
   hash: location.hash,
   forcarSaida: false,
@@ -86,7 +91,8 @@ function lerRota() {
   const bruto = location.hash.replace(/^#\/?/, '');
   const [caminho, busca = ''] = bruto.split('?');
   const [rota = '', ...resto] = caminho.split('/').map((p) => decodeURIComponent(p));
-  return { rota: TELAS[rota] ? rota : '', param: resto.join('/') || null, query: new URLSearchParams(busca), existe: !!TELAS[rota] };
+  const existe = !!TELAS[rota] && (!SO_DONO.has(rota) || !!estado.eu?.dono);
+  return { rota: existe ? rota : '', param: resto.join('/') || null, query: new URLSearchParams(busca), existe };
 }
 
 export function ir(caminho) {
@@ -107,7 +113,7 @@ function telaEntrada({ mensagem, erro } = {}) {
         { class: 'entrada-cartao' },
         h('img', { src: 'icone.svg', alt: '' }),
         h('h1', null, 'Painel admin'),
-        h('p', null, 'Entre com a conta Google de administrador do Onze Motores, a mesma do app.'),
+        h('p', null, 'Entre com a sua conta Google. Só o dono do painel e quem ele liberou entram.'),
         mensagem ? aviso(mensagem, { tipo: 'alerta' }) : null,
         erro ? aviso(erro, { tipo: 'erro' }) : null,
         estado.modos.google
@@ -154,13 +160,23 @@ function telaEntrada({ mensagem, erro } = {}) {
               ),
             )
           : null,
-        h('div', { class: 'entrada-rodape' }, 'Só administradores entram. O servidor confere o acesso a cada ação.'),
+        h('div', { class: 'entrada-rodape' }, 'Outra conta vira um pedido de acesso para o dono aceitar. O servidor confere o acesso a cada ação.'),
       ),
     );
   renderizar(raiz, desenhar);
 }
 
-function telaNaoAdmin(usuario) {
+/** Sem acesso: pedido enviado ao dono, recusado, conta sem e-mail confirmado ou (sem lista) conta que não é admin. */
+function telaNaoAdmin(usuario, codigo) {
+  const conta = usuario?.email ? `A conta ${usuario.email}` : 'Esta conta';
+  const [titulo, texto] =
+    codigo === 'PAINEL_AGUARDANDO'
+      ? ['Pedido de acesso enviado', `${conta} ainda não tem acesso ao painel. O dono já recebeu o seu pedido; quando ele aceitar, é só entrar de novo.`]
+      : codigo === 'PAINEL_RECUSADO'
+        ? ['Acesso não liberado', `${conta} não tem acesso ao painel. Fale com o dono do Onze Motores.`]
+        : codigo === 'PAINEL_EMAIL_NAO_CONFIRMADO'
+          ? ['Entre com a conta Google', `${conta} não tem o e-mail confirmado. Entre com uma conta Google.`]
+          : ['Acesso só para administradores', `${conta} não é de administrador do Onze Motores.`];
   renderizar(raiz, () =>
     h(
       'div',
@@ -169,8 +185,9 @@ function telaNaoAdmin(usuario) {
         'div',
         { class: 'entrada-cartao' },
         h('img', { src: 'icone.svg', alt: '' }),
-        h('h1', null, 'Acesso só para administradores'),
-        h('p', null, usuario?.email ? `A conta ${usuario.email} não é de administrador do Onze Motores.` : 'Esta conta não é de administrador do Onze Motores.'),
+        h('h1', null, titulo),
+        h('p', null, texto),
+        codigo === 'PAINEL_AGUARDANDO' ? botao('Já fui aceito, entrar de novo', { tipo: 'secundario', largo: true, onClick: () => verificarAdmin(usuario) }) : null,
         botao('Sair e entrar com outra conta', {
           tipo: 'primario',
           largo: true,
@@ -203,19 +220,23 @@ function desenharLateral() {
     h(
       'nav',
       { class: 'nav', 'aria-label': 'Menu do painel' },
-      NAV.map((g) => [
-        g.grupo ? h('div', { class: 'nav-grupo' }, g.grupo) : null,
-        g.itens.map((i) => {
-          const n = i.contador ? estado.contadores[i.contador] : 0;
-          return h(
-            'a',
-            { href: `#/${i.rota}`, class: ativa === i.rota ? 'ativo' : null, 'aria-current': ativa === i.rota ? 'page' : undefined, onClick: () => fecharMenu() },
-            icone(i.ic),
-            h('span', null, i.texto),
-            n > 0 ? h('span', { class: 'contador', 'aria-label': `${n} pendentes` }, n > 99 ? '99+' : String(n)) : null,
-          );
-        }),
-      ]),
+      NAV.map((g) => {
+        const itens = g.itens.filter((i) => !SO_DONO.has(i.rota) || eu.dono);
+        if (!itens.length) return null;
+        return [
+          g.grupo ? h('div', { class: 'nav-grupo' }, g.grupo) : null,
+          itens.map((i) => {
+            const n = i.contador ? estado.contadores[i.contador] : 0;
+            return h(
+              'a',
+              { href: `#/${i.rota}`, class: ativa === i.rota ? 'ativo' : null, 'aria-current': ativa === i.rota ? 'page' : undefined, onClick: () => fecharMenu() },
+              icone(i.ic),
+              h('span', null, i.texto),
+              n > 0 ? h('span', { class: 'contador', 'aria-label': `${n} pendentes` }, n > 99 ? '99+' : String(n)) : null,
+            );
+          }),
+        ];
+      }),
     ),
     h(
       'div',
@@ -327,8 +348,9 @@ function definirContadores(parcial) {
 }
 
 async function carregarContadores() {
-  const [pedidos, exclusoes] = await Promise.all([listarPedidos().catch(() => null), listarExclusoes().catch(() => null)]);
+  const [pedidos, exclusoes, acessos] = await Promise.all([listarPedidos().catch(() => null), listarExclusoes().catch(() => null), estado.eu?.dono ? listarAcessos().catch(() => null) : null]);
   const novo = {};
+  if (acessos) novo.acessos = acessos.lista.filter((p) => p.estado === 'pendente').length;
   if (pedidos) novo.pedidos = pedidos.filter((p) => situacaoDoPedido(p.status) === 'aguardando').length;
   if (exclusoes) novo.exclusoes = exclusoes.filter((p) => p.status === 'pendente').length;
   definirContadores(novo);
@@ -405,7 +427,7 @@ async function verificarAdmin(sessao) {
     estado.eu = await lerEu();
   } catch (e) {
     if (e.status === 403) {
-      telaNaoAdmin(sessao);
+      telaNaoAdmin(sessao, e.codigo);
       return;
     }
     if (e.status === 401) {

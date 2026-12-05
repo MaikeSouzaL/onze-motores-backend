@@ -33,7 +33,7 @@ import { exigirAdmin } from "../middleware/auth.js";
 import { limiteBackup, limitarTaxa } from "../middleware/hardening.js";
 import { receberRtdn } from "../controllers/googlePlay.controller.js";
 import { criarPedidoPublico } from "../controllers/exclusaoPublica.controller.js";
-import User from "../models/User.js";
+import painelRoutes from "./painel.routes.js";
 
 // Importar rotas de backup (CommonJS)
 import { createRequire } from "module";
@@ -72,12 +72,8 @@ router.post("/public/pedido-exclusao", limitarTaxa({ nome: "pedidoexclusao", max
 router.use("/admin", exigirAdmin);
 router.use("/admin", adminRoutes);
 
-// Painel admin na web: quem entrou. Fica fora do /v2 de propósito: lá o primeiro acesso cria a conta, e entrar
-// no painel com uma conta Google qualquer não pode criar usuário. Quem não é admin recebe 403 e nada é gravado.
-router.get("/painel/eu", exigirAdmin, assinc(async (req, res) => {
-  const u = await User.findOne({ uid: req.user.uid }).select("uid name email photoUrl").lean();
-  res.json({ success: true, data: { uid: req.user.uid, nome: u?.name ?? null, email: u?.email ?? req.user.email ?? null, foto: u?.photoUrl ?? null } });
-}));
+// Painel admin na web: quem entrou e quem pode entrar (lista do dono). Fica fora do /v2 de propósito.
+router.use("/painel", painelRoutes);
 
 // Rotas de Backup (Admin)
 router.use("/admin/backup", limiteBackup, backupRoutes);

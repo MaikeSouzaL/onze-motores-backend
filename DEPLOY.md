@@ -31,6 +31,7 @@ Todas têm padrão seguro. Nenhuma é obrigatória para o servidor subir, mas
 | `ARMAZENAMENTO_URL_BASE` | vazio | Endereço da API que o celular enxerga no modo `local` (ex.: `http://192.168.1.8:4882`), para as URLs das fotos. |
 | `FIREBASE_WEB_API_KEY` | vazio (o painel admin mostra "login não configurado") | Chave web do projeto Firebase do app, para a entrada com a conta Google no painel `/painel-admin` (seção 8). Não é segredo de servidor (vai para o navegador), mas fica no `.env`, fora do repositório público. |
 | `FIREBASE_WEB_APP_ID` | vazio | Opcional. Id do app web do Firebase, se houver um registrado. |
+| `PAINEL_DONO_EMAIL` | vazio: fora de produção vale o `role: "admin"` do banco; **em produção ninguém é admin** | E-mail do dono do painel admin (vírgula separa mais de um). Só ele entra sempre e só ele libera outros e-mails no painel (Acessos). Com ele definido, admin é o dono mais os e-mails liberados, e não mais o `role` do banco (seção 8). |
 | `FIREBASE_AUTH_DOMAIN` | `<FIREBASE_PROJECT_ID>.firebaseapp.com` | Opcional. Domínio da janela de login da Google no painel. |
 | `ADMOB_OAUTH_CLIENT_ID`, `ADMOB_OAUTH_CLIENT_SECRET` | vazio (a Receita do painel mostra só os anúncios premiados contados pelo servidor) | Cliente OAuth "Aplicativo da Web" do Google Cloud com a AdMob API ativada, para o painel ler quanto os anúncios rendem (seção 8). |
 | `ADMOB_OAUTH_RETORNO` | `https://api.onzemotores.com.br/api/admob/oauth` | Opcional. Endereço de retorno da autorização do AdMob; tem de ser igual ao cadastrado no cliente OAuth. |
@@ -134,8 +135,11 @@ Página estática servida pela própria API em `https://api.onzemotores.com.br/p
 `src/routes/painelAdmin.js`). Não precisa de build, de mudança no nginx (o `api.onzemotores.com.br` já leva tudo para a
 porta da API) nem de `CORS_ORIGENS` (o painel chama a API no mesmo endereço).
 
-- **Quem entra:** só quem tem `role: "admin"` no banco. A entrada é com a conta Google (Firebase), a mesma do app. Cada
-  chamada é conferida no servidor (`exigirAdmin`); quem não é admin vê "acesso só para administradores" e nada é gravado.
+- **Quem entra:** o dono (`PAINEL_DONO_EMAIL`) e os e-mails que ele liberou na tela **Acessos** (coleção `acessospainel`).
+  A entrada é com a conta Google (Firebase), a mesma do app, e o e-mail só vale confirmado (`email_verified`). Quem entra
+  com outra conta vira um **pedido** na tela Acessos, que só o dono vê, para aceitar ou recusar. Com o dono definido, o
+  papel de admin de cada chamada vem dessa lista e não do `role` do banco: um admin antigo fora da lista perde as rotas de
+  admin (no painel e no app) até o dono liberar o e-mail dele. Cada chamada é conferida no servidor (`exigirAdmin`).
   `GET /api/painel/eu` fica fora do `/api/v2` de propósito: não cria conta para quem entra com uma conta Google qualquer.
 - **Cabeçalhos:** a rota tem CSP própria (libera só o SDK do Firebase em `www.gstatic.com` e a janela de login da Google),
   `noindex` e nenhum cache dos arquivos (`no-cache`), então uma versão nova aparece ao recarregar.
@@ -144,12 +148,14 @@ porta da API) nem de `CORS_ORIGENS` (o painel chama a API no mesmo endereço).
 
 Para ligar em produção (ações do dono):
 
-1. **Login no painel.** No console do Firebase do app (projeto de `FIREBASE_PROJECT_ID`):
+1. **Dono do painel.** `PAINEL_DONO_EMAIL=<e-mail Google do dono>` no `.env` do servidor (antes de publicar esta versão:
+   em produção, sem ele, ninguém é admin).
+2. **Login no painel.** No console do Firebase do app (projeto de `FIREBASE_PROJECT_ID`):
    - Authentication > Configurações > Domínios autorizados: adicionar `api.onzemotores.com.br`.
    - Configurações do projeto > Geral: copiar a "Chave de API da Web" para `FIREBASE_WEB_API_KEY` no `.env` do servidor
      (se houver um app da Web registrado, o id dele pode ir em `FIREBASE_WEB_APP_ID`).
    - O provedor Google já está ligado (é o login do app).
-2. **Ganho com anúncios (opcional).** No Google Cloud (pode ser o mesmo projeto do app):
+3. **Ganho com anúncios (opcional).** No Google Cloud (pode ser o mesmo projeto do app):
    - Ativar a **AdMob API**.
    - APIs e serviços > Credenciais: criar um "ID do cliente OAuth" do tipo **Aplicativo da Web**, com o URI de
      redirecionamento autorizado `https://api.onzemotores.com.br/api/admob/oauth`. Se a tela de consentimento estiver
@@ -159,7 +165,7 @@ Para ligar em produção (ações do dono):
      leitura de relatórios). O refresh token fica cifrado na coleção nova `integracoes`, com chave derivada do
      `JWT_SECRET`: se o `JWT_SECRET` mudar, basta conectar de novo. "Desconectar" apaga o token.
    - Sem esse passo, a Receita mostra as assinaturas e os anúncios premiados contados pelo próprio servidor.
-3. Reiniciar a API (`pm2 restart onze-motores-api`) e abrir `https://api.onzemotores.com.br/painel-admin`.
+4. Reiniciar a API (`pm2 restart onze-motores-api --update-env`) e abrir `https://api.onzemotores.com.br/painel-admin`.
 
 A área admin do app continua no app até o dono aprovar tirá-la de lá; o painel usa as mesmas rotas que ela, então os dois
 podem ficar no ar juntos.

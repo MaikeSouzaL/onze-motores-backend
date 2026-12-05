@@ -89,7 +89,8 @@ test("/api/painel/eu: sem login 401; conta Google que não é admin 403 sem cria
   assert.equal((await api("GET", "/api/painel/eu", { token: fb("ana") })).status, 403);
   const ok = await api("GET", "/api/painel/eu", { token: fb("adm") });
   assert.equal(ok.status, 200);
-  assert.deepEqual(ok.json.data, { uid: "adm", nome: "Admin", email: "adm@t.com", foto: null });
+  // Sem PAINEL_DONO_EMAIL (fora de produção) vale o User.role e não há lista de acesso.
+  assert.deepEqual(ok.json.data, { uid: "adm", nome: "Admin", email: "adm@t.com", foto: null, dono: false, controleDeAcesso: false });
   // JWT antigo do app (sem prova) não entra; com prova (token de teste local) entra.
   const legado = jwt.sign({ uid: "adm" }, process.env.JWT_SECRET, { algorithm: "HS256", expiresIn: "5m" });
   assert.equal((await api("GET", "/api/painel/eu", { token: legado })).status, 403);

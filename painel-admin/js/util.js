@@ -49,6 +49,23 @@ export const dinheiro = (v) => moeda.format(Number.isFinite(Number(v)) ? Number(
 export const numero = (n) => (Number(n) || 0).toLocaleString('pt-BR');
 export const plural = (n, um, varios) => `${numero(n)} ${n === 1 ? um : varios}`;
 
+/**
+ * Foto do Google Drive num tamanho menor (largura em px): a lista e as miniaturas não baixam a foto inteira.
+ * Outros endereços ficam como estão.
+ */
+export function fotoReduzida(url, largura = 200) {
+  try {
+    const u = new URL(String(url));
+    if (/(^|\.)drive\.google\.com$/.test(u.hostname)) {
+      const id = u.searchParams.get('id') || (u.pathname.match(/\/file\/d\/([^/]+)/) || [])[1];
+      if (id && /^[\w-]{10,}$/.test(id)) return `https://lh3.googleusercontent.com/d/${id}=w${largura}`;
+    }
+  } catch {
+    /* não é endereço */
+  }
+  return url;
+}
+
 export function iniciais(nome) {
   const partes = String(nome ?? '')
     .trim()

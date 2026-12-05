@@ -100,3 +100,11 @@ export const lerUsuario = (uid) => api.get(`/v2/admin/painel/usuarios/${encodeUR
 export const lerAdmob = (atualizar) => api.get('/v2/admin/admob', atualizar ? { atualizar: 1 } : undefined, { tempo: 40000 }).then(dados);
 export const conectarAdmob = () => api.post('/v2/admin/admob/conectar').then(dados);
 export const desconectarAdmob = () => api.post('/v2/admin/admob/desconectar');
+
+/* ---------- quem entra no painel (só o dono) ---------- */
+
+export const listarAcessos = () => api.get('/painel/acessos').then(dados);
+export const adicionarAcesso = (email) => api.post('/painel/acessos', { email }).then(dados);
+export const liberarAcesso = (id) => api.post(`/painel/acessos/${encodeURIComponent(id)}/liberar`).then(dados);
+export const recusarAcesso = (id) => api.post(`/painel/acessos/${encodeURIComponent(id)}/recusar`).then(dados);
+export const apagarAcesso = (id) => api.del(`/painel/acessos/${encodeURIComponent(id)}`);
