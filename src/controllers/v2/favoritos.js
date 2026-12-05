@@ -34,7 +34,9 @@ export async function adicionarFavorito(req, res) {
       if (!/^[0-9a-fA-F]{24}$/.test(id)) return erro(res, 400, "ID_INVALIDO", "ID inválido.");
       const motor = await Motor.findById(id).select("uid").lean();
       if (!motor) return erro(res, 404, "NAO_ENCONTRADO", "Motor não encontrado.");
-      if (motor.uid !== uid && req.user.role !== "admin") return erro(res, 403, "SEM_PERMISSAO", "Sem acesso a este motor.");
+      // Motor de outra conta: só quem vê o catálogo de todos (admin ou plano com "ver todos os motores").
+      const veTodos = req.ctx?.permissoes?.soMeusMotores === false;
+      if (motor.uid !== uid && req.user.role !== "admin" && !veTodos) return erro(res, 403, "SEM_PERMISSAO", "Sem acesso a este motor.");
       await Favorite.create({ uid, motorId: new mongoose.Types.ObjectId(id) });
     } else {
       if (!/^a_[0-9a-f]{16}(-\d+)?$/.test(id)) return erro(res, 400, "ID_INVALIDO", "ID inválido.");

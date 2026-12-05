@@ -20,10 +20,28 @@ function idValido(id) {
   return typeof id === "string" && mongoose.isValidObjectId(id) && /^[0-9a-fA-F]{24}$/.test(id);
 }
 
-/** Lê os motores do usuário SEM esquemaLigacao, já com o indicador de desenho antigo. */
-async function lerMeusMotores(uid) {
+/**
+ * Quem pode ver os motores cadastrados por todas as contas: o admin e os planos em que o admin desligou
+ * "Vê apenas os próprios motores" (canOnlySeeOwnMotors = false), a mesma regra do app antigo.
+ */
+function veMotoresDeTodos(req) {
+  return req.ctx?.permissoes?.soMeusMotores === false;
+}
+
+/** Marca se o motor é de quem pede. De outra conta, o uid do dono não sai na resposta. */
+function paraLeitor(item, uid) {
+  if (item.uid === uid) return { ...item, seu: true };
+  const { uid: _dono, ...resto } = item;
+  return { ...resto, seu: false };
+}
+
+/**
+ * Lê os motores cadastrados SEM esquemaLigacao, já com o indicador de desenho antigo.
+ * `deTodos`: traz também os das outras contas (catálogo); senão, só os de `uid`.
+ */
+async function lerMotoresCadastrados(uid, deTodos) {
   const docs = await Motor.aggregate([
-    { $match: { uid } },
+    { $match: deTodos ? {} : { uid } },
     { $addFields: { temDesenhoAntigo: EXPR_TEM_DESENHO_ANTIGO } },
     { $project: { esquemaLigacao: 0, servicoImagem: 0 } },
     { $sort: { updatedAt: -1 } },
@@ -31,7 +49,7 @@ async function lerMeusMotores(uid) {
   ]);
   return docs.map((d) => {
     const { temDesenhoAntigo, ...resto } = d;
-    return paraItemV2({ ...resto, createdAt: d.createdAt, updatedAt: d.updatedAt }, temDesenhoAntigo);
+    return paraLeitor(paraItemV2({ ...resto, createdAt: d.createdAt, updatedAt: d.updatedAt }, temDesenhoAntigo), uid);
   });
 }
 
@@ -92,9 +110,10 @@ export async function listarMotores(req, res) {
   }
   const marcadores = soFavoritos ? null : { motores: await idsFavoritos(uid), acervo: null };
 
-  // ---- meus ----
+  // ---- cadastrados (os seus; no catálogo, também os das outras contas) ----
   if (mostrar !== "acervo") {
-    let itens = await lerMeusMotores(uid);
+    const deTodos = veMotoresDeTodos(req) && mostrar !== "meus";
+    let itens = await lerMotoresCadastrados(uid, deTodos);
     const q = normalizarTexto(filtros.q);
     const marcaN = normalizarTexto(filtros.marca);
     itens = itens.filter((m) => {
@@ -108,6 +127,9 @@ export async function listarMotores(req, res) {
     });
     ordenarMeus(itens, ordem);
     resposta.meus.total = itens.length;
+    // O app troca "Seus motores" por "Motores cadastrados" e mostra quantos são seus.
+    resposta.meus.deTodos = deTodos;
+    resposta.meus.seus = itens.filter((m) => m.seu).length;
     resposta.meus.itens = itens
       .slice((pagina - 1) * limite, pagina * limite)
       .map((m) => ({ ...m, favorito: marcadores ? marcadores.motores.has(m.id) : true }));
@@ -143,8 +165,11 @@ async function idsFavoritos(uid) {
   return new Set((await Favorite.find({ uid }).select("motorId").lean()).map((f) => String(f.motorId)));
 }
 
-/** Carrega o motor completo e confere dono/admin. Retorna { motor } ou responde erro. */
-async function carregarMotorDoDono(req, res) {
+/**
+ * Carrega o motor completo e confere dono/admin. Retorna { motor } ou responde erro.
+ * `leitura`: só para ver; vale também para quem vê o catálogo de todos.
+ */
+async function carregarMotorDoDono(req, res, { leitura = false } = {}) {
   const { id } = req.params;
   if (!idValido(id)) {
     erro(res, 400, "ID_INVALIDO", "ID inválido.");
@@ -155,7 +180,7 @@ async function carregarMotorDoDono(req, res) {
     erro(res, 404, "NAO_ENCONTRADO", "Motor não encontrado.");
     return null;
   }
-  if (motor.uid !== req.user.uid && req.user.role !== "admin") {
+  if (motor.uid !== req.user.uid && req.user.role !== "admin" && !(leitura && veMotoresDeTodos(req))) {
     erro(res, 403, "SEM_PERMISSAO", "Você não é o dono deste motor.");
     return null;
   }
@@ -174,10 +199,10 @@ function motorParaResposta(motorDoc) {
 /** GET /api/v2/motores/:id */
 export async function obterMotor(req, res) {
   if (negarSemPermissao(res, req.ctx, "verMotores")) return;
-  const motor = await carregarMotorDoDono(req, res);
+  const motor = await carregarMotorDoDono(req, res, { leitura: true });
   if (!motor) return;
   const favorito = !!(await Favorite.exists({ uid: req.user.uid, motorId: motor._id }));
-  return res.status(200).json({ motor: { ...motorParaResposta(motor), favorito } });
+  return res.status(200).json({ motor: { ...paraLeitor(motorParaResposta(motor), req.user.uid), favorito } });
 }
 
 /** POST /api/v2/motores */

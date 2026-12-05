@@ -78,6 +78,15 @@ entrar, uma vez por conta e versão, quando a pessoa marcou a caixinha de aceite
 `fase` é numérico (1 ou 3); `faseTexto` guarda o texto original do banco.
 Códigos: 400 `DADOS_INVALIDOS`, 403 (motor de outro usuário), 404.
 
+**Catálogo de motores (função do app antigo, devolvida em 05/12/2026).** Quem tem o catálogo vê os motores
+cadastrados por todas as contas: o admin e os planos em que o admin desligou "Vê apenas os próprios motores"
+(`freeTier.canOnlySeeOwnMotors` / `paidTier.canOnlySeeOwnMotors` = `false`; no contexto, `permissoes.soMeusMotores`).
+- Em `mostrar=todos`, `meus` traz os motores de todas as contas; `mostrar=meus` traz só os do usuário.
+  A resposta ganha `meus.deTodos` (a lista inclui outras contas) e `meus.seus` (quantos são do usuário).
+- Cada item ganha `seu` (true quando é do usuário). Motor de outra conta sai **sem** o `uid` do dono.
+- `GET /api/v2/motores/:id` abre o motor de outra conta para quem tem o catálogo; `PUT` e `DELETE` continuam só do
+  dono (ou admin). `POST /api/v2/favoritos` aceita favoritar o motor de outra conta.
+
 ### Acervo
 - `GET /api/v2/acervo?q=&marca=&fase=&polos=&ranhuras=&favoritos=1&ordem=&pagina=&limite=` -> `{ total, itens, pagina, limite }` (ordem padrão: marca)
 - `GET /api/v2/acervo/:id` (id estável `a_<16 hex>`) -> `{ motor }`
@@ -195,6 +204,6 @@ Em `transicao`, todas as rotas antigas respondem sem token (com log `[AUTH:trans
 ## 7. Testes
 
 `npm test` (`node --test --test-force-exit "test/*.test.js"`): 58 testes, banco `onze-motores-test`, sem serviços externos.
-Última execução: 04/12/2026, 59 de 59 (o mais novo confere que o admin, no modo estrito, ainda vê os pedidos de ficha de todos; os 3 anteriores cobrem as fotos servidas pela API; os 2 anteriores, o backup: senha fora do log e banco lido da URI; o mais novo cobre o `segue` das funções novas, fotos e excluir independentes de
+Última execução: 05/12/2026, 65 de 65, contando os testes novos de funcionários e notificações do QA (os 4 de `test/motores-catalogo.test.js`, banco `onze-motores-test-catalogo`, cobrem o catálogo de motores; antes deles, o que confere que o admin, no modo estrito, ainda vê os pedidos de ficha de todos; os 3 anteriores cobrem as fotos servidas pela API; os 2 anteriores, o backup: senha fora do log e banco lido da URI; o mais novo cobre o `segue` das funções novas, fotos e excluir independentes de
 editar e a contagem separada de cada vista do desenho; os 2 anteriores cobrem as funções do plano pago: validação, espelho no
 `freeTier`, gravação campo a campo, contagem por dia, o mesmo item que não conta de novo, pago, livre, quem paga e admin).
