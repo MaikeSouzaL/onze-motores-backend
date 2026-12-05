@@ -27,7 +27,7 @@ import {
 import { enviarArquivo, apagarArquivo } from "../../controllers/v2/arquivos.js";
 import { usarRecurso } from "../../controllers/v2/uso.js";
 import { recompensaDeTeste } from "../../controllers/anuncioPremiado.controller.js";
-import { listarFotosTipo, arquivosFotosTipo, fotoAcervo } from "../../controllers/v2/midia.js";
+import { listarFotosTipo, arquivosFotosTipo, fotoAcervo, arquivoGuardado } from "../../controllers/v2/midia.js";
 import {
   resumoPainel,
   listarMotoresPainel,
@@ -51,6 +51,8 @@ router.use("/midia/tipos-motor", arquivosFotosTipo, (_req, res) =>
 );
 // Público: foto de cada motor do acervo (grande e miniatura), guardada no banco.
 router.get("/midia/acervo/:arquivo", assinc(fotoAcervo));
+// Público: fotos e PDFs enviados pelo app e pelo painel, guardados no banco (antes iam para o Google Drive).
+router.get("/midia/arquivo", assinc(arquivoGuardado));
 
 router.use(exigirLogin);
 

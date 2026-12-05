@@ -6,11 +6,13 @@
  * GET /api/v2/midia/tipos-motor         → lista com URL e créditos (público)
  * GET /api/v2/midia/tipos-motor/<tipo>.jpg → a imagem (público, cache de 7 dias)
  * GET /api/v2/midia/acervo/<id>.jpg | <id>-mini.jpg → foto de um motor do acervo, do banco (público, cache de 1 ano)
+ * GET /api/v2/midia/arquivo?id=<id>   → foto ou PDF enviado pelo app/painel, do banco (público, cache de 1 ano)
  */
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import AcervoFoto from "../../models/AcervoFoto.js";
+import { abrirArquivoGuardado, ID_BANCO, infoArquivoGuardado } from "../../services/armazenamento.service.js";
 
 const PASTA_TIPOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../midia/tipos-motor");
 
@@ -66,6 +68,49 @@ export async function fotoAcervo(req, res) {
   res.setHeader("Content-Type", "image/jpeg");
   res.setHeader("Content-Length", String(buf.length));
   return res.status(200).end(buf);
+}
+
+/** Só estes tipos são entregues como são; outro tipo (não deveria existir) vai como download. */
+const TIPOS_EXIBIVEIS = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
+
+/**
+ * GET /api/v2/midia/arquivo?id=<id> — foto ou PDF guardado no banco (services/armazenamento.service.js). Público
+ * como era o link do Drive: o id é aleatório e só quem tem o endereço acha o arquivo. O conteúdo de um id
+ * nunca muda, então o celular guarda em cache por um ano.
+ */
+export async function arquivoGuardado(req, res) {
+  const id = typeof req.query.id === "string" ? req.query.id : "";
+  const naoAchou = () => res.status(404).json({ success: false, codigo: "NAO_ENCONTRADO", message: "Arquivo não encontrado." });
+  if (!ID_BANCO.test(id)) return naoAchou();
+  const etag = `"${id}"`;
+  const cabecalhos = () => {
+    res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    res.setHeader("ETag", etag);
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+  };
+  const inm = req.headers["if-none-match"];
+  if (inm && inm.split(",").map((s) => s.trim().replace(/^W\//, "")).includes(etag)) {
+    cabecalhos();
+    return res.status(304).end();
+  }
+  const info = await infoArquivoGuardado(id);
+  if (!info) return naoAchou();
+  const exibivel = TIPOS_EXIBIVEIS.has(info.mime);
+  cabecalhos();
+  res.setHeader("Content-Type", exibivel ? info.mime : "application/octet-stream");
+  res.setHeader("Content-Length", String(info.tamanho));
+  const nome = String(info.nome || `arquivo-${id}`).replace(/["\\\r\n]/g, "");
+  const nomeAscii = nome.replace(/[^\x20-\x7e]/g, "_");
+  res.setHeader("Content-Disposition", `${exibivel ? "inline" : "attachment"}; filename="${nomeAscii}"; filename*=UTF-8''${encodeURIComponent(nome)}`);
+  if (req.method === "HEAD") return res.status(200).end();
+  res.status(200);
+  const fluxo = abrirArquivoGuardado(id);
+  fluxo.on("error", (e) => {
+    console.error("[MIDIA] falha ao ler arquivo guardado:", e?.message);
+    res.destroy();
+  });
+  return fluxo.pipe(res);
 }
 
 /** Arquivos da pasta midia/tipos-motor: só os listados acima, sem índice nem arquivos ocultos. */

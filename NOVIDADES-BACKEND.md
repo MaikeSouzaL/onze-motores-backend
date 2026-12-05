@@ -304,3 +304,22 @@ baixo. Tudo aditivo; o app não muda. Publicar e configurar: `DEPLOY.md`, seçã
   pendentes guardados; tentar de novo só soma `tentativas`.
 - Coleção nova `integracoes` (`Integracao`): `{ chave: "admob", segredo, conta, publisherId, moeda, fusoHorario, conectadoEm, conectadoPor }`.
   `segredo` (fora das consultas por padrão) é o refresh token cifrado com AES-256-GCM (chave derivada do `JWT_SECRET`), então o backup do banco não leva o token em texto.
+
+## 10. Fotos e PDFs no banco, fora do Google Drive (dez/2026)
+
+O armazenamento padrão passou a ser o próprio MongoDB (GridFS, balde `midia`), como as fotos do acervo. O app não muda.
+Publicar e copiar os arquivos antigos: `DEPLOY.md`, seção 9.
+
+- `POST /api/v2/arquivos` responde `{ id, url }` com `url = https://api.onzemotores.com.br/api/v2/midia/arquivo?id=<id>`
+  (id de 32 caracteres hexadecimais, aleatório). Mesmas validações de antes (tipo pelo conteúdo, limites, permissão do plano).
+- `GET /api/v2/midia/arquivo?id=<id>` (público): o arquivo com `Content-Type` real (JPEG, PNG, WebP ou PDF), `ETag`, cache
+  de 1 ano (`immutable`), `nosniff` e `Content-Disposition: inline` com o nome. 404 para id inválido ou inexistente.
+- `DELETE /api/v2/arquivos/:id`, as rotas antigas (miniatura de termo, PDF do motor, renomear PDF salvo) e a exclusão de
+  conta usam o mesmo armazenamento. Id antigo do Drive é ignorado ao apagar: a cópia do Drive fica como reserva.
+- Exclusão de conta: apaga também as fotos e PDFs citados nos documentos da pessoa (motores, clientes, logo, PDFs salvos,
+  miniaturas de termo), menos os que outra conta ainda cita (ex.: motor duplicado no painel). Resumo ganhou
+  `arquivosMantidosPorOutraConta`.
+- Gerador de PDF: logo e anexo guardados no banco são lidos direto, sem sair para a rede.
+- `ARMAZENAMENTO=drive` volta ao Drive; `ARMAZENAMENTO=local` (disco) continua só para desenvolvimento.
+- Coleção nova `copiasdodrive`: anotação da cópia de cada arquivo do Drive (`_id` = id do Drive, `novoId`, `mime`, `tamanho`,
+  `nome`, `trocas` com cada endereço trocado), usada para retomar e para desfazer.

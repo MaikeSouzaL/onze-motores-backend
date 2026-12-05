@@ -1,6 +1,9 @@
 import mongoose from "mongoose";
 
-/** Registro de propriedade dos arquivos enviados pelo backend ao Drive (POST /v2/arquivos). */
+/**
+ * Registro de dono dos arquivos guardados pela API (POST /v2/arquivos e cópia do Drive).
+ * `driveId` guarda o id do arquivo no armazenamento (no banco desde dez/2026; o nome ficou do tempo do Drive).
+ */
 const arquivoSchema = new mongoose.Schema(
   {
     uid: { type: String, required: true, index: true },

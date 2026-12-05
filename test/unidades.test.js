@@ -105,6 +105,11 @@ test("PDF: opções do cliente passam por lista branca; só hosts do Google", as
   assert.equal(urlPermitida("http://drive.google.com/x"), false);
   assert.equal(urlPermitida("https://169.254.169.254/latest"), false);
   assert.equal(urlPermitida("https://drive.google.com.evil.com/x"), false);
+  // arquivo guardado no banco desta API (lido direto, sem rede); outro caminho ou host do mesmo jeito não vale
+  assert.equal(urlPermitida(`https://api.onzemotores.com.br/api/v2/midia/arquivo?id=${"c".repeat(32)}`), true);
+  assert.equal(urlPermitida(`https://api.onzemotores.com.br/api/v2/outra?id=${"c".repeat(32)}`), false);
+  assert.equal(urlPermitida(`https://evil.com/api/v2/midia/arquivo?id=${"c".repeat(32)}`), false);
+  assert.equal(urlPermitida("https://api.onzemotores.com.br/api/v2/midia/arquivo?id=curto"), false);
   let recebido;
   definirMotorDeRender(async (html, opcoes) => ((recebido = opcoes), Buffer.from("PDF")));
   const buf = await renderizarHtmlParaPdf("<p>oi</p>", { args: ["--x"], path: "/tmp/a" });
@@ -152,7 +157,8 @@ test("armazenamento local (só desenvolvimento): grava, serve pelo ?id=, recusa 
     arm.definirProvedorArmazenamento(null);
     await fs.rm(pasta, { recursive: true, force: true });
   }
-  assert.match(arm.urlDoArquivo("abc"), /^https:\/\/drive\.google\.com\/uc\?export=view&id=abc$/);
+  // fora do modo local o padrão é o banco da API (não mais o Drive)
+  assert.equal(arm.urlDoArquivo("abc"), "https://api.onzemotores.com.br/api/v2/midia/arquivo?id=abc");
 });
 
 test("Drive em modo local: envio grava em disco; renomear e apagar id do Drive nunca chegam no Drive", async () => {
@@ -207,6 +213,17 @@ test("Drive em modo local: envio grava em disco; renomear e apagar id do Drive n
     arm.definirProvedorArmazenamento(null);
     await fs.rm(pasta, { recursive: true, force: true });
   }
-  // Fora do modo local, sem credencial, o Drive recusa (prova de que o teste acima não passou pelo Drive).
-  await assert.rejects(() => drive.renameDriveFile(idDoDrive, "x.pdf"), /Credenciais do Google Drive ausentes/);
+  // Só com ARMAZENAMENTO=drive as funções falam com o Drive; sem credencial ele recusa (prova de que o teste acima
+  // não passou pelo Drive). No padrão (banco), id do Drive é ignorado.
+  await drive.renameDriveFile(idDoDrive, "x.pdf");
+  process.env.ARMAZENAMENTO = "drive";
+  try {
+    arm.definirProvedorArmazenamento(null);
+    assert.equal(arm.armazenamentoNoDrive(), true);
+    await assert.rejects(() => drive.renameDriveFile(idDoDrive, "x.pdf"), /Credenciais do Google Drive ausentes/);
+  } finally {
+    if (antes.a === undefined) delete process.env.ARMAZENAMENTO;
+    else process.env.ARMAZENAMENTO = antes.a;
+    arm.definirProvedorArmazenamento(null);
+  }
 });

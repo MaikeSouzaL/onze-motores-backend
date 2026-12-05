@@ -4,7 +4,7 @@ import Empresa from "../../models/Empresa.js";
 import Client from "../../models/Client.js";
 import { escapeRegExp } from "../../utils/seguranca.js";
 import { validar, arquivoSchema } from "../../validators/v2.validator.js";
-import { obterProvedorArmazenamento, urlDoArquivo } from "../../services/armazenamento.service.js";
+import { detectarMime, obterProvedorArmazenamento, urlDoArquivo } from "../../services/armazenamento.service.js";
 import { negarSemPermissao } from "../../services/plano.service.js";
 
 const LIMITE_IMAGEM = 6 * 1024 * 1024;
@@ -13,13 +13,8 @@ const LIMITE_PDF = 15 * 1024 * 1024;
 const EXTENSAO = { "image/jpeg": "jpg", "image/png": "png", "application/pdf": "pdf" };
 const FINALIDADES_SO_IMAGEM = ["motor-placa", "motor-foto", "cliente-foto", "logo", "assinatura"];
 
-/** Tipo real pelo conteúdo (magic bytes). */
-export function detectarMime(buf) {
-  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
-  if (buf.length >= 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
-  if (buf.length >= 5 && buf.subarray(0, 5).toString("latin1") === "%PDF-") return "application/pdf";
-  return null;
-}
+/** Tipo real pelo conteúdo (magic bytes); fica no serviço de armazenamento. */
+export { detectarMime };
 
 function nomeSeguro(nome, mime) {
   const base = String(nome)
@@ -110,7 +105,7 @@ export async function enviarArquivo(req, res) {
   return res.status(201).json({ id, url });
 }
 
-/** O arquivo (por id do Drive) é referenciado por algum documento do usuário? (arquivos do app ANTIGO) */
+/** O arquivo (pelo id da URL) é referenciado por algum documento do usuário? (arquivos sem registro, do app antigo) */
 async function referenciadoPeloUsuario(uid, driveId) {
   const rx = new RegExp(`[?&]id=${escapeRegExp(driveId)}(?:[&#]|$)`);
   const [motor, empresa, cliente] = await Promise.all([
@@ -123,7 +118,7 @@ async function referenciadoPeloUsuario(uid, driveId) {
 
 /**
  * DELETE /api/v2/arquivos/:id
- * :id = driveId (o mesmo da URL uc?export=view&id=...) ou o _id do registro Arquivo.
+ * :id = id do arquivo (o mesmo do "?id=" da URL, do banco ou do Drive antigo) ou o _id do registro Arquivo.
  * Resposta: { ok: true }
  */
 export async function apagarArquivo(req, res) {
@@ -151,7 +146,7 @@ export async function apagarArquivo(req, res) {
   try {
     await provedor.apagar(driveId);
   } catch (err) {
-    // já apagado no Drive não impede remover o registro
+    // já apagado não impede remover o registro
     if (!/not found|404/i.test(String(err.message))) {
       console.error("[ARQUIVOS] falha ao apagar:", err.message);
       return erro(res, 502, "FALHA_ARMAZENAMENTO", "Não foi possível apagar o arquivo.");

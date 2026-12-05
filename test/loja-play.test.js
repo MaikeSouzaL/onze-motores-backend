@@ -456,8 +456,12 @@ test("POST /v2/conta/excluir: apaga tudo do uid, mantém e anonimiza o recibo, n
     endDate: new Date(Date.now() + 10 * DIA),
     googlePlay: { purchaseToken: "tok-del-0000000001", autoRenewing: true },
   });
-  await Motor.create([{ uid: "del", marca: "A" }, { uid: "del", marca: "B" }, { uid: "outro", marca: "C" }]);
-  await Client.create([{ uid: "del", nome: "Cliente" }, { uid: "outro", nome: "Outro" }]);
+  // fotos guardadas no banco: a do motor A só o "del" usa; a do cliente também está no motor C de outra conta (fica)
+  const so = "a".repeat(32);
+  const compartilhada = "b".repeat(32);
+  const url = (id) => `https://api.onzemotores.com.br/api/v2/midia/arquivo?id=${id}`;
+  await Motor.create([{ uid: "del", marca: "A", fotoPlacaUrl: url(so) }, { uid: "del", marca: "B" }, { uid: "outro", marca: "C", fotosMotorUrls: [url(compartilhada)] }]);
+  await Client.create([{ uid: "del", nome: "Cliente", fotos: [url(compartilhada)] }, { uid: "outro", nome: "Outro" }]);
   await Arquivo.create({ uid: "del", driveId: "drive-del-1", url: "http://x", finalidade: "logo", mime: "image/png", tamanho: 1 });
   await UsoDiario.create({ uid: "del", dia: "2026-12-05", recurso: "gerarPdf", total: 1 });
   await PaymentReceipt.collection.insertOne({
@@ -490,7 +494,8 @@ test("POST /v2/conta/excluir: apaga tudo do uid, mantém e anonimiza o recibo, n
   assert.equal(r.json.resumo.assinaturas, 1);
   assert.equal(r.json.resumo.usuarios, 1);
   assert.equal(r.json.resumo.recibosAnonimizados, 1);
-  assert.deepEqual(apagados, ["drive-del-1"]);
+  assert.deepEqual(apagados, ["drive-del-1", "a".repeat(32)]);
+  assert.equal(r.json.resumo.arquivosMantidosPorOutraConta, 1);
 
   for (const M of [Motor, Client, Arquivo, UsoDiario, Subscription, User]) assert.equal(await M.countDocuments({ uid: "del" }), 0, M.modelName);
   assert.equal(await Motor.countDocuments({ uid: "outro" }), 1);

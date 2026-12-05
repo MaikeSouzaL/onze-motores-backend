@@ -39,6 +39,7 @@ const ROTAS_PUBLICAS = [
   ["GET", /^\/v2\/app$/],
   ["GET", /^\/v2\/midia\/tipos-motor(\/[a-z0-9-]+\.jpg)?$/],
   ["GET", /^\/v2\/midia\/acervo\/[0-9a-f]{16}(-mini)?\.jpg$/],
+  ["GET", /^\/v2\/midia\/arquivo$/],
   // Google Play (Pub/Sub, protegido por ?token=) e pedido público de exclusão de conta.
   ["POST", /^\/google-play\/rtdn$/],
   ["POST", /^\/public\/pedido-exclusao$/],

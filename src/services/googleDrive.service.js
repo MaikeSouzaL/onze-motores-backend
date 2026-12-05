@@ -5,9 +5,12 @@
 
 import { google } from "googleapis";
 import { Readable } from "stream";
-import { armazenamentoLocal, obterProvedorArmazenamento, urlDoArquivo } from "./armazenamento.service.js";
+import { armazenamentoNoDrive, obterProvedorArmazenamento, urlDoArquivo } from "./armazenamento.service.js";
 
-/** Desenvolvimento e QA (ARMAZENAMENTO=local): grava em disco, nunca no Drive real. */
+/**
+ * Desde dez/2026 os arquivos ficam no banco (armazenamento.service.js, ARMAZENAMENTO=banco, o padrão): as funções
+ * deste arquivo só falam com o Drive se ARMAZENAMENTO=drive. Os nomes ficaram para não mexer em quem chama.
+ */
 async function enviarLocal(base64, mime, nome) {
   const { id } = await obterProvedorArmazenamento().enviar({ buffer: Buffer.from(base64, "base64"), mime, nome });
   return { url: urlDoArquivo(id), fileId: id };
@@ -75,7 +78,7 @@ function getGoogleDriveClient() {
  * @returns {Promise<{url: string, fileId: string}>}
  */
 export async function uploadImageToDrive(imageBase64, fileName) {
-  if (armazenamentoLocal()) return enviarLocal(imageBase64, imageBase64.startsWith("iVBOR") ? "image/png" : "image/jpeg", fileName);
+  if (!armazenamentoNoDrive()) return enviarLocal(imageBase64, imageBase64.startsWith("iVBOR") ? "image/png" : "image/jpeg", fileName);
   try {
     const drive = getGoogleDriveClient();
 
@@ -137,7 +140,7 @@ export async function uploadImageToDrive(imageBase64, fileName) {
  * @returns {Promise<{url: string, fileId: string}>}
  */
 export async function uploadPdfToDrive(pdfBase64, fileName) {
-  if (armazenamentoLocal()) return enviarLocal(pdfBase64, "application/pdf", fileName);
+  if (!armazenamentoNoDrive()) return enviarLocal(pdfBase64, "application/pdf", fileName);
   try {
     const drive = getGoogleDriveClient();
 
@@ -192,8 +195,8 @@ export async function uploadPdfToDrive(pdfBase64, fileName) {
  * @returns {Promise<boolean>}
  */
 export async function deleteFileFromDrive(fileId) {
-  if (armazenamentoLocal()) {
-    // Só apaga arquivo do disco local; id de Drive (dado copiado de produção) é ignorado.
+  if (!armazenamentoNoDrive()) {
+    // Apaga do armazenamento da API. Id antigo do Drive é ignorado: a cópia do Drive fica como reserva.
     await obterProvedorArmazenamento().apagar(String(fileId ?? ""));
     return true;
   }

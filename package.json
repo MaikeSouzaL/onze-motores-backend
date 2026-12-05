@@ -9,7 +9,8 @@
     "dev": "nodemon src/server.js",
     "test": "node --test --test-force-exit \"test/*.test.js\"",
     "seed:acervo": "node scripts/seedAcervo.js",
-    "seed:acervo-fotos": "node scripts/seedAcervoFotos.js"
+    "seed:acervo-fotos": "node scripts/seedAcervoFotos.js",
+    "arquivos:copiar-do-drive": "node scripts/copiarArquivosDoDrive.js"
   },
   "keywords": [
     "stripe",

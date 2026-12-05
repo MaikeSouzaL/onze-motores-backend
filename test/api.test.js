@@ -746,7 +746,8 @@ test("v2 arquivos: validação, 503 sem armazenamento, upload, posse e exclusão
   const ok = await api("POST", "/api/v2/arquivos", { token: t, corpo });
   assert.equal(ok.status, 201);
   assert.deepEqual(Object.keys(ok.json).sort(), ["id", "url"]);
-  assert.equal(ok.json.url, `https://drive.google.com/uc?export=view&id=${ok.json.id}`);
+  // endereço do armazenamento da API (no banco desde dez/2026), com o "?id=" que o app usa para apagar
+  assert.equal(ok.json.url, `https://api.onzemotores.com.br/api/v2/midia/arquivo?id=${ok.json.id}`);
   assert.equal(enviados[0].mime, "image/jpeg");
 
   // magic bytes não conferem com o mime declarado

@@ -1,7 +1,10 @@
 import { google } from "googleapis";
 import { Readable } from "stream";
-import { armazenamentoLocal, obterProvedorArmazenamento, urlDoArquivo } from "./armazenamento.service.js";
+import { armazenamentoNoDrive, obterProvedorArmazenamento, urlDoArquivo } from "./armazenamento.service.js";
 
+// Desde dez/2026 os arquivos ficam no banco (armazenamento.service.js, ARMAZENAMENTO=banco, o padrão): as funções
+// abaixo só falam com o Drive se ARMAZENAMENTO=drive. Os nomes ficaram para não mexer em quem chama.
+//
 // Este serviço suporta Service Account OU OAuth2
 // Service Account (mais simples para backend):
 // - GOOGLE_DRIVE_CLIENT_EMAIL
@@ -64,8 +67,8 @@ export async function uploadImageBase64AsPublicFile({
   mimeType = "image/jpeg",
   folderId,
 }) {
-  // Desenvolvimento e QA (ARMAZENAMENTO=local): grava em disco, nunca no Drive real.
-  if (armazenamentoLocal()) {
+  // Guarda no armazenamento da API (banco; disco em desenvolvimento), não no Drive.
+  if (!armazenamentoNoDrive()) {
     const { id } = await obterProvedorArmazenamento().enviar({ buffer: Buffer.from(base64Data, "base64"), mime: mimeType, nome: fileName });
     const url = urlDoArquivo(id);
     return { fileId: id, url, webViewLink: url, webContentLink: url };
@@ -121,16 +124,16 @@ export async function uploadImageBase64AsPublicFile({
 
 export async function deleteDriveFile(fileId) {
   if (!fileId) return;
-  // Modo local: só apaga arquivo do disco local; id de Drive (dado copiado de produção) é ignorado.
-  if (armazenamentoLocal()) return obterProvedorArmazenamento().apagar(String(fileId));
+  // Apaga do armazenamento da API. Id antigo do Drive é ignorado: a cópia do Drive fica como reserva.
+  if (!armazenamentoNoDrive()) return obterProvedorArmazenamento().apagar(String(fileId));
   const drive = getDriveClient();
   await drive.files.delete({ fileId });
 }
 
 export async function renameDriveFile(fileId, newName) {
   if (!fileId || !newName) return;
-  // Modo local: o arquivo em disco não tem nome próprio; o nome novo fica só no banco.
-  if (armazenamentoLocal()) return;
+  // Fora do Drive: troca o nome guardado junto do arquivo (no disco de desenvolvimento não há nome).
+  if (!armazenamentoNoDrive()) return obterProvedorArmazenamento().renomear?.(String(fileId), newName);
   const drive = getDriveClient();
   await drive.files.update({
     fileId,

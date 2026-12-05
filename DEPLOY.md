@@ -26,9 +26,9 @@ Todas têm padrão seguro. Nenhuma é obrigatória para o servidor subir, mas
 | `PDF_TIMEOUT_MS` | `45000` | Tempo máximo de uma renderização de PDF. |
 | `BACKUP_DESLIGADO` | vazio (backup diário às 3h ligado) | **Não definir em produção.** `1` desliga o backup diário para o Drive numa cópia local do banco. |
 | `MONGODUMP_PATH` | `mongodump` do PATH no Linux (no Windows, `C:\mongodb-database-tools\bin\mongodump.exe`) | Caminho do `mongodump` usado pelo backup das 3h. No servidor: `/usr/bin/mongodump`. Antes de 2026-12-04 o padrão era só o caminho do Windows, e o backup falhou todos os dias no servidor Linux. |
-| `ARMAZENAMENTO` | `drive` | **Não definir em produção.** `local` grava fotos e PDFs em disco em vez do Drive, só para desenvolvimento e QA no celular. Vale também para as rotas antigas (termos, motores, renomear PDF): nesse modo elas nunca enviam, renomeiam ou apagam arquivos no Drive real. Um id do Drive vindo de uma cópia do banco de produção é ignorado. |
+| `ARMAZENAMENTO` | `banco` (desde dez/2026; antes era o Drive) | **Não definir em produção.** Onde ficam as fotos e PDFs enviados pelo app e pelo painel. `banco`: no próprio MongoDB (GridFS, coleções `midia.files`/`midia.chunks`), servidos em `GET /api/v2/midia/arquivo?id=<id>` (seção 9). `drive`: volta a mandar para o Google Drive. `local`: disco, só para desenvolvimento e QA no celular. Vale também para as rotas antigas (termos, motores, renomear PDF): fora de `drive` elas nunca enviam, renomeiam ou apagam arquivos no Drive; um id do Drive é ignorado (a cópia de lá fica como reserva). |
 | `ARMAZENAMENTO_PASTA` | `./uploads-local` | Pasta do modo `local` (fica fora do git). |
-| `ARMAZENAMENTO_URL_BASE` | vazio | Endereço da API que o celular enxerga no modo `local` (ex.: `http://192.168.1.8:4882`), para as URLs das fotos. |
+| `ARMAZENAMENTO_URL_BASE` | `https://api.onzemotores.com.br` | Endereço da API que o celular enxerga, usado nas URLs das fotos e PDFs (no modo `local`, ex.: `http://192.168.1.8:4882`). Não definir em produção. |
 | `FIREBASE_WEB_API_KEY` | vazio (o painel admin mostra "login não configurado") | Chave web do projeto Firebase do app, para a entrada com a conta Google no painel `/painel-admin` (seção 8). Não é segredo de servidor (vai para o navegador), mas fica no `.env`, fora do repositório público. |
 | `FIREBASE_WEB_APP_ID` | vazio | Opcional. Id do app web do Firebase, se houver um registrado. |
 | `PAINEL_DONO_EMAIL` | vazio: fora de produção vale o `role: "admin"` do banco; **em produção ninguém é admin** | E-mail do dono do painel admin (vírgula separa mais de um). Só ele entra sempre e só ele libera outros e-mails no painel (Acessos). Com ele definido, admin é o dono mais os e-mails liberados, e não mais o `role` do banco (seção 8). |
@@ -38,8 +38,8 @@ Todas têm padrão seguro. Nenhuma é obrigatória para o servidor subir, mas
 
 Variáveis existentes que continuam iguais: `PORT`, `NODE_ENV`, `MONGODB_URI`, `JWT_SECRET`,
 `STRIPE_*`, `ALLOWED_ORIGINS` e as do Google Drive (`GOOGLE_DRIVE_*`, `DRIVE_*`).
-O armazenamento de arquivos do `/api/v2/arquivos` usa as mesmas credenciais do Drive; sem elas a rota
-responde 503 `ARMAZENAMENTO_INDISPONIVEL`.
+O armazenamento de arquivos do `/api/v2/arquivos` fica no banco (seção 9) e não precisa do Drive; as credenciais do Drive
+continuam no `.env` para o backup das 3h e para a cópia dos arquivos antigos (`npm run arquivos:copiar-do-drive`).
 
 Dependência nova: `puppeteer` (já usado no servidor; agora declarado no `package.json`). Rode `npm ci`.
 
@@ -105,7 +105,8 @@ Os uploads do app novo chegam em base64 pelo JSON (até 15 MB de PDF = cerca de 
 - **D-007**: as credenciais do Google Drive estão embutidas no bundle do app antigo. Gere novas credenciais
   e atualize o `.env` do servidor depois que o app antigo for desligado. Enquanto o app novo envia arquivos
   pelo backend (`/api/v2/arquivos`), o app não precisa mais delas.
-- **D-017**: links das fotos continuam públicos. Links assinados ficam como evolução futura.
+- **D-017**: links das fotos continuam públicos (como no Drive: só quem tem o endereço acha, o id é aleatório de 128 bits).
+  Links assinados ficam como evolução futura.
 - Telas administrativas do app antigo usam JWT legado sem prova. Com `AUTH_ADMIN_LEGADO=0` elas recebem 403;
   atualize o app ou ligue `AUTH_ADMIN_LEGADO=1` temporariamente.
 - Defina `CORS_ORIGENS` e confirme `JWT_SECRET` forte.
@@ -169,3 +170,28 @@ Para ligar em produção (ações do dono):
 
 A área admin do app continua no app até o dono aprovar tirá-la de lá; o painel usa as mesmas rotas que ela, então os dois
 podem ficar no ar juntos.
+
+## 9. Fotos e PDFs no próprio backend, fora do Google Drive (dez/2026)
+
+Desde esta versão, tudo o que o app e o painel enviam (fotos de motor e de cliente, logo, assinatura, PDFs, miniatura dos
+termos) fica no MongoDB, como as fotos do acervo: GridFS, coleções `midia.files` e `midia.chunks`. O endereço é
+`https://api.onzemotores.com.br/api/v2/midia/arquivo?id=<id>` (público como o link do Drive; id aleatório de 128 bits;
+cache de 1 ano). O "?id=" é o mesmo formato das URLs antigas do Drive, então o app que está na loja não muda: ele já
+envia pelo `POST /api/v2/arquivos` e apaga pelo `DELETE /api/v2/arquivos/:id` com o id tirado da URL.
+
+Publicar (só código, sem `npm ci`):
+1. Backup do banco: `mongodump --uri="$URI" --archive=/root/backups-mongo/antes-arquivos-no-banco-<data>.archive.gz --gzip`.
+2. `git pull --ff-only origin main` e `pm2 restart onze-motores-api --update-env`. Daqui para frente, arquivo novo vai
+   para o banco. Os antigos continuam no Drive até o passo 3.
+3. Copiar os antigos (rode no servidor, em `/var/www/backend`):
+   - `npm run arquivos:copiar-do-drive` só simula: conta os arquivos citados (motores, PDFs salvos, miniaturas de termos,
+     fotos de clientes, logos), confere cada um no Drive e soma o tamanho. Não grava nada.
+   - `npm run arquivos:copiar-do-drive -- --aplicar` copia e troca os endereços nos documentos (sem mudar o `updatedAt`).
+     Pode ser interrompido e rodado de novo: o que já foi copiado não é baixado outra vez. `--limite 10` faz só 10.
+   - Falhas (arquivo apagado ou sem acesso no Drive) ficam listadas e o documento continua com o endereço do Drive.
+   - `npm run arquivos:copiar-do-drive -- --desfazer` volta os endereços do Drive (as cópias ficam no banco).
+4. As cópias no Drive **não são apagadas**: ficam como reserva até o dono mandar apagar. O celular pode ter os endereços
+   antigos em cache por um tempo; espere algumas semanas antes de apagar a pasta do Drive.
+
+O backup das 3h continua indo para a pasta do Drive (é a cópia fora do servidor) e agora leva também as fotos e PDFs, então
+fica maior. A anotação de cada cópia fica na coleção `copiasdodrive` (id do Drive, id no banco e cada endereço trocado).

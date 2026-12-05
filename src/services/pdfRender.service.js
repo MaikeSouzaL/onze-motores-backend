@@ -5,11 +5,12 @@
  *  - JavaScript desligado e toda requisição de rede bloqueada, exceto data: / about:blank.
  *  - Opções do cliente passam por lista branca (format, landscape, margin, printBackground).
  *  - Concorrência limitada e timeout.
- *  - Imagens remotas de hosts do Google (logos no Drive) são embutidas (data:) ANTES de
- *    renderizar, com limite de tamanho, para os PDFs continuarem com logo.
+ *  - Imagens remotas de hosts do Google (logos antigas no Drive) e as guardadas no banco desta API
+ *    são embutidas (data:) ANTES de renderizar, com limite de tamanho, para os PDFs continuarem com logo.
  */
 
 import axios from "axios";
+import { idDaUrlGuardada, lerArquivoGuardado } from "./armazenamento.service.js";
 
 const MAX_CONCORRENTES = Number(process.env.PDF_MAX_CONCORRENTES) || 2;
 const TIMEOUT_MS = Number(process.env.PDF_TIMEOUT_MS) || 45_000;
@@ -24,8 +25,9 @@ const HOSTS_PERMITIDOS = [
   /^(firebasestorage|storage)\.googleapis\.com$/i,
 ];
 
-/** Só https e apenas hosts do Google (evita SSRF para rede interna/metadados). */
+/** Só https e apenas hosts do Google, ou arquivo guardado no banco desta API (evita SSRF para rede interna/metadados). */
 export function urlPermitida(valor) {
+  if (idDaUrlGuardada(valor)) return true;
   try {
     const u = new URL(valor);
     return u.protocol === "https:" && !u.username && !u.password && HOSTS_PERMITIDOS.some((re) => re.test(u.hostname));
@@ -36,6 +38,17 @@ export function urlPermitida(valor) {
 
 /** Download com SSRF mitigado: https + hosts permitidos (inclusive nos redirects) + limite de tamanho. */
 export async function baixarSeguro(url, { maxBytes = 15 * 1024 * 1024, timeout = 30_000 } = {}) {
+  // Arquivo guardado no banco desta API: lê direto, sem ir à rede. Mesmo formato de resposta do axios.
+  const idGuardado = idDaUrlGuardada(url);
+  if (idGuardado) {
+    const arq = await lerArquivoGuardado(idGuardado, { maxBytes });
+    if (!arq) {
+      const e = new Error("Arquivo não encontrado ou acima do limite");
+      e.codigo = "ARQUIVO_NAO_ENCONTRADO";
+      throw e;
+    }
+    return { data: arq.buffer, headers: { "content-type": arq.mime }, status: 200 };
+  }
   if (!urlPermitida(url)) {
     const e = new Error("URL não permitida");
     e.codigo = "URL_NAO_PERMITIDA";
