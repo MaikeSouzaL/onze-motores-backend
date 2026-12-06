@@ -56,12 +56,15 @@ export function situacaoDaConta({ admin, status, plan, endDate }, agora = new Da
   }
 }
 
-/** Quem cobra a assinatura: Google Play, Stripe ou ninguém (cortesia dada pelo admin). */
-export function cobrancaDe(sub) {
+/**
+ * Quem cobra a assinatura: Google Play, Stripe, ninguém (cortesia dada pelo admin) ou null quando a conta
+ * está no plano grátis (registro de assinatura sem plano nem acesso, por exemplo depois de vencer).
+ */
+export function cobrancaDe(sub, agora = new Date()) {
   if (!sub) return null;
   if (sub.provider === "google_play" || sub.googlePlay?.purchaseToken) return "google_play";
   if (sub.provider === "stripe" || sub.stripeSubscriptionId) return "stripe";
-  return "cortesia";
+  return situacaoDaConta({ status: sub.status, plan: sub.plan, endDate: sub.endDate }, agora) === "gratis" ? null : "cortesia";
 }
 
 const diaBR = (agora, atras = 0) => diaDeHoje(new Date(agora.getTime() - atras * DIA_MS));
@@ -125,7 +128,7 @@ export async function resumoPainel(req, res) {
     if (s === "pago") {
       const anual = sub.plan === "annual";
       pagantes[anual ? "anual" : "mensal"] += 1;
-      const quem = cobrancaDe(sub);
+      const quem = cobrancaDe(sub, agora);
       pagantes[quem === "google_play" ? "googlePlay" : quem] += 1;
       if (quem !== "cortesia") pagantes[anual ? "anualCobrado" : "mensalCobrado"] += 1;
     }

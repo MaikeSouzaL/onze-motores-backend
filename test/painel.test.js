@@ -13,7 +13,7 @@ import mongoose from "mongoose";
 import { buildApp } from "../src/app.js";
 import { definirFonteCertificados } from "../src/services/firebaseAuth.service.js";
 import { cifrar, decifrar, definirClienteAdmob, diaBR, lerRelatorio, limparCacheAdmob, montarResumo } from "../src/services/admob.service.js";
-import { situacaoDaConta } from "../src/controllers/v2/painel.js";
+import { cobrancaDe, situacaoDaConta } from "../src/controllers/v2/painel.js";
 import User from "../src/models/User.js";
 import Subscription from "../src/models/Subscription.js";
 import Motor from "../src/models/Motor.js";
@@ -125,6 +125,18 @@ test("situacaoDaConta segue a regra do app", () => {
   assert.equal(situacaoDaConta({ status: "active", plan: "monthly", endDate: new Date("2027-01-01") }, agora), "pago");
   assert.equal(situacaoDaConta({ status: "past_due", plan: "monthly" }, agora), "atraso");
   assert.equal(situacaoDaConta({ status: "free", plan: null }, agora), "gratis");
+});
+
+test("cobrancaDe: Play, Stripe, cortesia do admin e nenhuma no plano grátis", () => {
+  const agora = new Date("2026-12-05T12:00:00Z");
+  const futuro = new Date("2027-01-01");
+  assert.equal(cobrancaDe(null, agora), null);
+  assert.equal(cobrancaDe({ status: "free", plan: null }, agora), null);
+  assert.equal(cobrancaDe({ status: "expired", plan: "monthly", endDate: new Date("2026-11-01") }, agora), null);
+  assert.equal(cobrancaDe({ status: "active", plan: "monthly", endDate: futuro }, agora), "cortesia");
+  assert.equal(cobrancaDe({ status: "active", plan: null, endDate: futuro }, agora), "cortesia");
+  assert.equal(cobrancaDe({ status: "free", provider: "google_play", googlePlay: { purchaseToken: "t" } }, agora), "google_play");
+  assert.equal(cobrancaDe({ status: "active", plan: "annual", stripeSubscriptionId: "sub_x" }, agora), "stripe");
 });
 
 test("resumo: contas, pagantes, motores e séries de 30 dias", async () => {

@@ -343,6 +343,9 @@ function TemaDoAviso() {
     <Toaster
       theme={tema === 'claro' ? 'light' : 'dark'}
       position="bottom-right"
+      // Com a barra de salvar na tela, o aviso sobe acima dela (a barra põe a própria altura em --avisos-baixo).
+      offset={{ bottom: 'var(--avisos-baixo, 24px)' }}
+      mobileOffset={{ bottom: 'var(--avisos-baixo, 16px)' }}
       closeButton
       toastOptions={{ classNames: { toast: '!bg-superficie !border-borda !text-texto !shadow-flutuante !rounded-xl', description: '!text-texto2', error: '!border-erro/50' } }}
     />

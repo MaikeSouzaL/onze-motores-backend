@@ -67,12 +67,29 @@ export function BarraFerramentas({ children, className }: { children: React.Reac
   return <div className={cn('mb-4 flex flex-wrap items-center gap-3', className)}>{children}</div>;
 }
 
-/** Barra fixa embaixo com o que falta para salvar. Fica acima do conteúdo, inclusive no celular. */
+/**
+ * Barra fixa embaixo com o que falta para salvar. Fica acima do conteúdo, inclusive no celular.
+ * Enquanto aparece, põe a própria altura em --avisos-baixo: os avisos (canto de baixo) sobem e não cobrem o Salvar.
+ */
 export function BarraSalvar({ texto, erro, children }: { texto: React.ReactNode; erro?: boolean; children: React.ReactNode }) {
+  const barra = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    const el = barra.current;
+    if (!el) return;
+    const raiz = document.documentElement.style;
+    const medir = () => raiz.setProperty('--avisos-baixo', `${Math.ceil(el.getBoundingClientRect().height) + 8}px`);
+    medir();
+    const obs = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(medir);
+    obs?.observe(el);
+    return () => {
+      obs?.disconnect();
+      raiz.removeProperty('--avisos-baixo');
+    };
+  }, []);
   return (
     <>
       <div className="h-20" aria-hidden />
-      <div className="fixed right-0 bottom-0 left-0 z-30 px-4 pb-4 lg:left-[264px]">
+      <div ref={barra} className="fixed right-0 bottom-0 left-0 z-30 px-4 pb-4 lg:left-[264px]">
         <div
           role="region"
           aria-label="Salvar"
