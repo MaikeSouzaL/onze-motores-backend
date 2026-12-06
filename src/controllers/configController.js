@@ -69,6 +69,13 @@ function validarBlocosLoja(entrada) {
       }
       salvar['ads.interstitialEveryMinutes'] = n;
     }
+    if (a.interstitialEveryUses !== undefined) {
+      const n = a.interstitialEveryUses;
+      if (!Number.isInteger(n) || !(n === 0 || (n >= 2 && n <= 50))) {
+        return { erro: 'ads.interstitialEveryUses: use 0 (vai pelo tempo) ou um número inteiro de 2 a 50.' };
+      }
+      salvar['ads.interstitialEveryUses'] = n;
+    }
     // Anúncio premiado: quantos anúncios valem 1 uso e quantos usos por dia cada pessoa pode ganhar.
     for (const [campo, min, max] of [['rewardedAdsPerUnlock', 1, 10], ['rewardedMaxPerDay', 1, 20]]) {
       if (a[campo] === undefined) continue;

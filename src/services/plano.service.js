@@ -19,14 +19,19 @@ import { cobrancaParaOApp, formaDoPagamento } from "./stripeCobranca.service.js"
 
 const DIA_MS = 24 * 60 * 60 * 1000;
 
-/** Anúncios (AdMob) como o app lê: intervalo da tela cheia 0 (desligada) ou 3 a 120 minutos. */
+/**
+ * Anúncios (AdMob) como o app lê: intervalo da tela cheia 0 (desligada) ou 3 a 120 minutos, e a tela cheia a cada
+ * N usos de função (padrão 5, pedido do dono em 06/12/2026; 0 = o app novo vai pelo tempo). O app antigo só lê os minutos.
+ */
 function blocoAnuncios(cfg) {
   const a = cfg?.ads || {};
   const min = Number(a.interstitialEveryMinutes);
+  const usos = a.interstitialEveryUses === undefined || a.interstitialEveryUses === null ? 5 : Number(a.interstitialEveryUses);
   return {
     ativo: a.enabled === true,
     banner: a.banner !== false,
     intersticialMinutos: Number.isFinite(min) && min >= 3 ? Math.min(Math.floor(min), 120) : 0,
+    intersticialUsos: Number.isFinite(usos) && usos >= 2 ? Math.min(Math.floor(usos), 50) : 0,
     bannerId: typeof a.bannerUnitId === "string" && a.bannerUnitId.trim() ? a.bannerUnitId.trim() : null,
     intersticialId: typeof a.interstitialUnitId === "string" && a.interstitialUnitId.trim() ? a.interstitialUnitId.trim() : null,
     // Bloco do anúncio premiado (assistir para liberar 1 uso). Quem pode assistir vem em /me (recompensa).

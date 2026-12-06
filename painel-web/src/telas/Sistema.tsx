@@ -39,6 +39,7 @@ const anunciosDe = (c: Config) => ({
   enabled: c.ads?.enabled === true,
   banner: c.ads?.banner !== false,
   interstitialEveryMinutes: String(c.ads?.interstitialEveryMinutes ?? 0),
+  interstitialEveryUses: String(c.ads?.interstitialEveryUses ?? 5),
   bannerUnitId: (c.ads?.bannerUnitId ?? '') as string,
   interstitialUnitId: (c.ads?.interstitialUnitId ?? '') as string,
   rewardedEnabled: c.ads?.rewardedEnabled === true,
@@ -61,12 +62,14 @@ function calcular(config: Config, f: Form) {
   const mudouPlay = gp.monthlyProductId.trim() !== playAntes.monthlyProductId || gp.annualProductId.trim() !== playAntes.annualProductId;
   const mudouAnuncios = (Object.keys(ad) as Array<keyof typeof ad>).some((k) => String(ad[k]).trim() !== String(anunciosAntes[k]).trim());
   const minutos = Number(ad.interstitialEveryMinutes.trim() || '0');
+  const usos = Number(ad.interstitialEveryUses.trim() || '0');
   const v = {
     versao: VERSAO.test(g.minVersion.trim()),
     mensagem: (g.maintenanceMessage ?? '').trim().length <= MAX_MENSAGEM,
     mensal: PRODUTO.test(gp.monthlyProductId.trim()),
     anual: PRODUTO.test(gp.annualProductId.trim()),
     minutos: Number.isInteger(minutos) && (minutos === 0 || (minutos >= 3 && minutos <= 120)),
+    usos: Number.isInteger(usos) && (usos === 0 || (usos >= 2 && usos <= 50)),
     banner: !ad.bannerUnitId.trim() || BLOCO_ADMOB.test(ad.bannerUnitId.trim()),
     telaCheia: !ad.interstitialUnitId.trim() || BLOCO_ADMOB.test(ad.interstitialUnitId.trim()),
     porLiberacao: inteiroEntre(ad.rewardedAdsPerUnlock, 1, 10),
@@ -75,7 +78,7 @@ function calcular(config: Config, f: Form) {
     premiadoComBloco: !ad.rewardedEnabled || !!ad.rewardedUnitId.trim(),
   };
   const tudoOk = Object.values(v).every(Boolean);
-  return { servidorNovo, temPremiado, mudouGeral, mudouPlay, mudouAnuncios, mudou: mudouGeral || mudouPlay || mudouAnuncios, minutos, v, tudoOk, anunciosAntes };
+  return { servidorNovo, temPremiado, mudouGeral, mudouPlay, mudouAnuncios, mudou: mudouGeral || mudouPlay || mudouAnuncios, minutos, usos, v, tudoOk, anunciosAntes };
 }
 
 export default function Sistema() {
@@ -152,6 +155,7 @@ export default function Sistema() {
           enabled: ad.enabled,
           banner: ad.banner,
           interstitialEveryMinutes: k.minutos,
+          interstitialEveryUses: k.usos,
           bannerUnitId: ad.bannerUnitId.trim(),
           interstitialUnitId: ad.interstitialUnitId.trim(),
           rewardedEnabled: ad.rewardedEnabled,
@@ -291,15 +295,27 @@ export default function Sistema() {
             </div>
             <CartaoCorpo className="grid gap-4 border-t border-borda">
               <Campo
-                id="minutos"
+                id="usos"
                 rotulo="Anúncio de tela cheia a cada"
+                unidade="usos"
+                modo="numeric"
+                filtro={soDigitos()}
+                valor={ad.interstitialEveryUses}
+                desabilitado={!k.servidorNovo}
+                erro={k.v.usos ? null : 'Use 0 (vai pelo tempo) ou de 2 a 50 usos.'}
+                ajuda="Conta cada uso de função (calcular, gerar PDF, abrir uma ficha...). Aparece na troca de tela depois do último uso, nunca no primeiro minuto. 0 = vai pelo tempo (campo abaixo)."
+                aoDigitar={(v) => mudarAd({ interstitialEveryUses: v })}
+              />
+              <Campo
+                id="minutos"
+                rotulo="Por tempo: tela cheia a cada"
                 unidade="minutos"
                 modo="numeric"
                 filtro={soDigitos()}
                 valor={ad.interstitialEveryMinutes}
                 desabilitado={!k.servidorNovo}
                 erro={k.v.minutos ? null : 'Use 0 (sem tela cheia) ou de 3 a 120 minutos.'}
-                ajuda="Aparece só na troca de aba e nunca no primeiro minuto de uso. 0 = nunca."
+                ajuda="Vale no app antigo (até atualizar) e quando os usos acima estão em 0. Aparece só na troca de aba e nunca no primeiro minuto de uso. 0 = nunca."
                 aoDigitar={(v) => mudarAd({ interstitialEveryMinutes: v })}
               />
               <Campo

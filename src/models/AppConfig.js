@@ -112,10 +112,13 @@ const appConfigSchema = new mongoose.Schema({
 
   // Anúncios (AdMob) para quem não assina. Aditivo: desligado por padrão.
   // interstitialEveryMinutes: 0 = sem tela cheia; 3 a 120 = intervalo mínimo entre telas cheias.
+  // interstitialEveryUses (pedido do dono em 06/12/2026): tela cheia a cada N usos de função (2 a 50), no app novo;
+  // 0 = o app novo também vai pelo tempo. O app antigo só conhece interstitialEveryMinutes.
   ads: {
     enabled: { type: Boolean, default: false },
     banner: { type: Boolean, default: true },
     interstitialEveryMinutes: { type: Number, default: 0, min: 0, max: 120 },
+    interstitialEveryUses: { type: Number, default: 5, min: 0, max: 50 },
     // IDs das unidades do AdMob (ca-app-pub-XXXX/YYYY). Vazio = o app usa o padrão dele.
     bannerUnitId: { type: String, default: '', maxlength: 100, trim: true },
     interstitialUnitId: { type: String, default: '', maxlength: 100, trim: true },

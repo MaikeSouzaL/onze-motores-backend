@@ -381,7 +381,7 @@ test("GET /v2/app traz assinaturaPlay e anuncios; o admin grava googlePlay e ads
     "versaoMinima",
   ]);
   assert.deepEqual(app.json.assinaturaPlay, { mensal: "onze_motores_mensal", anual: "onze_motores_anual" });
-  assert.deepEqual(app.json.anuncios, { ativo: false, banner: true, intersticialMinutos: 0, bannerId: null, intersticialId: null, premiadoId: null });
+  assert.deepEqual(app.json.anuncios, { ativo: false, banner: true, intersticialMinutos: 0, intersticialUsos: 5, bannerId: null, intersticialId: null, premiadoId: null });
 
   const adm = fb("adm");
   assert.equal((await api("POST", "/api/config", { token: fb("alice"), corpo: { ads: { enabled: true } } })).status, 403);
@@ -393,6 +393,9 @@ test("GET /v2/app traz assinaturaPlay e anuncios; o admin grava googlePlay e ads
     { ads: { interstitialEveryMinutes: 2 } },
     { ads: { interstitialEveryMinutes: 121 } },
     { ads: { interstitialEveryMinutes: 5.5 } },
+    { ads: { interstitialEveryUses: 1 } },
+    { ads: { interstitialEveryUses: 51 } },
+    { ads: { interstitialEveryUses: "5" } },
     { ads: { bannerUnitId: "qualquer-coisa" } },
     { ads: { interstitialUnitId: `ca-app-pub-1/${"9".repeat(100)}` } },
   ]) {
@@ -404,13 +407,17 @@ test("GET /v2/app traz assinaturaPlay e anuncios; o admin grava googlePlay e ads
     token: adm,
     corpo: {
       googlePlay: { monthlyProductId: "premium.mensal_v2", annualProductId: "premium.anual_v2" },
-      ads: { enabled: true, banner: false, interstitialEveryMinutes: 10, bannerUnitId: "ca-app-pub-123/456", interstitialUnitId: "ca-app-pub-123/789" },
+      ads: { enabled: true, banner: false, interstitialEveryMinutes: 10, interstitialEveryUses: 8, bannerUnitId: "ca-app-pub-123/456", interstitialUnitId: "ca-app-pub-123/789" },
     },
   });
   assert.equal(ok.status, 200);
   const dep = await api("GET", "/api/v2/app");
   assert.deepEqual(dep.json.assinaturaPlay, { mensal: "premium.mensal_v2", anual: "premium.anual_v2" });
-  assert.deepEqual(dep.json.anuncios, { ativo: true, banner: false, intersticialMinutos: 10, bannerId: "ca-app-pub-123/456", intersticialId: "ca-app-pub-123/789", premiadoId: null });
+  assert.deepEqual(dep.json.anuncios, { ativo: true, banner: false, intersticialMinutos: 10, intersticialUsos: 8, bannerId: "ca-app-pub-123/456", intersticialId: "ca-app-pub-123/789", premiadoId: null });
+  // 0 = o app novo também vai pelo tempo
+  assert.equal((await api("POST", "/api/config", { token: adm, corpo: { ads: { interstitialEveryUses: 0 } } })).status, 200);
+  assert.equal((await api("GET", "/api/v2/app")).json.anuncios.intersticialUsos, 0);
+  await api("POST", "/api/config", { token: adm, corpo: { ads: { interstitialEveryUses: 5 } } });
   await api("POST", "/api/config", { token: adm, corpo: { ads: { bannerUnitId: "", interstitialUnitId: "" } } });
   assert.equal((await api("GET", "/api/v2/app")).json.anuncios.bannerId, null);
   // volta os produtos padrão para os outros testes

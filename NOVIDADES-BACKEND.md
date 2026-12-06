@@ -242,10 +242,11 @@ Tudo aditivo: o Stripe e o app antigo seguem como estavam.
 
 ### Mudanças em rotas existentes
 - `GET /api/v2/app` ganhou `assinaturaPlay: { mensal, anual }` e `anuncios: { ativo, banner, intersticialMinutos, bannerId, intersticialId }`.
+- 06/12/2026: `anuncios.intersticialUsos` = tela cheia a cada N usos de função no app novo (padrão 5; 0 = vai pelo tempo). O app antigo segue em `intersticialMinutos`.
 - `GET /api/v2/me`: **`plano.mostrarAnuncios`** (boolean) = anúncios ligados e o usuário não é admin, não assina, não está em teste e não é
   funcionário de conta paga. Ficou dentro de `plano` para não mudar as chaves de topo.
 - `POST /api/config` (admin) aceita os blocos `googlePlay` (`monthlyProductId`, `annualProductId`: `[a-z0-9._]`, 1 a 100) e
-  `ads` (`enabled`, `banner`, `interstitialEveryMinutes` 0 ou 3 a 120, `bannerUnitId`, `interstitialUnitId`: `ca-app-pub-<n>/<n>` ou vazio). Inválido: 400 `CONFIG_INVALIDA`.
+  `ads` (`enabled`, `banner`, `interstitialEveryMinutes` 0 ou 3 a 120, `interstitialEveryUses` 0 ou 2 a 50, `bannerUnitId`, `interstitialUnitId`: `ca-app-pub-<n>/<n>` ou vazio). Inválido: 400 `CONFIG_INVALIDA`.
 - `Subscription` ganhou `provider` e `googlePlay`; `calcularEstadoPlano` não trata como trial quem tem `googlePlay.purchaseToken` (exceto compra pendente).
 
 ### O que o dono configura
