@@ -21,6 +21,7 @@ import { chavePublicaStripe, getStripeInstance, stripeConfigurado } from "../con
 import { activateSubscription } from "./subscription.service.js";
 import { sendPushNotificationToUser } from "./pushNotification.service.js";
 import { calcularEstadoPlano } from "../utils/planoUtils.js";
+import { promocaoDoPlano } from "./promocao.js";
 
 /** Endereços do app que a página de volta abre (o app abre a página do Stripe e espera esta volta). */
 export const VOLTA_APP = "onzemotores://payment-success";
@@ -132,11 +133,15 @@ async function prepararCobranca({ uid, plano, forma }) {
   if (!stripeConfigurado()) {
     throw new ErroCobranca(503, "STRIPE_NAO_CONFIGURADO", "O pagamento pelo Stripe ainda está sendo ligado no servidor. Tente mais tarde.");
   }
-  const preco = Number(cfg?.pricing?.[plano]);
-  const centavos = Math.round(preco * 100);
-  if (!Number.isFinite(preco) || centavos <= 0) {
+  const normal = Number(cfg?.pricing?.[plano]);
+  const centavosNormal = Math.round(normal * 100);
+  if (!Number.isFinite(normal) || centavosNormal <= 0) {
     throw new ErroCobranca(503, "PRECO_NAO_DEFINIDO", "O preço do plano ainda não foi definido. Tente mais tarde.");
   }
+  // Promoção do painel: o preço desta cobrança. No cartão, só a 1ª; a renovação é pelo preço normal.
+  const promo = promocaoDoPlano(cfg, plano);
+  const preco = promo ? promo.preco : normal;
+  const centavos = Math.round(preco * 100);
 
   const sub = await Subscription.findOne({ uid }).lean();
   const agora = new Date();
@@ -147,7 +152,7 @@ async function prepararCobranca({ uid, plano, forma }) {
   if (valendo === "cartao") {
     throw new ErroCobranca(409, "JA_ASSINA_CARTAO", "Você já tem assinatura no cartão, que renova sozinha.");
   }
-  return { cfg, preco, centavos, sub, agora, valendo };
+  return { cfg, preco, centavos, normal, centavosNormal, promo, sub, agora, valendo };
 }
 
 /** Dias pagos (Pix ou cortesia) por mais de 2 dias: o cartão só é cobrado quando eles acabarem. Devolve o fim ou null. */
@@ -158,7 +163,7 @@ function fimDosDiasPagos(sub, valendo, agora) {
 }
 
 export async function criarPagamentoStripe({ uid, email, plano, forma, base }) {
-  const { centavos, sub, agora, valendo } = await prepararCobranca({ uid, plano, forma });
+  const { centavos, centavosNormal, promo, sub, agora, valendo } = await prepararCobranca({ uid, plano, forma });
 
   const nome = `${nomeDoPlano(plano)} - Onze Motores`;
   const metadata = { userId: uid, planType: plano, forma };
@@ -179,7 +184,7 @@ export async function criarPagamentoStripe({ uid, email, plano, forma, base }) {
         price_data: {
           currency: "brl",
           product_data: { name: nome },
-          unit_amount: centavos,
+          unit_amount: centavosNormal,
           recurring: { interval: plano === "annual" ? "year" : "month" },
         },
         quantity: 1,
@@ -189,6 +194,14 @@ export async function criarPagamentoStripe({ uid, email, plano, forma, base }) {
     // Ainda tem dias pagos (Pix ou cortesia) por mais de 2 dias: o cartão só é cobrado quando eles acabarem.
     const fim = fimDosDiasPagos(sub, valendo, agora);
     if (fim) sessao.subscription_data.trial_end = Math.floor(fim.getTime() / 1000);
+    // Promoção: desconto só na 1ª cobrança. Quem guarda o cartão para depois paga o preço normal.
+    else if (promo) {
+      try {
+        sessao.discounts = [{ coupon: await cupomDaPromocao(getStripeInstance(), centavosNormal - centavos) }];
+      } catch (e) {
+        throw erroDoStripe(e, forma);
+      }
+    }
   } else {
     sessao.mode = "payment";
     sessao.payment_method_types = ["pix"];
@@ -460,6 +473,27 @@ async function produtoDoPlano(stripe, plano) {
   return id;
 }
 
+/** Cupom do Stripe que tira a diferença da promoção só da 1ª cobrança do cartão (duration "once"). Id fixo por valor. */
+const cuponsProntos = new WeakMap();
+async function cupomDaPromocao(stripe, desconto) {
+  const id = `onze_promo_${desconto}`;
+  const prontos = cuponsProntos.get(stripe) || new Set();
+  if (prontos.has(id)) return id;
+  try {
+    await stripe.coupons.retrieve(id);
+  } catch (e) {
+    if (!naoExiste(e)) throw e;
+    try {
+      await stripe.coupons.create({ id, amount_off: desconto, currency: "brl", duration: "once", name: "Promoção Onze Motores" });
+    } catch (e2) {
+      if (!/already exists/i.test(String(e2?.message || ""))) throw e2; // outro pedido criou agora
+    }
+  }
+  prontos.add(id);
+  cuponsProntos.set(stripe, prontos);
+  return id;
+}
+
 const itemDoPlano = (produto, plano, centavos) => ({
   price_data: { currency: "brl", product: produto, unit_amount: centavos, recurring: { interval: plano === "annual" ? "year" : "month" } },
 });
@@ -472,7 +506,7 @@ const PAGAMENTO_ABERTO = ["requires_payment_method", "requires_confirmation", "r
  *   etapa "salvar_cartao"  ainda tem dias pagos: guarda o cartão agora e a assinatura começa a cobrar quando eles acabam
  */
 export async function criarCartaoStripe({ uid, email, nome, plano }) {
-  const { preco, centavos, sub, agora, valendo } = await prepararCobranca({ uid, plano, forma: "cartao" });
+  const { preco, centavos, normal, centavosNormal, promo, sub, agora, valendo } = await prepararCobranca({ uid, plano, forma: "cartao" });
   const chavePublica = chavePublicaStripe();
   if (!chavePublica) {
     throw new ErroCobranca(503, "CARTAO_INDISPONIVEL", "O pagamento no cartão ainda está sendo ligado. Tente mais tarde ou pague com Pix.");
@@ -489,16 +523,18 @@ export async function criarCartaoStripe({ uid, email, nome, plano }) {
         usage: "off_session",
         metadata: { ...metadata, forma: "cartao", trialEnd: String(Math.floor(fim.getTime() / 1000)) },
       });
-      return { id: si.id, assinaturaId: null, etapa: "salvar_cartao", clientSecret: si.client_secret, chavePublica, valor: preco, plano, primeiraCobrancaEm: fim.toISOString() };
+      // A promoção não vale aqui: a 1ª cobrança é quando os dias pagos acabam, pelo preço normal.
+      return { id: si.id, assinaturaId: null, etapa: "salvar_cartao", clientSecret: si.client_secret, chavePublica, valor: normal, valorNormal: null, plano, primeiraCobrancaEm: fim.toISOString() };
     }
 
-    // Tentativa anterior que não foi paga (a pessoa saiu da tela): reaproveita se for o mesmo plano e preço; senão cancela.
+    // Tentativa anterior que não foi paga (a pessoa saiu da tela): reaproveita se for o mesmo plano, preço e promoção; senão cancela.
+    const marcaPromo = promo ? String(centavos) : "";
     let reaproveitar = null;
     const pendentes = await stripe.subscriptions.list({ customer, status: "incomplete", limit: 10, expand: ["data.latest_invoice.payment_intent"] });
     for (const s of pendentes?.data || []) {
       if (s.metadata?.origem !== "app") continue;
       const pi = s.latest_invoice?.payment_intent;
-      const mesmo = s.metadata?.planType === plano && s.items?.data?.[0]?.price?.unit_amount === centavos;
+      const mesmo = s.metadata?.planType === plano && s.items?.data?.[0]?.price?.unit_amount === centavosNormal && (s.metadata?.promo || "") === marcaPromo;
       if (!reaproveitar && mesmo && pi?.client_secret && PAGAMENTO_ABERTO.includes(pi.status)) {
         reaproveitar = { s, pi };
         continue;
@@ -508,18 +544,20 @@ export async function criarCartaoStripe({ uid, email, nome, plano }) {
     let assinatura = reaproveitar?.s;
     let pi = reaproveitar?.pi;
     if (!assinatura) {
+      // Promoção: a assinatura é do preço normal, com desconto só na 1ª cobrança (a renovação é pelo preço normal).
       assinatura = await stripe.subscriptions.create({
         customer,
-        items: [itemDoPlano(await produtoDoPlano(stripe, plano), plano, centavos)],
+        items: [itemDoPlano(await produtoDoPlano(stripe, plano), plano, centavosNormal)],
+        ...(promo ? { discounts: [{ coupon: await cupomDaPromocao(stripe, centavosNormal - centavos) }] } : {}),
         payment_behavior: "default_incomplete",
         payment_settings: { save_default_payment_method: "on_subscription", payment_method_types: ["card"] },
-        metadata,
+        metadata: promo ? { ...metadata, promo: marcaPromo } : metadata,
         expand: ["latest_invoice.payment_intent"],
       });
       pi = assinatura.latest_invoice?.payment_intent;
     }
     if (!pi?.client_secret) throw new ErroCobranca(502, "STRIPE_FALHA", "O Stripe não devolveu a cobrança do cartão. Tente de novo.");
-    return { id: pi.id, assinaturaId: assinatura.id, etapa: "pagar", clientSecret: pi.client_secret, chavePublica, valor: preco, plano, primeiraCobrancaEm: null };
+    return { id: pi.id, assinaturaId: assinatura.id, etapa: "pagar", clientSecret: pi.client_secret, chavePublica, valor: preco, valorNormal: promo ? normal : null, plano, primeiraCobrancaEm: null };
   } catch (e) {
     if (e instanceof ErroCobranca) throw e;
     throw erroDoStripe(e, "cartao");
@@ -640,7 +678,7 @@ function erroDoPix(e, comCpf) {
  * Soma 1 mês ou 1 ano ao plano quando cair (aviso do Stripe ou conferência do app). O CPF só é pedido se o Stripe pedir.
  */
 export async function criarPixStripe({ uid, email, nome, plano, cpf }) {
-  const { preco, centavos, sub } = await prepararCobranca({ uid, plano, forma: "pix" });
+  const { preco, centavos, normal, promo, sub } = await prepararCobranca({ uid, plano, forma: "pix" });
   const doc = cpf == null || cpf === "" ? "" : String(cpf).replace(/\D/g, "");
   if (cpf != null && cpf !== "" && !cpfValido(doc)) throw new ErroCobranca(400, "CPF_INVALIDO", "CPF inválido. Confira os números.");
   const stripe = getStripeInstance();
@@ -655,7 +693,7 @@ export async function criarPixStripe({ uid, email, nome, plano, cpf }) {
     payment_method_options: { pix: { expires_after_seconds: PIX_VALE_SEGUNDOS } },
     confirm: true,
     description: `${nomeDoPlano(plano)} - Onze Motores (${plano === "annual" ? "1 ano" : "1 mês"}, não renova sozinho)`,
-    metadata: { userId: uid, planType: plano, forma: "pix", origem: "app" },
+    metadata: { userId: uid, planType: plano, forma: "pix", origem: "app", ...(promo ? { promo: String(centavos) } : {}) },
   });
   let pi;
   try {
@@ -679,6 +717,7 @@ export async function criarPixStripe({ uid, email, nome, plano, cpf }) {
     qrCodeUrl: qr.image_url_png || null,
     expiraEm: new Date((qr.expires_at || Math.floor(Date.now() / 1000) + PIX_VALE_SEGUNDOS) * 1000).toISOString(),
     valor: preco,
+    valorNormal: promo ? normal : null,
     plano,
   };
 }

@@ -27,6 +27,7 @@ type Stripe = any;
 type Meio = 'google_play' | 'stripe';
 
 const OFERTA_VAZIA = { enabled: false, title: '', text: '', endsAt: null, everyDays: 0 };
+const PROMO_VAZIA = { enabled: false, monthly: null, annual: null, endsAt: null };
 const TITULO_MAX = 60;
 const TEXTO_MAX = 200;
 const PLANOS = ['monthly', 'annual'] as const;
@@ -37,8 +38,13 @@ type Form = ReturnType<typeof doConfig>;
 
 function doConfig(c: Config) {
   const o = c.offer ?? OFERTA_VAZIA;
+  const p = c.promotion ?? PROMO_VAZIA;
   const dias = Math.round(Number(o.everyDays)) || 0;
   return {
+    promoLigada: !!p.enabled,
+    promoMensal: numeroParaCampo(p.monthly),
+    promoAnual: numeroParaCampo(p.annual),
+    promoAte: p.endsAt ? dataBR(p.endsAt) : '',
     mensal: numeroParaCampo(c.pricing.monthly),
     anual: numeroParaCampo(c.pricing.annual),
     limite: String(c.freeTier.maxMotors),
@@ -75,6 +81,27 @@ function economiaAnual(mensal: number, anual: number) {
   if (!(mensal > 0) || !(anual > 0)) return null;
   const pct = Math.round((1 - anual / (mensal * 12)) * 100);
   return pct > 0 ? pct : null;
+}
+
+/* ---------- Promoção (06/12/2026): preço menor por plano, só com a cobrança pelo Stripe ---------- */
+
+const temMaisDe2Casas = (v: number) => Math.abs(Math.round(v * 100) - v * 100) > 1e-6;
+const menorQue = (a: number, b: number) => Math.round(a * 100) < Math.round(b * 100);
+const textoPromo = (v: number | null | undefined) => (v != null && v > 0 ? dinheiro(v) : 'Sem promoção');
+
+/** "De R$ 288,00 por R$ 111,00 (61 % a menos)". */
+function textoDePor(normal: number | null, promo: number | null) {
+  if (!(normal && normal > 0) || !(promo && promo > 0) || !menorQue(promo, normal)) return undefined;
+  const pct = Math.round((1 - promo / normal) * 100);
+  return `De ${dinheiro(normal)} por ${dinheiro(promo)} (${pct} % a menos).`;
+}
+
+/** Preço da promoção que o app mostraria agora para o plano, ou null. */
+function promoValendo(r: Form, c: { promoMensal: number | null; promoAnual: number | null; promoAte: Date | null | 'invalida' }, plano: 'monthly' | 'annual', normal: number) {
+  if (!r.promoLigada || r.meio !== 'stripe' || c.promoAte === 'invalida') return null;
+  if (c.promoAte && c.promoAte.getTime() < Date.now()) return null;
+  const v = plano === 'monthly' ? c.promoMensal : c.promoAnual;
+  return v != null && v > 0 && normal > 0 && menorQue(v, normal) ? v : null;
 }
 
 /* ---------- Google Play (o mesmo de PrecosNaPlay.tsx do app) ---------- */
@@ -141,6 +168,9 @@ function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play,
     dias: lerNumero(r.testeDias),
     ofertaAte: ate,
     ofertaCada: r.frequencia === 'sempre' ? 0 : lerNumero(r.ofertaDias),
+    promoMensal: lerNumero(r.promoMensal),
+    promoAnual: lerNumero(r.promoAnual),
+    promoAte: lerFimDoDiaBR(r.promoAte),
   };
   const ofertaNova =
     c.ofertaAte === 'invalida' || c.ofertaCada === null
@@ -167,6 +197,25 @@ function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play,
       'Falta a chave publicável do Stripe (pk_live_) no servidor. Sem ela o app não mostra o pagamento no cartão: rode o script das chaves (passo a passo abaixo) e depois troque para o Stripe.';
   if (temCobranca && r.meio === 'stripe' && r.pix && !(config.billing?.stripePix === true) && stripe?.conta && !stripe.conta.pix)
     erros.pix = 'O Pix ainda não está liberado na conta do Stripe. Ligue o Pix no painel do Stripe (Configurações › Formas de pagamento) e volte aqui.';
+
+  const temPromocao = !!config.promotion;
+  for (const [campo, valor, normal] of [
+    ['promoMensal', c.promoMensal, c.mensal],
+    ['promoAnual', c.promoAnual, c.anual],
+  ] as const) {
+    const digitado = (campo === 'promoMensal' ? r.promoMensal : r.promoAnual).trim();
+    if (!digitado) continue;
+    if (valor === null || valor <= 0) erros[campo] = 'Digite um valor maior que zero, ou deixe vazio para não ter promoção neste plano.';
+    else if (temMaisDe2Casas(valor)) erros[campo] = 'Use no máximo 2 casas decimais.';
+    else if (normal && normal > 0 && !menorQue(valor, normal)) erros[campo] = `Tem de ser menor que o preço normal (${dinheiro(normal)}).`;
+  }
+  if (r.promoLigada && !r.promoMensal.trim() && !r.promoAnual.trim()) erros.promoAnual = 'Ponha o preço da promoção em pelo menos um plano, ou desligue a promoção.';
+  if (c.promoAte === 'invalida') erros.promoAte = 'Digite a data como dd/mm/aaaa, ou deixe vazio para não ter prazo.';
+  else if (r.promoLigada && c.promoAte && c.promoAte.getTime() < Date.now()) erros.promoAte = 'Essa data já passou: a promoção não valeria. Escolha uma data futura ou deixe vazio.';
+  const promoMensalOk = r.promoMensal.trim() ? c.promoMensal : null;
+  const promoAnualOk = r.promoAnual.trim() ? c.promoAnual : null;
+  const promocaoNova =
+    c.promoAte === 'invalida' ? null : { enabled: r.promoLigada, monthly: promoMensalOk, annual: promoAnualOk, endsAt: c.promoAte ? c.promoAte.toISOString() : null };
 
   const mudancas: Array<{ rotulo: string; antes: string; depois: string }> = [];
   const afetados: string[] = [];
@@ -223,6 +272,27 @@ function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play,
     afetados.push('Quem vê o motor de outra conta não edita nem exclui: só quem cadastrou, ou o admin. O nome da conta dona não aparece.');
   if (r.testeLigado !== !!config.freeTrial.enabled || (r.testeLigado && c.dias !== config.freeTrial.days)) afetados.push('A mudança no teste vale para contas novas. Testes em andamento não mudam.');
 
+  if (temPromocao && promocaoNova) {
+    const p = config.promotion ?? PROMO_VAZIA;
+    const antesAte = p.endsAt ? dataBR(p.endsAt) : 'Sem prazo';
+    const depoisAte = promocaoNova.endsAt ? dataBR(promocaoNova.endsAt) : 'Sem prazo';
+    const n = mudancas.length;
+    if (promocaoNova.enabled !== !!p.enabled) mudancas.push({ rotulo: 'Promoção', antes: p.enabled ? 'Ligada' : 'Desligada', depois: promocaoNova.enabled ? 'Ligada' : 'Desligada' });
+    const iguais = (a: number | null | undefined, b: number | null | undefined) => (a == null ? b == null : b != null && Math.round(a * 100) === Math.round(b * 100));
+    if (!iguais(promocaoNova.monthly, p.monthly)) mudancas.push({ rotulo: 'Promoção do mensal', antes: textoPromo(p.monthly), depois: textoPromo(promocaoNova.monthly) });
+    if (!iguais(promocaoNova.annual, p.annual)) mudancas.push({ rotulo: 'Promoção do anual', antes: textoPromo(p.annual), depois: textoPromo(promocaoNova.annual) });
+    if (depoisAte !== antesAte) mudancas.push({ rotulo: 'Promoção vale até', antes: antesAte, depois: depoisAte });
+    if (mudancas.length > n) {
+      if (promocaoNova.enabled) {
+        afetados.push(
+          'Quem assinar durante a promoção paga o preço da promoção: no cartão, só na 1ª cobrança (a renovação é pelo preço normal); no Pix, o pagamento daquele período. O app mostra o preço antigo riscado e o preço da promoção.',
+        );
+        if (r.meio !== 'stripe') afetados.push('A cobrança está pela Google Play: a promoção só aparece e só vale quando o meio de cobrança for o Stripe.');
+        afetados.push('Quem já assina não muda nada.');
+      } else afetados.push('A promoção some do app e quem assinar paga o preço normal.');
+    }
+  }
+
   const temOferta = !!config.offer;
   if (temOferta && ofertaNova) {
     const o = config.offer ?? OFERTA_VAZIA;
@@ -242,7 +312,7 @@ function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play,
     }
   }
   const sujo = JSON.stringify(r) !== JSON.stringify(doConfig(config));
-  return { c, erros, valido: Object.keys(erros).length === 0, mudancas, afetados, ofertaNova, temOferta, temCobranca, sujo };
+  return { c, erros, valido: Object.keys(erros).length === 0, mudancas, afetados, ofertaNova, temOferta, temCobranca, promocaoNova, temPromocao, sujo };
 }
 
 type Conta = ReturnType<typeof calcular>;
@@ -339,6 +409,7 @@ export default function Planos() {
         freeTrial: { enabled: r.testeLigado, days: r.testeLigado ? k.c.dias : config.freeTrial.days },
         ...(k.temOferta && k.ofertaNova ? { offer: k.ofertaNova } : {}),
         ...(k.temCobranca ? { billing: { method: r.meio, stripePix: r.pix } } : {}),
+        ...(k.temPromocao && k.promocaoNova ? { promotion: k.promocaoNova } : {}),
       });
       const novo = resp?.data;
       if (!novo) throw new Error('O servidor não confirmou o salvamento.');
@@ -427,6 +498,64 @@ export default function Planos() {
               />
             </div>
           </Bloco>
+          {k.temPromocao ? (
+            <Cartao>
+              <CartaoTopo titulo="Promoção" />
+              <LinhaInterruptor
+                id="promo"
+                titulo="Ligar a promoção"
+                texto="O app mostra o preço antigo riscado e o preço da promoção"
+                ligado={r.promoLigada}
+                aoMudar={(v) => mudarR({ promoLigada: v })}
+              />
+              {r.promoLigada ? (
+                <CartaoCorpo className="grid animate-subir gap-4 border-t border-borda">
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Campo
+                      id="promoMensal"
+                      rotulo="Promoção do mensal"
+                      antes="R$"
+                      modo="decimal"
+                      valor={r.promoMensal}
+                      placeholder="Sem promoção"
+                      erro={erros.promoMensal}
+                      ajuda={textoDePor(c.mensal, c.promoMensal) ?? 'Vazio: o mensal fica pelo preço normal.'}
+                      aoDigitar={(v) => mudarR({ promoMensal: v })}
+                    />
+                    <Campo
+                      id="promoAnual"
+                      rotulo="Promoção do anual"
+                      antes="R$"
+                      modo="decimal"
+                      valor={r.promoAnual}
+                      placeholder="Sem promoção"
+                      erro={erros.promoAnual}
+                      ajuda={textoDePor(c.anual, c.promoAnual) ?? 'Vazio: o anual fica pelo preço normal.'}
+                      aoDigitar={(v) => mudarR({ promoAnual: v })}
+                    />
+                  </div>
+                  <div className="max-w-[320px]">
+                    <Campo
+                      id="promoAte"
+                      rotulo="Vale até"
+                      modo="numeric"
+                      filtro={mascararDataBR}
+                      valor={r.promoAte}
+                      placeholder="dd/mm/aaaa"
+                      erro={erros.promoAte}
+                      ajuda="Opcional. Depois dessa data volta o preço normal sozinho."
+                      aoDigitar={(v) => mudarR({ promoAte: v })}
+                    />
+                  </div>
+                </CartaoCorpo>
+              ) : null}
+              <p className="m-0 border-t border-borda px-5 py-3.5 text-[13px] leading-5 text-mudo">
+                {r.meio === 'stripe'
+                  ? 'Vale na cobrança pelo Stripe. No cartão, só a 1ª cobrança sai pelo preço da promoção e a renovação é pelo preço normal. No Pix, vale o pagamento feito durante a promoção.'
+                  : 'A cobrança está pela Google Play, que cobra o preço da loja: a promoção só aparece no app e só vale quando o meio de cobrança for o Stripe.'}
+              </p>
+            </Cartao>
+          ) : null}
           <Cartao>
             <CartaoTopo titulo="Plano gratuito" />
             <CartaoCorpo>
@@ -888,7 +1017,19 @@ function Previa({ r, k, config }: { r: Form; k: Conta; config: Config }) {
   const texto = valida ? r.ofertaTexto.trim() : 'Motores sem limite, desenho automático e todos os documentos em PDF com a logo da sua oficina.';
   const mensal = (k.c.mensal ?? 0) > 0 ? (k.c.mensal as number) : config.pricing.monthly;
   const anual = (k.c.anual ?? 0) > 0 ? (k.c.anual as number) : config.pricing.annual;
-  const eco = economiaAnual(mensal, anual);
+  const pMensal = promoValendo(r, k.c, 'monthly', mensal);
+  const pAnual = promoValendo(r, k.c, 'annual', anual);
+  const promoAte = k.c.promoAte instanceof Date ? k.c.promoAte : null;
+  const eco = economiaAnual(mensal, pAnual ?? anual);
+  const preco = (normal: number, promo: number | null) =>
+    promo ? (
+      <div className="text-right">
+        <s className="num block text-xs text-mudo">{dinheiro(normal)}</s>
+        <b className="num text-sm">{dinheiro(promo)}</b>
+      </div>
+    ) : (
+      <b className="num text-sm">{dinheiro(normal)}</b>
+    );
   return (
     <div className="grid justify-items-center gap-3">
       <div
@@ -900,20 +1041,22 @@ function Previa({ r, k, config }: { r: Form; k: Conta; config: Config }) {
         <h3 className="m-0 text-center text-lg leading-snug font-semibold break-words">{titulo}</h3>
         {texto ? <p className="m-0 text-center text-[13px] leading-5 break-words text-texto2">{texto}</p> : null}
         {valida && ate ? <p className="m-0 text-center text-xs text-mudo">Vale até {dataBR(ate)}</p> : null}
+        {pMensal || pAnual ? <p className="m-0 text-center text-xs font-semibold text-texto">Promoção{promoAte ? ` até ${dataBR(promoAte)}` : ''}</p> : null}
         <div className="flex items-center justify-between gap-3 rounded-xl border border-acento bg-superficie px-3.5 py-3">
           <div>
             <b className="text-sm">Anual</b>
-            <div className="text-xs text-mudo">equivale a {dinheiro(anual / 12)} por mês</div>
+            <div className="text-xs text-mudo">equivale a {dinheiro((pAnual ?? anual) / 12)} por mês</div>
           </div>
-          <b className="num text-sm">{dinheiro(anual)}</b>
+          {preco(anual, pAnual)}
         </div>
         {eco ? <div className="-mt-1.5 text-xs text-texto2">{eco} % mais barato que pagar o mensal o ano todo</div> : null}
+        {pAnual ? <div className="-mt-1.5 text-xs text-mudo">No cartão, renova por {dinheiro(anual)}</div> : null}
         <div className="flex items-center justify-between gap-3 rounded-xl border border-borda bg-superficie px-3.5 py-3">
           <div>
             <b className="text-sm">Mensal</b>
-            <div className="text-xs text-mudo">cancele quando quiser</div>
+            <div className="text-xs text-mudo">{pMensal ? `no cartão, renova por ${dinheiro(mensal)}` : 'cancele quando quiser'}</div>
           </div>
-          <b className="num text-sm">{dinheiro(mensal)}</b>
+          {preco(mensal, pMensal)}
         </div>
         <div className="rounded-xl bg-acento py-3 text-center text-sm font-semibold text-sobre-acento">Assinar</div>
         <div className="text-center text-[13px] text-texto2">Agora não</div>

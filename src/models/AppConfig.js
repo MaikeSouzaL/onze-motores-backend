@@ -83,6 +83,16 @@ const appConfigSchema = new mongoose.Schema({
     everyDays: { type: Number, default: 0, min: 0, max: 30 },
   },
 
+  // Promoção (pedido do dono em 06/12/2026): preço menor por plano, com prazo opcional (null = sem prazo).
+  // Vale só com a cobrança pelo Stripe: no cartão, só na 1ª cobrança (a renovação é pelo preço normal); no Pix, no
+  // pagamento. Preço vazio (null) = o plano fica sem promoção. Regras em services/promocao.js. Aditivo: doc antigo sem promoção.
+  promotion: {
+    enabled: { type: Boolean, default: false },
+    monthly: { type: Number, default: null },
+    annual: { type: Number, default: null },
+    endsAt: { type: Date, default: null },
+  },
+
   // Produtos da assinatura na Google Play (app Android). Aditivo: doc antigo usa os padrões.
   googlePlay: {
     monthlyProductId: { type: String, default: 'onze_motores_mensal', maxlength: 100, trim: true },

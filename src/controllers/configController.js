@@ -2,9 +2,10 @@ import AppConfig from '../models/AppConfig.js';
 import { normalizarRecursosGratis } from '../constants/recursos.js';
 import { produtosDoConfig } from '../services/googlePlay.service.js';
 import { sincronizarPrecosPlay } from '../services/playPrecos.service.js';
+import { validarPromocao } from '../services/promocao.js';
 
 /** Blocos que o admin pode alterar via POST /api/config (lista branca, D-003). */
-const BLOCOS_PERMITIDOS = ['pricing', 'freeTier', 'paidTier', 'general', 'freeTrial', 'offer', 'googlePlay', 'ads', 'billing'];
+const BLOCOS_PERMITIDOS = ['pricing', 'freeTier', 'paidTier', 'general', 'freeTrial', 'offer', 'googlePlay', 'ads', 'billing', 'promotion'];
 
 /** Blocos da loja (Google Play e anúncios): gravados só depois de validados campo a campo. */
 const ID_PRODUTO = /^[a-z0-9._]{1,100}$/;
@@ -131,7 +132,7 @@ export const updateAppConfig = async (req, res) => {
     // tela acabou de gravar. Quem manda o bloco inteiro (app antigo) fica com o mesmo resultado de antes.
     const updateData = {};
     for (const bloco of permitidos) {
-      if (bloco === 'googlePlay' || bloco === 'ads' || bloco === 'billing') continue; // validados abaixo
+      if (bloco === 'googlePlay' || bloco === 'ads' || bloco === 'billing' || bloco === 'promotion') continue; // validados abaixo
       const valor = entrada[bloco];
       if (valor === undefined) continue;
       if (valor && typeof valor === 'object' && !Array.isArray(valor)) {
@@ -143,6 +144,16 @@ export const updateAppConfig = async (req, res) => {
     const loja = validarBlocosLoja(entrada);
     if (loja.erro) return res.status(400).json({ success: false, codigo: 'CONFIG_INVALIDA', message: loja.erro });
     Object.assign(updateData, loja.salvar);
+
+    // Promoção: preço menor que o normal (o novo, se veio junto), com prazo opcional. Vale só no Stripe.
+    if (entrada.promotion !== undefined) {
+      const atual = await AppConfig.findOne({ key: 'settings' }).select('pricing promotion').lean();
+      const precos = { ...(atual?.pricing || {}) };
+      for (const k of ['monthly', 'annual']) if (typeof entrada.pricing?.[k] === 'number') precos[k] = entrada.pricing[k];
+      const r = validarPromocao(entrada.promotion, precos, atual?.promotion);
+      if (r.erro) return res.status(400).json({ success: false, codigo: 'PROMOCAO_INVALIDA', message: r.erro });
+      Object.assign(updateData, r.salvar);
+    }
 
     // Funções do plano gratuito (app 2.0). Grava só as funções enviadas e espelha no freeTier o que
     // o app antigo entende (pago = false; livre ou por dia = true).

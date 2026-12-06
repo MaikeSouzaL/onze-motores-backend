@@ -63,7 +63,7 @@ const stripeFalso = {
           client_reference_id: p.client_reference_id,
           status: "open",
           payment_status: "unpaid",
-          amount_total: p.line_items[0].price_data.unit_amount,
+          amount_total: p.line_items[0].price_data.unit_amount - descontoDe(p.discounts),
           customer: p.customer ?? null,
           subscription: null,
         });
@@ -104,6 +104,8 @@ let seq = 0;
 const novoId = (prefixo) => `${prefixo}_teste${String(++seq).padStart(10, "0")}`;
 const clientes = new Map();
 const produtos = new Set();
+const cupons = new Map(); // cupons da promoção (desconto só na 1ª cobrança)
+const descontoDe = (ds) => (ds || []).reduce((t, d) => t + (cupons.get(d.coupon)?.amount_off || 0), 0);
 const assinaturas = new Map();
 const faturas = new Map();
 const intencoes = new Map(); // PaymentIntents (cartão da assinatura e Pix)
@@ -146,16 +148,28 @@ Object.assign(stripeFalso, {
       return { id: p.id };
     },
   },
+  coupons: {
+    async retrieve(id) {
+      if (!cupons.has(id)) throw naoAchou();
+      return structuredClone(cupons.get(id));
+    },
+    async create(p) {
+      if (cupons.has(p.id)) throw new Error(`Coupon already exists.`);
+      cupons.set(p.id, structuredClone(p));
+      return structuredClone(p);
+    },
+  },
   subscriptions: {
     async create(p, opcoes) {
       if (opcoes?.idempotencyKey && idempotencia.has(opcoes.idempotencyKey)) return structuredClone(idempotencia.get(opcoes.idempotencyKey));
       const id = novoId("sub");
       const carencia = !!p.trial_end;
       const valor = p.items[0].price_data.unit_amount;
+      const cobrado = Math.max(0, valor - descontoDe(p.discounts));
       const piId = carencia ? null : novoId("pi");
-      if (piId) intencoes.set(piId, { id: piId, client_secret: `${piId}_secret_teste`, status: "requires_payment_method", amount: valor });
+      if (piId) intencoes.set(piId, { id: piId, client_secret: `${piId}_secret_teste`, status: "requires_payment_method", amount: cobrado });
       const invId = novoId("in");
-      faturas.set(invId, { id: invId, status: carencia ? "paid" : "open", amount_paid: 0, amount_due: carencia ? 0 : valor, customer: p.customer, subscription: id, billing_reason: "subscription_create", payment_intent: piId });
+      faturas.set(invId, { id: invId, status: carencia ? "paid" : "open", amount_paid: 0, amount_due: carencia ? 0 : cobrado, customer: p.customer, subscription: id, billing_reason: "subscription_create", payment_intent: piId });
       const s = {
         id,
         customer: p.customer,
@@ -1026,6 +1040,98 @@ test("devolver pelo painel: só admin; Pix e cartão voltam pelo mesmo meio; a c
     assert.equal((await detalhe("sol")).json.data.pagamentos[0].podeDevolver, false);
     assert.equal((await devolver("sol", String(play._id))).json.codigo, "DEVOLVER_NA_PLAY");
   } finally {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
+  }
+});
+
+// ---------------------------------------------------------------- promoção (pedido do dono em 06/12/2026)
+
+test("promoção: o painel valida; cartão cobra a promoção só na 1ª vez e renova pelo normal; Pix cobra a promoção; vencida não vale", async () => {
+  process.env.STRIPE_PUBLISHABLE_KEY = PK;
+  const adm = fb("adm");
+  const config = (corpo) => api("POST", "/api/config", { token: adm, corpo });
+  try {
+    await usarStripe(true);
+    assert.equal((await api("POST", "/api/config", { token: fb("ana"), corpo: { promotion: { enabled: false } } })).status, 403);
+    for (const ruim of [
+      { promotion: "sim" },
+      { promotion: { enabled: "sim" } },
+      { promotion: { annual: -1 } },
+      { promotion: { annual: 111.111 } },
+      { promotion: { endsAt: "amanhã" } },
+      { promotion: { enabled: true, monthly: null, annual: null } },
+      { promotion: { enabled: true, annual: 288 } },
+      { promotion: { enabled: true, annual: 300 } },
+      { pricing: { annual: 100 }, promotion: { enabled: true, annual: 111 } },
+    ]) {
+      const r = await config(ruim);
+      assert.equal(r.status, 400, JSON.stringify(ruim));
+      assert.equal(r.json.codigo, "PROMOCAO_INVALIDA", JSON.stringify(ruim));
+    }
+    const ate = new Date(Date.now() + 10 * DIA).toISOString();
+    const ok = await config({ promotion: { enabled: true, monthly: null, annual: 111, endsAt: ate } });
+    assert.equal(ok.status, 200, ok.texto);
+    const publica = (await api("GET", "/api/config")).json.data.promotion;
+    assert.deepEqual([publica.enabled, publica.monthly, publica.annual, new Date(publica.endsAt).toISOString()], [true, null, 111, ate]);
+
+    await novosUsuarios("pedro", "rita", "teo", "vera");
+    await Subscription.create([{ uid: "pedro", status: "free" }, { uid: "rita", status: "free" }, { uid: "teo", status: "free" }]);
+    // Cartão anual: assinatura do preço normal, com cupom de uma vez só da diferença. Cobra R$ 111 agora.
+    const c = (await cartao("pedro", { plano: "annual" })).json.data;
+    assert.deepEqual([c.etapa, c.valor, c.valorNormal], ["pagar", 111, 288]);
+    const p = assinaturasCriadas.at(-1);
+    assert.equal(p.items[0].price_data.unit_amount, 28800);
+    assert.equal(p.items[0].price_data.recurring.interval, "year");
+    assert.equal(p.discounts.length, 1);
+    const cupom = cupons.get(p.discounts[0].coupon);
+    assert.deepEqual([cupom.amount_off, cupom.currency, cupom.duration], [17700, "brl", "once"]);
+    assert.equal(p.metadata.promo, "11100");
+    assert.equal(intencoes.get(c.id).amount, 11100);
+    // Abriu de novo: reaproveita a mesma tentativa.
+    assert.equal((await cartao("pedro", { plano: "annual" })).json.data.assinaturaId, c.assinaturaId);
+    // Pagou: recibo de R$ 111.
+    pagarAssinatura(c.assinaturaId);
+    assert.equal((await conferirId("pedro", c.assinaturaId)).json.data.ativo, true);
+    assert.equal((await PaymentReceipt.findOne({ uid: "pedro" }).lean()).amount, 11100);
+
+    // Mensal sem promoção: preço normal, sem cupom.
+    const m = (await cartao("rita", { plano: "monthly" })).json.data;
+    assert.deepEqual([m.valor, m.valorNormal], [29.9, null]);
+    assert.equal(assinaturasCriadas.at(-1).discounts, undefined);
+    assert.equal(assinaturasCriadas.at(-1).metadata.promo, undefined);
+
+    // Com dias pagos, o cartão fica guardado para depois: a promoção não vale e a tela mostra o preço normal.
+    await Subscription.create({ uid: "vera", status: "active", plan: "monthly", provider: "stripe", startDate: new Date(), endDate: new Date(Date.now() + 20 * DIA), stripePix: { sessoes: ["pi_vera"], ultimoPagamento: new Date() } });
+    const v = (await cartao("vera", { plano: "annual" })).json.data;
+    assert.deepEqual([v.etapa, v.valor, v.valorNormal], ["salvar_cartao", 288, null]);
+
+    // Pix anual: R$ 111.
+    const x = (await pix("teo", { plano: "annual" })).json.data;
+    assert.deepEqual([x.valor, x.valorNormal], [111, 288]);
+    assert.equal(pixCriados.at(-1).amount, 11100);
+    assert.equal(pixCriados.at(-1).metadata.promo, "11100");
+
+    // Página de pagamento antiga (Checkout): cartão com o mesmo cupom; Pix com o preço da promoção.
+    await pagamento("teo", { plano: "annual", forma: "cartao" });
+    assert.equal(ultima().line_items[0].price_data.unit_amount, 28800);
+    assert.equal(ultima().discounts[0].coupon, p.discounts[0].coupon);
+    await pagamento("teo", { plano: "annual", forma: "pix" });
+    assert.equal(ultima().line_items[0].price_data.unit_amount, 11100);
+
+    // Prazo vencido: preço normal.
+    await AppConfig.updateOne({ key: "settings" }, { $set: { "promotion.endsAt": new Date(Date.now() - 60000) } });
+    const venc = (await pix("teo", { plano: "annual" })).json.data;
+    assert.deepEqual([venc.valor, venc.valorNormal], [288, null]);
+    assert.equal(pixCriados.at(-1).amount, 28800);
+    // Preço normal baixou para menos que a promoção: a promoção não vale.
+    await AppConfig.updateOne({ key: "settings" }, { $set: { "promotion.endsAt": null, "pricing.annual": 100 } });
+    assert.deepEqual(((await pix("teo", { plano: "annual" })).json.data).valor, 100);
+    // Desligada pelo painel: preço normal.
+    await AppConfig.updateOne({ key: "settings" }, { $set: { "pricing.annual": 288 } });
+    assert.equal((await config({ promotion: { enabled: false } })).status, 200);
+    assert.equal((await pix("teo", { plano: "annual" })).json.data.valor, 288);
+  } finally {
+    await AppConfig.updateOne({ key: "settings" }, { $set: { "pricing.annual": 288, "promotion.enabled": false, "promotion.annual": null, "promotion.endsAt": null } });
     delete process.env.STRIPE_PUBLISHABLE_KEY;
   }
 });
