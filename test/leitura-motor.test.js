@@ -1,5 +1,5 @@
 /**
- * Cadastro de motor pela foto da anotação (IA do opencode.ai ou do DeepSeek, 06/12/2026), com a IA falsa.
+ * Cadastro de motor pela foto da anotação (IA do opencode.ai, do Gemini ou do DeepSeek, 06/12/2026), com a IA falsa.
  * Banco próprio (onze-motores-test-leitura).
  */
 import "./_suporte/ambiente-leitura.js";
@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import mongoose from "mongoose";
 import { buildApp } from "../src/app.js";
 import { definirFonteCertificados } from "../src/services/firebaseAuth.service.js";
-import { ErroLeituraIA, configDaIA, definirChamadaIA, extrairJson, lerImagemComIA, provedorIA } from "../src/services/leituraIA.service.js";
+import { ErroLeituraIA, configDaIA, definirChamadaIA, extrairJson, lerImagemComIA, provedorIA, provedoresDaIA } from "../src/services/leituraIA.service.js";
 import { motorDaLeitura } from "../src/utils/leituraMotor.js";
 import User from "../src/models/User.js";
 import Motor from "../src/models/Motor.js";
@@ -123,8 +123,8 @@ test("resposta da IA vira os campos do motor: tira o JSON do texto, ajusta a fas
   assert.deepEqual(motorDaLeitura({}).motor, {});
 });
 
-test("provedor da IA: vale o escolhido quando tem chave; senão o opencode, depois o DeepSeek; a chamada vai para o endereço dele", async () => {
-  const guardar = ["IA_PROVEDOR", "OPENCODE_API_KEY", "OPENCODE_MODEL", "OPENCODE_BASE_URL", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "DEEPSEEK_BASE_URL"];
+test("provedor da IA: vale o escolhido quando tem chave; senão opencode, Gemini e DeepSeek; a chamada vai para o endereço dele e passa ao próximo quando um recusa", async () => {
+  const guardar = ["IA_PROVEDOR", "OPENCODE_API_KEY", "OPENCODE_MODEL", "OPENCODE_BASE_URL", "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_BASE_URL", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "DEEPSEEK_BASE_URL"];
   const antes = Object.fromEntries(guardar.map((k) => [k, process.env[k]]));
   const fetchDeVerdade = globalThis.fetch;
   try {
@@ -168,6 +168,53 @@ test("provedor da IA: vale o escolhido quando tem chave; senão o opencode, depo
 
     status = 402;
     await assert.rejects(lerImagemComIA({ sistema: "s", texto: "t", imagemDataUrl: "data:image/png;base64,AA" }), (e) => e.codigo === "ia-desligada" && /sem saldo/.test(e.message));
+
+    // Gemini: entra depois do opencode; com IA_PROVEDOR=gemini vai primeiro.
+    delete process.env.OPENCODE_MODEL;
+    delete process.env.OPENCODE_BASE_URL;
+    process.env.GEMINI_API_KEY = "AIza-teste";
+    assert.deepEqual(provedoresDaIA(), ["opencode", "gemini"]);
+    process.env.IA_PROVEDOR = "gemini";
+    assert.deepEqual(provedoresDaIA(), ["gemini", "opencode"]);
+    assert.deepEqual(configDaIA(), {
+      provedor: "gemini",
+      nome: "Gemini (Google)",
+      base: "https://generativelanguage.googleapis.com/v1beta/openai",
+      modelo: "gemini-3.8-flash",
+      chave: "AIza-teste",
+    });
+
+    // Quando um recusa (limite grátis, chave, saldo), a leitura tenta o próximo; o Gemini vai sem "detail" na imagem.
+    const respostas = { gemini: 429, opencode: 200 };
+    chamadas.length = 0;
+    globalThis.fetch = async (url, op) => {
+      const p = url.includes("googleapis") ? "gemini" : "opencode";
+      chamadas.push({ p, corpo: JSON.parse(op.body) });
+      const st = respostas[p];
+      if (st === 200) return new Response(JSON.stringify({ choices: [{ message: { content: '{"marca":"Kohlbach"}' } }] }), { status: 200 });
+      if (st === 400) return new Response('[{"error":{"code":400,"message":"Please pass a valid API key","status":"INVALID_ARGUMENT"}}]', { status: 400 });
+      return new Response('{"error":{"message":"limite"}}', { status: st });
+    };
+    assert.deepEqual(await lerImagemComIA({ sistema: "s", texto: "t", imagemDataUrl: "data:image/png;base64,AA" }), { marca: "Kohlbach" });
+    assert.deepEqual(chamadas.map((c) => c.p), ["gemini", "opencode"]);
+    assert.equal(chamadas[0].corpo.model, "gemini-3.8-flash");
+    assert.deepEqual(chamadas[0].corpo.messages[1].content[1].image_url, { url: "data:image/png;base64,AA" });
+    assert.equal(chamadas[1].corpo.messages[1].content[1].image_url.detail, "high");
+
+    // Todos recusam: vale o erro do último (o opencode sem saldo).
+    respostas.gemini = 400;
+    respostas.opencode = 402;
+    await assert.rejects(lerImagemComIA({ sistema: "s", texto: "t", imagemDataUrl: "data:image/png;base64,AA" }), (e) => e.codigo === "ia-desligada" && /sem saldo/.test(e.message));
+    // Só o Gemini, com a chave recusada (400 "valid API key"): avisa que a chave não foi aceita.
+    delete process.env.OPENCODE_API_KEY;
+    await assert.rejects(lerImagemComIA({ sistema: "s", texto: "t", imagemDataUrl: "data:image/png;base64,AA" }), (e) => e.codigo === "ia-desligada" && /não foi aceita/.test(e.message));
+    // Erro que não é de chave, saldo ou limite (aqui um 500) não passa adiante: avisa que não conseguiu ler.
+    respostas.gemini = 500;
+    process.env.OPENCODE_API_KEY = "oc-chave";
+    respostas.opencode = 200;
+    chamadas.length = 0;
+    await assert.rejects(lerImagemComIA({ sistema: "s", texto: "t", imagemDataUrl: "data:image/png;base64,AA" }), (e) => e.codigo === "ia-falhou");
+    assert.deepEqual(chamadas.map((c) => c.p), ["gemini"]);
   } finally {
     globalThis.fetch = fetchDeVerdade;
     for (const k of guardar) {

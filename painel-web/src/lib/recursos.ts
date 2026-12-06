@@ -35,7 +35,7 @@ export const RECURSOS: Record<string, Recurso> = {
   duplicarMotor: { titulo: 'Duplicar motor', texto: 'Fazer uma cópia de um motor para cadastrar outro parecido.', grupo: 'Motores', unidade: ['cópia', 'cópias', 'a'], segue: 'cadastrarMotores' },
   motorPorFoto: {
     titulo: 'Cadastrar motor por foto',
-    texto: 'Tirar a foto da anotação do caderno e a IA preenche o cadastro do motor para a pessoa conferir e salvar. Cada leitura usa a IA ligada no servidor (opencode.ai ou DeepSeek).',
+    texto: 'Tirar a foto da anotação do caderno e a IA preenche o cadastro do motor para a pessoa conferir e salvar. Cada leitura usa a IA ligada no servidor (Gemini, opencode.ai ou DeepSeek).',
     grupo: 'Motores',
     unidade: ['leitura', 'leituras', 'a'],
   },

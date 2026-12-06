@@ -18,6 +18,7 @@ process.env.PAINEL_DONO_EMAIL = "";
 // Nunca chamar a IA de verdade nos testes (o teste da leitura por foto troca a chamada por uma falsa).
 process.env.DEEPSEEK_API_KEY = "";
 process.env.OPENCODE_API_KEY = "";
+process.env.GEMINI_API_KEY = "";
 process.env.IA_PROVEDOR = "";
 // Nunca usar credenciais reais de Drive nos testes
 for (const k of [

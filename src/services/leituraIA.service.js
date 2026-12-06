@@ -2,10 +2,12 @@
  * Leitura de anotações por IA (pedido do dono em 06/12/2026): o usuário tira a foto do caderno onde anotou o motor
  * e a IA (modelo com visão, API no formato da OpenAI) devolve os dados do motor.
  *
- * Dois provedores, os dois no formato da OpenAI: o opencode.ai (que revende o DeepSeek e outros modelos) e o DeepSeek
- * direto. Vale o de IA_PROVEDOR ("opencode" ou "deepseek") quando ele tem chave; senão, o primeiro com chave, nesta
- * ordem. As chaves ficam SÓ no .env do servidor, gravadas pelos scripts/ligar-opencode.sh e scripts/ligar-deepseek.sh;
- * nunca vão para o banco, o log ou a resposta. Sem chave, a função fica desligada e o app avisa.
+ * Três provedores, todos no formato da OpenAI: o opencode.ai (pago, revende o DeepSeek e outros), o Gemini do Google
+ * (tem plano grátis; o dono liberou o grátis em 06/12 porque as fotos não têm dados de pessoas) e o DeepSeek direto.
+ * Vale primeiro o de IA_PROVEDOR quando ele tem chave; depois os outros com chave, nesta ordem. Quando um recusa por
+ * chave, saldo ou limite (HTTP 400 de chave, 401, 402, 403 ou 429), a leitura tenta o próximo.
+ * As chaves ficam SÓ no .env do servidor, gravadas pelos scripts/ligar-opencode.sh, ligar-gemini.sh e ligar-deepseek.sh;
+ * nunca vão para o banco, o log ou a resposta. Sem chave nenhuma, a função fica desligada e o app avisa.
  */
 
 const PROVEDORES = {
@@ -15,39 +17,56 @@ const PROVEDORES = {
     base: "OPENCODE_BASE_URL",
     modelo: "OPENCODE_MODEL",
     basePadrao: "https://opencode.ai/inference/openai/v1",
-    // DeepSeek V4.1 Flash, pago: lê imagem. Os modelos grátis do opencode.ai só funcionam dentro do programa OpenCode (403).
+    // DeepSeek V4.1 Flash, pago: lê imagem. Os modelos grátis do opencode.ai só funcionam dentro do programa OpenCode.
     modeloPadrao: "deepseek-v4.1-flash",
+  },
+  gemini: {
+    nome: "Gemini (Google)",
+    chave: "GEMINI_API_KEY",
+    base: "GEMINI_BASE_URL",
+    modelo: "GEMINI_MODEL",
+    basePadrao: "https://generativelanguage.googleapis.com/v1beta/openai",
+    // Grátis no plano free do AI Studio (o Google pode usar o que é enviado para melhorar os produtos).
+    // O scripts/ligar-gemini.sh grava em GEMINI_MODEL o primeiro modelo que responder.
+    modeloPadrao: "gemini-3.8-flash",
   },
   deepseek: { nome: "DeepSeek", chave: "DEEPSEEK_API_KEY", base: "DEEPSEEK_BASE_URL", modelo: "DEEPSEEK_MODEL", basePadrao: "https://api.deepseek.com", modeloPadrao: "deepseek-flash" },
 };
-const ORDEM = ["opencode", "deepseek"];
+const ORDEM = ["opencode", "gemini", "deepseek"];
 const TEMPO_MAXIMO_MS = 90_000;
 // Folga para os modelos que pensam antes de responder (o raciocínio também conta na saída).
 const MAXIMO_DE_SAIDA = 6000;
 
 export class ErroLeituraIA extends Error {
   /** @param {"ia-desligada"|"ia-falhou"|"nao-entendi"} codigo */
-  constructor(codigo, mensagem, status) {
+  constructor(codigo, mensagem, status, { trocar = false } = {}) {
     super(mensagem);
     this.codigo = codigo;
     this.status = status;
+    // true: o provedor recusou por chave, saldo ou limite; vale tentar o próximo.
+    this.trocar = trocar;
   }
 }
 
 const temChave = (p) => Boolean((process.env[PROVEDORES[p].chave] || "").trim());
 
-/** Qual provedor atende agora ("opencode" ou "deepseek"), ou null quando nenhum tem chave. */
-export function provedorIA() {
+/** Os provedores com chave, na ordem em que a leitura tenta: o de IA_PROVEDOR primeiro, depois ORDEM. */
+export function provedoresDaIA() {
   const escolhido = (process.env.IA_PROVEDOR || "").trim().toLowerCase();
-  if (escolhido in PROVEDORES && temChave(escolhido)) return escolhido;
-  return ORDEM.find(temChave) ?? null;
+  const fila = escolhido in PROVEDORES ? [escolhido, ...ORDEM.filter((p) => p !== escolhido)] : ORDEM;
+  return fila.filter(temChave);
+}
+
+/** Qual provedor atende primeiro ("opencode", "gemini" ou "deepseek"), ou null quando nenhum tem chave. */
+export function provedorIA() {
+  return provedoresDaIA()[0] ?? null;
 }
 
 export function iaLigada() {
   return provedorIA() !== null;
 }
 
-/** Endereço, modelo e chave do provedor que atende agora (a chave não sai do servidor). */
+/** Endereço, modelo e chave de um provedor (a chave não sai do servidor). */
 export function configDaIA(p = provedorIA()) {
   if (!p) return null;
   const d = PROVEDORES[p];
@@ -60,11 +79,8 @@ export function configDaIA(p = provedorIA()) {
   };
 }
 
-/** Chamada de verdade à IA: devolve o texto da resposta. */
-async function chamarIA({ sistema, texto, imagemDataUrl }) {
-  const cfg = configDaIA();
-  if (!cfg) throw new ErroLeituraIA("ia-desligada", "A leitura por foto ainda não foi ligada no servidor.", 503);
-  const { base, modelo, chave, nome } = cfg;
+/** Uma chamada a um provedor: devolve o texto da resposta. */
+async function chamarProvedor({ provedor, base, modelo, chave, nome }, { sistema, texto, imagemDataUrl }) {
   let r;
   try {
     r = await fetch(`${base}/chat/completions`, {
@@ -80,7 +96,7 @@ async function chamarIA({ sistema, texto, imagemDataUrl }) {
             role: "user",
             content: [
               { type: "text", text: texto },
-              { type: "image_url", image_url: { url: imagemDataUrl, detail: "high" } },
+              { type: "image_url", image_url: provedor === "gemini" ? { url: imagemDataUrl } : { url: imagemDataUrl, detail: "high" } },
             ],
           },
         ],
@@ -92,22 +108,40 @@ async function chamarIA({ sistema, texto, imagemDataUrl }) {
     throw new ErroLeituraIA("ia-falhou", tempo ? "A IA demorou demais para responder. Tente de novo." : "Não deu para falar com a IA agora. Tente de novo.", 502);
   }
   if (!r.ok) {
-    // Só o código HTTP vai para o log: o corpo pode repetir dados da conta.
-    console.warn(`[leituraIA] ${nome} respondeu HTTP ${r.status}`);
-    const msg =
-      r.status === 401 || r.status === 403
-        ? "A chave da IA no servidor não foi aceita."
-        : r.status === 402
-          ? "A conta da IA está sem saldo (sem créditos)."
-          : r.status === 429
-            ? "A IA está ocupada agora. Tente de novo em instantes."
-            : "A IA não conseguiu ler a foto agora. Tente de novo.";
-    throw new ErroLeituraIA(r.status === 401 || r.status === 403 || r.status === 402 ? "ia-desligada" : "ia-falhou", msg, 502);
+    // Só o código HTTP vai para o log: o corpo pode repetir dados da conta. O corpo só serve para achar
+    // a chave recusada do Gemini (ele responde 400 "Please pass a valid API key").
+    const corpo = r.status === 400 ? await r.text().catch(() => "") : "";
+    const chaveRecusada = r.status === 401 || r.status === 403 || (r.status === 400 && /api[ _-]?key/i.test(corpo));
+    console.warn(`[leituraIA] ${nome} respondeu HTTP ${r.status}${chaveRecusada ? " (chave recusada)" : ""}`);
+    const msg = chaveRecusada
+      ? "A chave da IA no servidor não foi aceita."
+      : r.status === 402
+        ? "A conta da IA está sem saldo (sem créditos)."
+        : r.status === 429
+          ? "A IA atingiu o limite de uso agora. Tente de novo mais tarde."
+          : "A IA não conseguiu ler a foto agora. Tente de novo.";
+    throw new ErroLeituraIA(chaveRecusada || r.status === 402 ? "ia-desligada" : "ia-falhou", msg, 502, { trocar: chaveRecusada || r.status === 402 || r.status === 429 });
   }
   const j = await r.json().catch(() => null);
   const conteudo = j?.choices?.[0]?.message?.content;
   if (typeof conteudo !== "string" || !conteudo.trim()) throw new ErroLeituraIA("ia-falhou", "A IA respondeu vazio. Tente de novo.", 502);
   return conteudo;
+}
+
+/** Chamada de verdade à IA: tenta os provedores com chave, um depois do outro, até um responder. */
+async function chamarIA(pedido) {
+  const fila = provedoresDaIA();
+  if (!fila.length) throw new ErroLeituraIA("ia-desligada", "A leitura por foto ainda não foi ligada no servidor.", 503);
+  let ultimo;
+  for (const p of fila) {
+    try {
+      return await chamarProvedor(configDaIA(p), pedido);
+    } catch (e) {
+      if (!(e instanceof ErroLeituraIA) || !e.trocar) throw e;
+      ultimo = e;
+    }
+  }
+  throw ultimo;
 }
 
 let chamada = chamarIA;

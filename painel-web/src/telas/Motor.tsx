@@ -156,8 +156,8 @@ function mensagemDaLeitura(e: any): string {
       return /saldo|crédito/i.test(msg)
         ? `${msg} Coloque créditos na conta do opencode.ai e tente de novo.`
         : /chave/i.test(msg)
-          ? `${msg} Grave a chave de novo no servidor com bash scripts/ligar-opencode.sh.`
-          : 'A IA ainda não foi ligada no servidor. Para ligar, rode bash scripts/ligar-opencode.sh no servidor.';
+          ? `${msg} Grave a chave de novo no servidor (bash scripts/ligar-gemini.sh ou ligar-opencode.sh).`
+          : 'A IA ainda não foi ligada no servidor. Para ligar, rode no servidor bash scripts/ligar-gemini.sh (grátis) ou ligar-opencode.sh.';
     case 'IA_FALHOU':
     case 'FOTO_SEM_MOTOR':
     case 'FOTO_NAO_ENTENDIDA':
