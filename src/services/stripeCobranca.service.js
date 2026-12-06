@@ -10,11 +10,14 @@
  *  - Preço, plano e conta vêm do servidor: o app só diz "mensal ou anual" e "cartão ou Pix". O uid vem do token.
  *  - O mesmo pagamento chega duas vezes (aviso do Stripe e conferência do app): somar o Pix e gerar o recibo
  *    acontecem uma vez só.
+ *  - Desde 06/12/2026 (pedido do dono: "a página de cobrança dentro do nosso próprio app, nada de link externo") o app
+ *    cobra sem a página do Stripe: o cartão é digitado no campo seguro do Stripe dentro do app (assinatura pela API) e o
+ *    Pix mostra o QR Code e o copia e cola na tela do app. A página do Stripe (Checkout) fica para apps antigos.
  */
 import AppConfig from "../models/AppConfig.js";
 import Subscription from "../models/Subscription.js";
 import PaymentReceipt from "../models/PaymentReceipt.js";
-import { getStripeInstance, stripeConfigurado } from "../config/stripe.js";
+import { chavePublicaStripe, getStripeInstance, stripeConfigurado } from "../config/stripe.js";
 import { activateSubscription } from "./subscription.service.js";
 import { sendPushNotificationToUser } from "./pushNotification.service.js";
 import { calcularEstadoPlano } from "../utils/planoUtils.js";
@@ -110,7 +113,11 @@ function erroDoStripe(e, forma) {
  *   plano       "monthly" | "annual"
  *   forma       "cartao" | "pix"
  */
-export async function criarPagamentoStripe({ uid, email, plano, forma, base }) {
+/**
+ * Regras comuns antes de cobrar: plano e forma válidos, Stripe escolhido no painel, chave no servidor, preço definido e
+ * ninguém pagando duas vezes (Google Play ou cartão que renova). Devolve o que a cobrança precisa.
+ */
+async function prepararCobranca({ uid, plano, forma }) {
   if (!PLANOS.includes(plano)) throw new ErroCobranca(400, "PLANO_INVALIDO", 'Plano inválido. Use "monthly" ou "annual".');
   if (!FORMAS.includes(forma)) throw new ErroCobranca(400, "FORMA_INVALIDA", 'Forma de pagamento inválida. Use "cartao" ou "pix".');
 
@@ -140,6 +147,18 @@ export async function criarPagamentoStripe({ uid, email, plano, forma, base }) {
   if (valendo === "cartao") {
     throw new ErroCobranca(409, "JA_ASSINA_CARTAO", "Você já tem assinatura no cartão, que renova sozinha.");
   }
+  return { cfg, preco, centavos, sub, agora, valendo };
+}
+
+/** Dias pagos (Pix ou cortesia) por mais de 2 dias: o cartão só é cobrado quando eles acabarem. Devolve o fim ou null. */
+function fimDosDiasPagos(sub, valendo, agora) {
+  const fim = sub?.endDate ? new Date(sub.endDate) : null;
+  if (valendo === "outro" && fim && fim.getTime() - agora.getTime() > 2 * DIA_MS + 60 * 60 * 1000) return fim;
+  return null;
+}
+
+export async function criarPagamentoStripe({ uid, email, plano, forma, base }) {
+  const { centavos, sub, agora, valendo } = await prepararCobranca({ uid, plano, forma });
 
   const nome = `${nomeDoPlano(plano)} - Onze Motores`;
   const metadata = { userId: uid, planType: plano, forma };
@@ -168,10 +187,8 @@ export async function criarPagamentoStripe({ uid, email, plano, forma, base }) {
     ];
     sessao.subscription_data = { metadata: { userId: uid, planType: plano } };
     // Ainda tem dias pagos (Pix ou cortesia) por mais de 2 dias: o cartão só é cobrado quando eles acabarem.
-    const fim = sub?.endDate ? new Date(sub.endDate) : null;
-    if (valendo === "outro" && fim && fim.getTime() - agora.getTime() > 2 * DIA_MS + 60 * 60 * 1000) {
-      sessao.subscription_data.trial_end = Math.floor(fim.getTime() / 1000);
-    }
+    const fim = fimDosDiasPagos(sub, valendo, agora);
+    if (fim) sessao.subscription_data.trial_end = Math.floor(fim.getTime() / 1000);
   } else {
     sessao.mode = "payment";
     sessao.payment_method_types = ["pix"];
@@ -294,6 +311,20 @@ async function somarPix({ uid, plano, sessionId, customerId }) {
 
 const dataBR = (d) => new Date(d).toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" });
 
+/** Pix pago (sessão antiga ou pagamento dentro do app): soma o período, gera o recibo e avisa, uma vez só por pagamento. */
+async function liberarPix({ uid, plano, id, centavos, customerId }) {
+  const r = await somarPix({ uid, plano, sessionId: id, customerId });
+  await reciboDaSessao({ uid, plano, sessionId: id, centavos, customerId, metodo: "pix" });
+  if (r.novo) {
+    sendPushNotificationToUser(uid, {
+      title: "Plano liberado",
+      body: `Pagamento por Pix confirmado. Seu plano vale até ${dataBR(r.fim)}.`,
+      data: { type: "subscription_activated", userId: uid, planType: plano },
+    }).catch(() => undefined);
+  }
+  return r;
+}
+
 /**
  * Aplica uma sessão de pagamento do Stripe (vinda do aviso do Stripe ou da conferência do app).
  * Devolve { ativo, pendente, forma }: pendente = ainda não pago (ex.: Pix gerado e não pago).
@@ -308,15 +339,7 @@ export async function aplicarSessaoStripe(s) {
 
   if (forma === "pix") {
     if (!pago) return { ativo: false, pendente: s.status !== "expired", forma };
-    const r = await somarPix({ uid, plano, sessionId: s.id, customerId });
-    await reciboDaSessao({ uid, plano, sessionId: s.id, centavos: s.amount_total, customerId, metodo: "pix" });
-    if (r.novo) {
-      sendPushNotificationToUser(uid, {
-        title: "Plano liberado",
-        body: `Pagamento por Pix confirmado. Seu plano vale até ${dataBR(r.fim)}.`,
-        data: { type: "subscription_activated", userId: uid, planType: plano },
-      }).catch(() => undefined);
-    }
+    const r = await liberarPix({ uid, plano, id: s.id, centavos: s.amount_total, customerId });
     return { ativo: true, pendente: false, forma, ateQuando: r.fim };
   }
 
@@ -333,11 +356,22 @@ export async function aplicarSessaoStripe(s) {
   return { ativo: true, pendente: false, forma };
 }
 
-/** O app pergunta se o pagamento caiu (cobre o atraso do aviso do Stripe). Só o dono da sessão (ou admin). */
-export async function conferirPagamentoStripe({ uid, sessionId, admin = false }) {
-  if (typeof sessionId !== "string" || !ID_SESSAO.test(sessionId)) {
+/**
+ * O app pergunta se o pagamento caiu (cobre o atraso do aviso do Stripe). Só o dono do pagamento (ou admin).
+ *   cs_…   sessão da página do Stripe (apps antigos)
+ *   sub_…  assinatura no cartão feita dentro do app
+ *   seti_… cartão guardado para cobrar quando os dias pagos acabarem
+ *   pi_…   Pix feito dentro do app
+ */
+export async function conferirPagamentoStripe({ uid, sessionId, id, admin = false }) {
+  const alvo = typeof id === "string" && id ? id : sessionId;
+  if (typeof alvo === "string" && (ID_ASSINATURA.test(alvo) || ID_CARTAO_SALVO.test(alvo) || ID_PAGAMENTO.test(alvo))) {
+    return conferirPagamentoNoApp({ uid, id: alvo, admin });
+  }
+  if (typeof alvo !== "string" || !ID_SESSAO.test(alvo)) {
     throw new ErroCobranca(400, "SESSAO_INVALIDA", "Pagamento inválido.");
   }
+  sessionId = alvo;
   if (!stripeConfigurado()) throw new ErroCobranca(503, "STRIPE_NAO_CONFIGURADO", "O pagamento pelo Stripe ainda está sendo ligado no servidor.");
   let s;
   try {
@@ -352,3 +386,332 @@ export async function conferirPagamentoStripe({ uid, sessionId, admin = false })
   }
   return aplicarSessaoStripe(s);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Pagamento dentro do app (sem a página do Stripe)
+// ---------------------------------------------------------------------------------------------------------------
+
+export const ID_ASSINATURA = /^sub_[A-Za-z0-9]{8,200}$/;
+export const ID_CARTAO_SALVO = /^seti_[A-Za-z0-9]{8,200}$/;
+export const ID_PAGAMENTO = /^pi_[A-Za-z0-9]{8,200}$/;
+
+/** O código Pix vale 1 hora. */
+const PIX_VALE_SEGUNDOS = 3600;
+
+/**
+ * Cobrança como o app lê em /v2/app: o meio escolhido, o Pix e se dá para pagar no cartão dentro do app (precisa da
+ * chave publicável, que é pública por natureza).
+ */
+export function cobrancaParaOApp(cfg) {
+  const c = cobrancaDoConfig(cfg);
+  const chavePublica = c.meio === "stripe" && stripeConfigurado() ? chavePublicaStripe() : null;
+  return { ...c, cartao: !!chavePublica, chavePublica };
+}
+
+const idDe = (v) => (v ? String(typeof v === "string" ? v : v.id) : undefined);
+const naoExiste = (e) => e?.statusCode === 404 || e?.code === "resource_missing";
+
+/** CPF com os dígitos verificadores certos (11 dígitos, sem todos iguais). */
+export function cpfValido(cpf) {
+  const d = String(cpf || "").replace(/\D/g, "");
+  if (d.length !== 11 || /^(\d)\1{10}$/.test(d)) return false;
+  const dv = (n) => {
+    let soma = 0;
+    for (let i = 0; i < n; i++) soma += Number(d[i]) * (n + 1 - i);
+    const r = (soma * 10) % 11;
+    return r === 10 ? 0 : r;
+  };
+  return dv(9) === Number(d[9]) && dv(10) === Number(d[10]);
+}
+
+/** Cliente do Stripe da conta: o guardado (se ainda existir nesta conta do Stripe) ou um novo, guardado no plano. */
+async function clienteDoStripe(stripe, { uid, email, nome, sub }) {
+  if (sub?.stripeCustomerId) {
+    try {
+      const c = await stripe.customers.retrieve(sub.stripeCustomerId);
+      if (c && !c.deleted) return c.id;
+    } catch (e) {
+      if (!naoExiste(e)) throw e; // cliente de outra conta do Stripe (chave trocada): cria outro
+    }
+  }
+  const c = await stripe.customers.create({ ...(email ? { email } : {}), ...(nome ? { name: nome } : {}), metadata: { userId: uid } });
+  await Subscription.updateOne({ uid }, { $set: { stripeCustomerId: c.id } });
+  return c.id;
+}
+
+/** Produto do plano no Stripe, com id fixo (criado na 1ª vez em cada conta do Stripe). */
+const produtosProntos = new WeakMap();
+async function produtoDoPlano(stripe, plano) {
+  const id = plano === "annual" ? "onze_motores_anual" : "onze_motores_mensal";
+  const prontos = produtosProntos.get(stripe) || new Set();
+  if (prontos.has(id)) return id;
+  try {
+    await stripe.products.retrieve(id);
+  } catch (e) {
+    if (!naoExiste(e)) throw e;
+    try {
+      await stripe.products.create({ id, name: `${nomeDoPlano(plano)} - Onze Motores` });
+    } catch (e2) {
+      if (!/already exists/i.test(String(e2?.message || ""))) throw e2; // outro pedido criou agora
+    }
+  }
+  prontos.add(id);
+  produtosProntos.set(stripe, prontos);
+  return id;
+}
+
+const itemDoPlano = (produto, plano, centavos) => ({
+  price_data: { currency: "brl", product: produto, unit_amount: centavos, recurring: { interval: plano === "annual" ? "year" : "month" } },
+});
+
+const PAGAMENTO_ABERTO = ["requires_payment_method", "requires_confirmation", "requires_action"];
+
+/**
+ * Assinatura no cartão dentro do app. O app mostra o campo seguro do Stripe e confirma com o clientSecret:
+ *   etapa "pagar"          cobra agora (assinatura "incomplete" até o cartão passar; o banco pode pedir confirmação)
+ *   etapa "salvar_cartao"  ainda tem dias pagos: guarda o cartão agora e a assinatura começa a cobrar quando eles acabam
+ */
+export async function criarCartaoStripe({ uid, email, nome, plano }) {
+  const { preco, centavos, sub, agora, valendo } = await prepararCobranca({ uid, plano, forma: "cartao" });
+  const chavePublica = chavePublicaStripe();
+  if (!chavePublica) {
+    throw new ErroCobranca(503, "CARTAO_INDISPONIVEL", "O pagamento no cartão ainda está sendo ligado. Tente mais tarde ou pague com Pix.");
+  }
+  const stripe = getStripeInstance();
+  const metadata = { userId: uid, planType: plano, origem: "app" };
+  try {
+    const customer = await clienteDoStripe(stripe, { uid, email, nome, sub });
+    const fim = fimDosDiasPagos(sub, valendo, agora);
+    if (fim) {
+      const si = await stripe.setupIntents.create({
+        customer,
+        payment_method_types: ["card"],
+        usage: "off_session",
+        metadata: { ...metadata, forma: "cartao", trialEnd: String(Math.floor(fim.getTime() / 1000)) },
+      });
+      return { id: si.id, assinaturaId: null, etapa: "salvar_cartao", clientSecret: si.client_secret, chavePublica, valor: preco, plano, primeiraCobrancaEm: fim.toISOString() };
+    }
+
+    // Tentativa anterior que não foi paga (a pessoa saiu da tela): reaproveita se for o mesmo plano e preço; senão cancela.
+    let reaproveitar = null;
+    const pendentes = await stripe.subscriptions.list({ customer, status: "incomplete", limit: 10, expand: ["data.latest_invoice.payment_intent"] });
+    for (const s of pendentes?.data || []) {
+      if (s.metadata?.origem !== "app") continue;
+      const pi = s.latest_invoice?.payment_intent;
+      const mesmo = s.metadata?.planType === plano && s.items?.data?.[0]?.price?.unit_amount === centavos;
+      if (!reaproveitar && mesmo && pi?.client_secret && PAGAMENTO_ABERTO.includes(pi.status)) {
+        reaproveitar = { s, pi };
+        continue;
+      }
+      await stripe.subscriptions.cancel(s.id).catch(() => undefined);
+    }
+    let assinatura = reaproveitar?.s;
+    let pi = reaproveitar?.pi;
+    if (!assinatura) {
+      assinatura = await stripe.subscriptions.create({
+        customer,
+        items: [itemDoPlano(await produtoDoPlano(stripe, plano), plano, centavos)],
+        payment_behavior: "default_incomplete",
+        payment_settings: { save_default_payment_method: "on_subscription", payment_method_types: ["card"] },
+        metadata,
+        expand: ["latest_invoice.payment_intent"],
+      });
+      pi = assinatura.latest_invoice?.payment_intent;
+    }
+    if (!pi?.client_secret) throw new ErroCobranca(502, "STRIPE_FALHA", "O Stripe não devolveu a cobrança do cartão. Tente de novo.");
+    return { id: pi.id, assinaturaId: assinatura.id, etapa: "pagar", clientSecret: pi.client_secret, chavePublica, valor: preco, plano, primeiraCobrancaEm: null };
+  } catch (e) {
+    if (e instanceof ErroCobranca) throw e;
+    throw erroDoStripe(e, "cartao");
+  }
+}
+
+/** Fatura (id ou objeto) para o recibo da 1ª cobrança. */
+async function faturaDe(stripe, fatura) {
+  if (!fatura) return null;
+  if (typeof fatura === "object") return fatura;
+  try {
+    return await stripe.invoices.retrieve(fatura);
+  } catch {
+    return null;
+  }
+}
+
+const maisTarde = (...datas) => datas.filter((d) => d && !Number.isNaN(new Date(d).getTime())).reduce((a, b) => (!a || new Date(b) > new Date(a) ? new Date(b) : a), null);
+
+/**
+ * Liga o plano por uma assinatura no cartão feita dentro do app (conferência do app ou aviso do Stripe), uma vez só.
+ *   active    cobrou agora: vale 1 período (ou até o fim dos dias pagos antes, o que for mais tarde)
+ *   trialing  cartão guardado: vale até o fim dos dias pagos; a 1ª cobrança é nessa data
+ *   incomplete  o cartão ainda não passou (pendente se o banco está processando)
+ */
+export async function aplicarAssinaturaCartao(s) {
+  const uid = s?.metadata?.userId;
+  const plano = s?.metadata?.planType === "annual" ? "annual" : "monthly";
+  if (!uid) return { ativo: false, pendente: false, forma: "cartao" };
+  if (s.status === "incomplete") {
+    const pi = typeof s.latest_invoice === "object" ? s.latest_invoice?.payment_intent : null;
+    return { ativo: false, pendente: typeof pi === "object" && pi?.status === "processing", forma: "cartao" };
+  }
+  if (s.status !== "active" && s.status !== "trialing") return { ativo: false, pendente: false, forma: "cartao" };
+
+  const antes = await Subscription.findOne({ uid }).lean();
+  const fimStripe = s.current_period_end ? new Date(s.current_period_end * 1000) : null;
+  let fim = antes?.endDate ? new Date(antes.endDate) : null;
+  if (!(antes?.stripeSubscriptionId === s.id && antes?.status === "active")) {
+    const salvo = await activateSubscription({ userId: uid, subscriptionId: s.id, customerId: idDe(s.customer), planType: plano });
+    // Dias pagos antes (Pix ou cortesia) não se perdem. Com o cartão guardado (trialing) nada foi cobrado ainda: vale até
+    // o fim dos dias pagos, quando o Stripe cobra.
+    fim = s.status === "trialing" ? maisTarde(antes?.endDate, fimStripe) : maisTarde(salvo?.endDate, antes?.endDate, fimStripe);
+    if (fim && (!salvo?.endDate || fim.getTime() !== new Date(salvo.endDate).getTime())) await Subscription.updateOne({ uid }, { $set: { endDate: fim } });
+    sendPushNotificationToUser(uid, {
+      title: "Assinatura ativada",
+      body: s.status === "trialing" ? `Cartão guardado. A primeira cobrança é em ${dataBR(fim)}.` : `Pagamento no cartão confirmado. Seu plano vale até ${dataBR(fim)}.`,
+      data: { type: "subscription_activated", userId: uid, planType: plano },
+    }).catch(() => undefined);
+  }
+  if (s.status === "active") {
+    const fatura = await faturaDe(getStripeInstance(), s.latest_invoice);
+    if (fatura?.status === "paid") await reciboDaRenovacao({ uid, plano, invoice: fatura });
+  }
+  return { ativo: true, pendente: false, forma: "cartao", ateQuando: fim };
+}
+
+/**
+ * Cartão guardado (etapa "salvar_cartao"): cria a assinatura que começa a cobrar quando os dias pagos acabam. Uma vez só
+ * por cartão guardado (o app e o aviso do Stripe chegam juntos).
+ */
+export async function assinaturaDoCartaoSalvo(si) {
+  const stripe = getStripeInstance();
+  const uid = si?.metadata?.userId;
+  const plano = si?.metadata?.planType === "annual" ? "annual" : "monthly";
+  const customer = idDe(si?.customer);
+  if (!uid || !customer || !si?.payment_method) return null;
+  const existentes = await stripe.subscriptions.list({ customer, limit: 20 });
+  const ja = (existentes?.data || []).find((x) => x.metadata?.cartaoSalvo === si.id && x.status !== "canceled" && x.status !== "incomplete_expired");
+  if (ja) return ja;
+  const cfg = await AppConfig.findOne({ key: "settings" }).lean();
+  const centavos = Math.round(Number(cfg?.pricing?.[plano]) * 100);
+  if (!(centavos > 0)) throw new ErroCobranca(503, "PRECO_NAO_DEFINIDO", "O preço do plano ainda não foi definido. Tente mais tarde.");
+  const pedido = Number(si.metadata?.trialEnd) || 0;
+  const trialEnd = Math.max(pedido, Math.floor(Date.now() / 1000) + 3600);
+  return stripe.subscriptions.create(
+    {
+      customer,
+      default_payment_method: idDe(si.payment_method),
+      items: [itemDoPlano(await produtoDoPlano(stripe, plano), plano, centavos)],
+      trial_end: trialEnd,
+      payment_settings: { save_default_payment_method: "on_subscription", payment_method_types: ["card"] },
+      metadata: { userId: uid, planType: plano, origem: "app", cartaoSalvo: si.id },
+    },
+    { idempotencyKey: `onze-assinatura-${si.id}` },
+  );
+}
+
+/** Pix feito dentro do app: pago soma o período; gerado e não pago fica pendente até expirar. */
+export async function aplicarPixPago(pi) {
+  const uid = pi?.metadata?.userId;
+  const plano = pi?.metadata?.planType === "annual" ? "annual" : "monthly";
+  if (!uid || pi?.metadata?.forma !== "pix") return { ativo: false, pendente: false, expirado: false, forma: "pix" };
+  if (pi.status === "succeeded") {
+    const r = await liberarPix({ uid, plano, id: pi.id, centavos: pi.amount_received || pi.amount, customerId: idDe(pi.customer) });
+    return { ativo: true, pendente: false, expirado: false, forma: "pix", ateQuando: r.fim };
+  }
+  if (pi.status === "processing") return { ativo: false, pendente: true, expirado: false, forma: "pix" };
+  const expira = pi.next_action?.pix_display_qr_code?.expires_at;
+  const venceu = !!expira && expira * 1000 < Date.now();
+  if (pi.status === "requires_action" && !venceu) return { ativo: false, pendente: true, expirado: false, forma: "pix" };
+  return { ativo: false, pendente: false, expirado: true, forma: "pix" };
+}
+
+function erroDoPix(e, comCpf) {
+  const msg = String(e?.message || "");
+  const sobreCpf = /tax[_ ]?id|cpf|cnpj|tax identifier/i.test(msg) || /tax_id/.test(String(e?.param || ""));
+  if (sobreCpf) {
+    return comCpf
+      ? new ErroCobranca(400, "CPF_INVALIDO", "O Stripe não aceitou esse CPF. Confira os números e tente de novo.")
+      : new ErroCobranca(400, "PIX_PEDE_CPF", "Para pagar com Pix, informe o CPF de quem vai pagar.");
+  }
+  return erroDoStripe(e, "pix");
+}
+
+/**
+ * Pix dentro do app: cria e confirma o pagamento e devolve o QR Code e o copia e cola para a tela do app.
+ * Soma 1 mês ou 1 ano ao plano quando cair (aviso do Stripe ou conferência do app). O CPF só é pedido se o Stripe pedir.
+ */
+export async function criarPixStripe({ uid, email, nome, plano, cpf }) {
+  const { preco, centavos, sub } = await prepararCobranca({ uid, plano, forma: "pix" });
+  const doc = cpf == null || cpf === "" ? "" : String(cpf).replace(/\D/g, "");
+  if (cpf != null && cpf !== "" && !cpfValido(doc)) throw new ErroCobranca(400, "CPF_INVALIDO", "CPF inválido. Confira os números.");
+  const stripe = getStripeInstance();
+  const pedido = (comCpf) => ({
+    amount: centavos,
+    currency: "brl",
+    payment_method_types: ["pix"],
+    payment_method_data: {
+      type: "pix",
+      billing_details: { ...(nome ? { name: nome } : {}), ...(email ? { email } : {}), ...(comCpf && doc ? { tax_id: doc } : {}) },
+    },
+    payment_method_options: { pix: { expires_after_seconds: PIX_VALE_SEGUNDOS } },
+    confirm: true,
+    description: `${nomeDoPlano(plano)} - Onze Motores (${plano === "annual" ? "1 ano" : "1 mês"}, não renova sozinho)`,
+    metadata: { userId: uid, planType: plano, forma: "pix", origem: "app" },
+  });
+  let pi;
+  try {
+    const customer = await clienteDoStripe(stripe, { uid, email, nome, sub });
+    try {
+      pi = await stripe.paymentIntents.create({ ...pedido(true), customer });
+    } catch (e) {
+      // Conta do Stripe que ainda não conhece o CPF no pagamento: tenta sem ele.
+      if (!doc || !/unknown parameter/i.test(String(e?.message || ""))) throw e;
+      pi = await stripe.paymentIntents.create({ ...pedido(false), customer });
+    }
+  } catch (e) {
+    if (e instanceof ErroCobranca) throw e;
+    throw erroDoPix(e, !!doc);
+  }
+  const qr = pi?.next_action?.pix_display_qr_code;
+  if (!qr?.data) throw new ErroCobranca(502, "PIX_INDISPONIVEL", "O Stripe não gerou o código Pix. Tente de novo ou pague com cartão.");
+  return {
+    id: pi.id,
+    copiaECola: qr.data,
+    qrCodeUrl: qr.image_url_png || null,
+    expiraEm: new Date((qr.expires_at || Math.floor(Date.now() / 1000) + PIX_VALE_SEGUNDOS) * 1000).toISOString(),
+    valor: preco,
+    plano,
+  };
+}
+
+/** Conferência dos pagamentos feitos dentro do app (assinatura, cartão guardado ou Pix). */
+async function conferirPagamentoNoApp({ uid, id, admin }) {
+  if (!stripeConfigurado()) throw new ErroCobranca(503, "STRIPE_NAO_CONFIGURADO", "O pagamento pelo Stripe ainda está sendo ligado no servidor.");
+  const stripe = getStripeInstance();
+  const dono = (o) => {
+    const d = o?.metadata?.userId;
+    if (!d || (d !== uid && !admin)) throw new ErroCobranca(403, "PAGAMENTO_DE_OUTRA_CONTA", "Este pagamento é de outra conta do Onze Motores.");
+  };
+  try {
+    if (ID_ASSINATURA.test(id)) {
+      const s = await stripe.subscriptions.retrieve(id, { expand: ["latest_invoice.payment_intent"] });
+      dono(s);
+      return await aplicarAssinaturaCartao(s);
+    }
+    if (ID_CARTAO_SALVO.test(id)) {
+      const si = await stripe.setupIntents.retrieve(id);
+      dono(si);
+      if (si.status === "processing") return { ativo: false, pendente: true, forma: "cartao" };
+      if (si.status !== "succeeded") return { ativo: false, pendente: false, forma: "cartao" };
+      const s = await assinaturaDoCartaoSalvo(si);
+      return s ? await aplicarAssinaturaCartao(s) : { ativo: false, pendente: false, forma: "cartao" };
+    }
+    const pi = await stripe.paymentIntents.retrieve(id);
+    dono(pi);
+    return await aplicarPixPago(pi);
+  } catch (e) {
+    if (e instanceof ErroCobranca) throw e;
+    if (naoExiste(e)) throw new ErroCobranca(404, "SESSAO_NAO_ENCONTRADA", "Pagamento não encontrado.");
+    throw erroDoStripe(e);
+  }
+}
+

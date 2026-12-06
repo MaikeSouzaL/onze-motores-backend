@@ -15,7 +15,7 @@ import { calcularEstadoPlano, normalizarTier, PADRAO_FREE, PADRAO_PAGO } from ".
 import { CHAVES_RECURSO, RECURSOS, diaDeHoje, modosDoPlanoGratis } from "../constants/recursos.js";
 import { calcularLiberacoes, configPremiado, semVerificacaoPermitida } from "./anuncioPremiado.service.js";
 import { produtosDoConfig } from "./googlePlay.service.js";
-import { cobrancaDoConfig, formaDoPagamento } from "./stripeCobranca.service.js";
+import { cobrancaParaOApp, formaDoPagamento } from "./stripeCobranca.service.js";
 
 const DIA_MS = 24 * 60 * 60 * 1000;
 
@@ -46,8 +46,9 @@ export async function obterBlocoApp() {
     forcarAtualizacao: g.forceUpdate === true,
     bloquearMotoresGratis: g.blockMotorsForFree === true,
     assinaturaPlay: (({ mensal, anual }) => ({ mensal, anual }))(produtosDoConfig(cfg)),
-    // Por onde o app cobra (escolha do admin): "google_play" ou "stripe"; pix só vale no Stripe.
-    cobranca: cobrancaDoConfig(cfg),
+    // Por onde o app cobra (escolha do admin): "google_play" ou "stripe"; pix só vale no Stripe; cartão dentro do app
+    // quando há a chave publicável (vai junto, é pública por natureza).
+    cobranca: cobrancaParaOApp(cfg),
     anuncios: blocoAnuncios(cfg),
   };
 }

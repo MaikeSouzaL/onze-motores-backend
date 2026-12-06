@@ -6,7 +6,7 @@
  */
 import * as React from 'react';
 import { RefreshCw, Send } from 'lucide-react';
-import { lerConfig, salvarConfig, listarUsuarios, lerPlay, enviarPrecosPlay, lerMe, lerStripe, salvarChaveStripe } from '@/lib/api';
+import { lerConfig, salvarConfig, listarUsuarios, lerPlay, enviarPrecosPlay, lerMe, lerStripe, salvarChaveStripe, refazerAvisoStripe } from '@/lib/api';
 import { dataBR, dinheiro, lerFimDoDiaBR, lerNumero, mascararDataBR, mensagemDeErro, numeroParaCampo, plural, quando, situacaoDoUsuario, type UsuarioLista } from '@/lib/util';
 import { useMudancasNaoSalvas, useRoteador } from '@/roteador';
 import { Botao } from '@/components/ui/botao';
@@ -162,6 +162,8 @@ function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play,
   const meioAntes: Meio = config.billing?.method === 'stripe' ? 'stripe' : 'google_play';
   if (temCobranca && r.meio === 'stripe' && meioAntes !== 'stripe' && stripe && !stripe.configurado)
     erros.meio = 'O servidor ainda não tem a chave do Stripe. Sem ela ninguém consegue pagar: continue na Google Play até a chave ser colocada.';
+  else if (temCobranca && r.meio === 'stripe' && meioAntes !== 'stripe' && stripe?.chavePublica && !stripe.chavePublica.colocada)
+    erros.meio = 'Falta a chave publicável do Stripe (pk_live_). Sem ela o app não mostra o pagamento no cartão: cole a chave abaixo e depois troque para o Stripe.';
   if (temCobranca && r.meio === 'stripe' && r.pix && !(config.billing?.stripePix === true) && stripe?.conta && !stripe.conta.pix)
     erros.pix = 'O Pix ainda não está liberado na conta do Stripe. Ligue o Pix no painel do Stripe (Configurações › Formas de pagamento) e volte aqui.';
 
@@ -597,11 +599,28 @@ export default function Planos() {
   );
 }
 
+/** O aviso de pagamentos (webhook) está certo na conta do Stripe? null: não deu para conferir (servidor antigo ou sem chave). */
+function avisoCerto(st: Stripe): boolean | null {
+  const a = st?.aviso;
+  if (!a) return st?.configurado ? !!st.avisos : null;
+  return !!(a.existe && a.ligado && (!a.faltam || a.faltam.length === 0));
+}
+
+function textoDoAviso(st: Stripe): string {
+  const a = st.aviso;
+  if (!a) return st.avisos ? 'Ligados' : 'Faltam ligar';
+  if (!a.existe) return 'Faltam ligar';
+  if (!a.ligado) return 'Desligados no Stripe';
+  if (a.faltam?.length) return `Falta${a.faltam.length > 1 ? 'm' : ''} ${a.faltam.length} tipo${a.faltam.length > 1 ? 's' : ''} de aviso`;
+  return 'Ligados';
+}
+
 function linhasDoStripe(st: Stripe): Array<[string, string]> {
-  const linhas: Array<[string, string]> = [
-    ['Chave no servidor', !st.configurado ? 'Falta colocar' : st.modo === 'real' ? 'Real (cobra de verdade)' : 'Teste (ninguém é cobrado)'],
-    ['Avisos do Stripe', st.avisos ? 'Ligados' : 'Faltam ligar'],
-  ];
+  const pk = st.chavePublica;
+  const linhas: Array<[string, string]> = [['Chave secreta', !st.configurado ? 'Falta colocar' : st.modo === 'real' ? 'Real (cobra de verdade)' : 'Teste (ninguém é cobrado)']];
+  if (pk) linhas.push(['Chave publicável', pk.colocada ? `${pk.modo === 'real' ? 'Real' : 'Teste'}, termina em ${pk.final}` : 'Falta colocar']);
+  linhas.push(['Avisos do Stripe', textoDoAviso(st)]);
+  if (pk) linhas.push(['Cartão dentro do app', st.configurado && pk.colocada ? 'Pronto' : 'Falta a chave publicável']);
   const c = st.conta;
   if (c) {
     if (c.nome) linhas.push(['Conta', c.nome]);
@@ -613,34 +632,56 @@ function linhasDoStripe(st: Stripe): Array<[string, string]> {
 }
 
 /**
- * Chave secreta do Stripe colada no painel (dá para fazer pelo celular). O servidor confere no Stripe, cria o aviso de
- * pagamentos e guarda tudo cifrado; a chave não volta para a tela.
+ * Chaves do Stripe coladas no painel (dá para fazer pelo celular). A secreta: o servidor confere no Stripe, cria o aviso
+ * de pagamentos e guarda tudo cifrado. A publicável: o app usa para pagar no cartão dentro dele; o servidor confere se é
+ * da mesma conta. Nenhuma chave volta para a tela.
  */
 function ChaveStripe({ stripe, aoSalvar }: { stripe: Stripe; aoSalvar: (s: Stripe) => void }) {
-  const precisa = !stripe.configurado || stripe.modo !== 'real';
+  // Servidor antigo não diz nada da publicável: não pede.
+  const faltaPublica = !!stripe.chavePublica && !stripe.chavePublica.colocada;
+  const precisa = !stripe.configurado || stripe.modo !== 'real' || faltaPublica;
   const [aberto, setAberto] = React.useState(precisa);
   const [chave, setChave] = React.useState('');
+  const [publica, setPublica] = React.useState('');
   const [erro, setErro] = React.useState<string | null>(null);
+  const [erroPublica, setErroPublica] = React.useState<string | null>(null);
   const [salvando, setSalvando] = React.useState(false);
   React.useEffect(() => {
     if (precisa) setAberto(true);
   }, [precisa]);
 
   async function salvar() {
-    const limpa = chave.replace(/\s+/g, '');
-    if (!limpa) return setErro('Cole a chave secreta do Stripe.');
-    if (!/^(sk|rk)_(live|test)_/.test(limpa))
-      return setErro(/^pk_/.test(limpa) ? 'Essa é a chave publicável. Cole a chave secreta, que começa com sk_live_.' : 'A chave secreta do Stripe começa com sk_live_.');
+    let secreta = chave.replace(/\s+/g, '');
+    let pk = publica.replace(/\s+/g, '');
+    // Colou a publicável no campo da secreta: vale como publicável.
+    if (/^pk_/.test(secreta) && !pk) [secreta, pk] = ['', secreta];
+    if (!secreta && !pk) return setErro('Cole a chave secreta e a chave publicável do Stripe.');
+    if (secreta && !/^(sk|rk)_(live|test)_/.test(secreta)) return setErro('A chave secreta do Stripe começa com sk_live_.');
+    if (pk && /^(sk|rk)_/.test(pk)) return setErroPublica('Essa é a chave secreta: ela vai no campo de cima. A publicável começa com pk_live_.');
+    if (pk && !/^pk_(live|test)_/.test(pk)) return setErroPublica('A chave publicável do Stripe começa com pk_live_.');
+    if (!secreta && !stripe.configurado) return setErro('Cole também a chave secreta: sem ela o servidor não cobra.');
     setSalvando(true);
     setErro(null);
+    setErroPublica(null);
     try {
-      const s = await salvarChaveStripe(limpa);
+      const s = await salvarChaveStripe({ ...(secreta ? { chave: secreta } : {}), ...(pk ? { chavePublica: pk } : {}) });
       setChave('');
-      setAberto(false);
+      setPublica('');
       aoSalvar(s);
-      avisar(s?.modo === 'real' ? 'Chave salva. O servidor já cobra de verdade pelo Stripe.' : 'Chave de teste salva: ninguém é cobrado de verdade.');
+      const aindaFalta = !!s?.chavePublica && !s.chavePublica.colocada;
+      if (!aindaFalta) setAberto(false);
+      avisar(
+        s?.modo !== 'real'
+          ? 'Chaves de teste salvas: ninguém é cobrado de verdade.'
+          : aindaFalta
+            ? 'Chave secreta salva. Cole agora a chave publicável para o cartão funcionar dentro do app.'
+            : 'Chaves salvas. O app já cobra de verdade pelo Stripe.',
+      );
     } catch (e) {
-      setErro(mensagemDeErro(e, 'Não foi possível salvar a chave agora. Tente de novo.'));
+      const msg = mensagemDeErro(e, 'Não foi possível salvar agora. Tente de novo.');
+      const codigo = (e as { codigo?: string })?.codigo || '';
+      if (/PUBLICA|OUTRA_CONTA|MODOS_DIFERENTES/.test(codigo)) setErroPublica(msg);
+      else setErro(msg);
     } finally {
       setSalvando(false);
     }
@@ -649,13 +690,14 @@ function ChaveStripe({ stripe, aoSalvar }: { stripe: Stripe; aoSalvar: (s: Strip
   if (!aberto)
     return (
       <CartaoCorpo className="border-t border-borda">
-        <Botao onClick={() => setAberto(true)}>Trocar a chave do Stripe</Botao>
+        <Botao onClick={() => setAberto(true)}>Trocar as chaves do Stripe</Botao>
       </CartaoCorpo>
     );
   return (
     <CartaoCorpo className="grid gap-3 border-t border-borda">
       <p className="m-0 text-[13px] leading-5 text-texto2">
-        No site do Stripe: Desenvolvedores › Chaves de API › Chave secreta (começa com sk_live_). Copie e cole aqui. Ela fica guardada cifrada no servidor e não aparece de novo.
+        No site do Stripe: Desenvolvedores › Chaves de API. Copie a chave publicável (começa com pk_live_) e a chave secreta (começa com sk_live_) e cole aqui. Elas ficam guardadas no servidor e não
+        aparecem de novo. Se a chave secreta já está no servidor, basta colar a publicável.
       </p>
       <form
         noValidate
@@ -679,9 +721,22 @@ function ChaveStripe({ stripe, aoSalvar }: { stripe: Stripe; aoSalvar: (s: Strip
             if (erro) setErro(null);
           }}
         />
+        <Campo
+          id="chave-publica-stripe"
+          rotulo="Chave publicável do Stripe"
+          valor={publica}
+          placeholder="pk_live_..."
+          erro={erroPublica}
+          desabilitado={salvando}
+          autoComplete="off"
+          aoDigitar={(v) => {
+            setPublica(v);
+            if (erroPublica) setErroPublica(null);
+          }}
+        />
         <div className="flex flex-wrap gap-2">
           <Botao type="submit" tipo="primario" carregando={salvando}>
-            Salvar chave
+            Salvar
           </Botao>
           {!precisa ? (
             <Botao
@@ -689,7 +744,9 @@ function ChaveStripe({ stripe, aoSalvar }: { stripe: Stripe; aoSalvar: (s: Strip
               disabled={salvando}
               onClick={() => {
                 setChave('');
+                setPublica('');
                 setErro(null);
+                setErroPublica(null);
                 setAberto(false);
               }}
             >
@@ -698,6 +755,41 @@ function ChaveStripe({ stripe, aoSalvar }: { stripe: Stripe; aoSalvar: (s: Strip
           ) : null}
         </div>
       </form>
+    </CartaoCorpo>
+  );
+}
+
+/** Refaz o aviso de pagamentos no Stripe com a chave do servidor (eventos novos: Pix e cartão dentro do app). */
+function RefazerAviso({ stripe, aoSalvar }: { stripe: Stripe; aoSalvar: (s: Stripe) => void }) {
+  const [refazendo, setRefazendo] = React.useState(false);
+  const [erro, setErro] = React.useState<string | null>(null);
+  async function refazer() {
+    setRefazendo(true);
+    setErro(null);
+    try {
+      const s = await refazerAvisoStripe();
+      aoSalvar(s);
+      avisar('Aviso de pagamentos refeito no Stripe.');
+    } catch (e) {
+      setErro(mensagemDeErro(e, 'Não foi possível refazer o aviso agora. Tente de novo.'));
+    } finally {
+      setRefazendo(false);
+    }
+  }
+  return (
+    <CartaoCorpo className="grid gap-3 border-t border-borda">
+      <Aviso tipo="alerta">
+        {stripe.aviso && !stripe.aviso.existe
+          ? 'O Stripe ainda não avisa este servidor quando um pagamento cai. Sem o aviso, renovação, cancelamento e Pix pago com o app fechado não chegam.'
+          : 'O aviso de pagamentos do Stripe não está completo: falta avisar do Pix e do cartão pago dentro do app.'}{' '}
+        O servidor refaz o aviso sozinho para {stripe.enderecoAvisos}.
+      </Aviso>
+      {erro ? <Aviso tipo="erro">{erro}</Aviso> : null}
+      <div>
+        <Botao icone={<RefreshCw />} carregando={refazendo} onClick={refazer}>
+          Refazer o aviso de pagamentos
+        </Botao>
+      </div>
     </CartaoCorpo>
   );
 }
@@ -737,7 +829,7 @@ function BlocoCobranca({
         />
         <p className="m-0 text-[13px] leading-5 text-mudo">
           {r.meio === 'stripe'
-            ? 'A pessoa paga numa página segura do Stripe que abre por cima do app e volta sozinha quando o pagamento cai.'
+            ? 'A pessoa paga dentro do próprio app: no cartão (renova sozinho) ou no Pix, com QR Code e código copia e cola. Nada abre fora do app.'
             : 'A janela de pagamento da Google Play abre por cima do app. A Google fica com parte de cada pagamento.'}
         </p>
         {erro ? <Aviso tipo="erro">{erro}</Aviso> : null}
@@ -786,14 +878,7 @@ function BlocoCobranca({
                     </Aviso>
                   </CartaoCorpo>
                 ) : null}
-                {stripe.configurado && !stripe.avisos ? (
-                  <CartaoCorpo className="border-t border-borda">
-                    <Aviso tipo="alerta">
-                      Sem os avisos do Stripe o plano liga quando a pessoa volta ao app, mas renovação, cancelamento e Pix pago depois não chegam. Ligue um aviso no Stripe para {stripe.enderecoAvisos}
-                      .
-                    </Aviso>
-                  </CartaoCorpo>
-                ) : null}
+                {stripe.configurado && avisoCerto(stripe) === false ? <RefazerAviso stripe={stripe} aoSalvar={aoSalvarChave} /> : null}
               </>
             )}
           </div>

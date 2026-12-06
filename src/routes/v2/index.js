@@ -8,7 +8,7 @@ import { exigirLogin, exigirAdmin } from "../../middleware/auth.js";
 import { limiteUpload, limitarTaxa } from "../../middleware/hardening.js";
 import { ativarCompraPlay, sincronizarPlayAdmin, verPlayAdmin } from "../../controllers/googlePlay.controller.js";
 import { excluirMinhaConta, listarPedidos, concluirPedido } from "../../controllers/v2/conta.js";
-import { criarPagamento, conferirPagamento, salvarChaveStripe, verStripeAdmin } from "../../controllers/v2/stripe.js";
+import { criarCartao, criarPagamento, criarPix, conferirPagamento, refazerAvisoStripe, salvarChaveStripe, verStripeAdmin } from "../../controllers/v2/stripe.js";
 import { obterContexto } from "../../services/plano.service.js";
 import { me, appPublico, registrarAceiteTermos } from "../../controllers/v2/me.js";
 import {
@@ -109,6 +109,9 @@ router.post("/anuncios/recompensa-teste", assinc(recompensaDeTeste));
 router.post("/assinatura/google-play", limitarTaxa({ nome: "playcompra", max: 20 }), assinc(ativarCompraPlay));
 // Assinatura pelo Stripe (cartão ou Pix), quando o admin escolhe o Stripe no painel. O uid vem do token.
 router.post("/assinatura/stripe/pagamento", limitarTaxa({ nome: "stripepagamento", max: 20 }), assinc(criarPagamento));
+// Pagamento dentro do app, sem a página do Stripe: cartão no campo seguro do Stripe e Pix com QR Code na tela do app.
+router.post("/assinatura/stripe/cartao", limitarTaxa({ nome: "stripecartao", max: 20 }), assinc(criarCartao));
+router.post("/assinatura/stripe/pix", limitarTaxa({ nome: "stripepix", max: 20 }), assinc(criarPix));
 router.post("/assinatura/stripe/conferir", limitarTaxa({ nome: "stripeconferir", max: 60 }), assinc(conferirPagamento));
 
 // Exclusão da própria conta (exigência da Google Play)
@@ -123,6 +126,7 @@ router.post("/admin/pedidos-exclusao/:id/concluir", exigirAdmin, assinc(concluir
 // Situação do Stripe no servidor (teste ou real, avisos ligados), sem mostrar a chave
 router.get("/admin/stripe", exigirAdmin, assinc(verStripeAdmin));
 router.post("/admin/stripe/chave", exigirAdmin, limitarTaxa({ nome: "stripechave", max: 10 }), assinc(salvarChaveStripe));
+router.post("/admin/stripe/aviso", exigirAdmin, limitarTaxa({ nome: "stripeaviso", max: 10 }), assinc(refazerAvisoStripe));
 
 // Painel admin na web: números, motores de todas as contas, um usuário e o ganho com anúncios (AdMob)
 router.get("/admin/painel/resumo", exigirAdmin, assinc(resumoPainel));

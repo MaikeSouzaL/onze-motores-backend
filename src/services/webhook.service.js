@@ -8,7 +8,7 @@ import {
 } from "./subscription.service.js";
 import { sendPushNotificationToUser } from "./pushNotification.service.js";
 import Subscription from "../models/Subscription.js";
-import { aplicarSessaoStripe, reciboDaRenovacao } from "./stripeCobranca.service.js";
+import { aplicarAssinaturaCartao, aplicarPixPago, aplicarSessaoStripe, assinaturaDoCartaoSalvo, reciboDaRenovacao } from "./stripeCobranca.service.js";
 
 /**
  * O aviso é de uma assinatura no cartão que não vale mais para quem passou a pagar por Pix? Então não mexe no plano
@@ -20,6 +20,27 @@ function avisoDeOutraAssinatura(userDoc, subscriptionId) {
   const ignorar = userDoc.stripeSubscriptionId !== subscriptionId;
   if (ignorar) console.log("[STRIPE] aviso de uma assinatura no cartão que não vale mais para a conta: plano mantido");
   return ignorar;
+}
+
+/**
+ * O aviso é de uma assinatura que não é a que mantém a conta? Então não mexe no plano. Cobre a tentativa de assinar no
+ * cartão dentro do app que não foi paga e foi cancelada (o plano de quem ainda está no teste ou no Pix não cai).
+ */
+function naoEhAssinaturaDaConta(userDoc, subscriptionId) {
+  if (!userDoc || !subscriptionId || userDoc.stripeSubscriptionId === subscriptionId) return false;
+  console.log("[STRIPE] aviso de uma assinatura que não é a da conta: plano mantido");
+  return true;
+}
+
+/** Assinatura no cartão feita dentro do app (origem "app") que acabou de valer e ainda não está na conta. */
+async function ativarSeForDoApp(subscription) {
+  if (subscription?.metadata?.origem !== "app" || !subscription.metadata.userId) return false;
+  if (subscription.status !== "active" && subscription.status !== "trialing") return false;
+  const doc = await Subscription.findOne({ uid: subscription.metadata.userId }).select("stripeSubscriptionId status").lean();
+  if (doc?.stripeSubscriptionId === subscription.id && doc?.status === "active") return false;
+  const r = await aplicarAssinaturaCartao(subscription);
+  console.log("[STRIPE] assinatura do app ligada pelo aviso:", { ativo: r.ativo, status: subscription.status });
+  return true;
 }
 
 /**
@@ -66,6 +87,26 @@ export async function processStripeWebhook(event) {
       await handlePaymentFailed(event.data.object);
       break;
 
+    // Pix pago dentro do app (o cartão da assinatura também gera este aviso: só o Pix do app interessa aqui).
+    case "payment_intent.succeeded": {
+      const pi = event.data.object;
+      if (pi?.metadata?.forma === "pix" && pi?.metadata?.origem === "app") {
+        const r = await aplicarPixPago(pi);
+        console.log("[STRIPE] Pix do app:", { ativo: r.ativo });
+      }
+      break;
+    }
+
+    // Cartão guardado dentro do app (ainda tinha dias pagos): cria a assinatura que cobra quando eles acabarem.
+    case "setup_intent.succeeded": {
+      const si = event.data.object;
+      if (si?.metadata?.origem === "app") {
+        const sub = await assinaturaDoCartaoSalvo(si);
+        if (sub) await aplicarAssinaturaCartao(sub);
+      }
+      break;
+    }
+
     default:
       console.log(`⚠️ Evento não tratado: ${event.type}`);
   }
@@ -84,6 +125,8 @@ function normalizeEventType(type) {
     "customer.subscription.deleted",
     "invoice.payment_succeeded",
     "invoice.payment_failed",
+    "payment_intent.succeeded",
+    "setup_intent.succeeded",
   ];
   if (classic.includes(type)) return type;
 
@@ -240,6 +283,13 @@ async function handleSubscriptionUpdated(subscription) {
     const customerId = subscription.customer;
     let userId = subscription.metadata?.userId || subscription.metadata?.user_id;
 
+    // Assinatura criada e ainda não paga (cartão dentro do app esperando a confirmação): nada muda no plano.
+    if (subscription.status === "incomplete" || subscription.status === "incomplete_expired") {
+      console.log(`[STRIPE] assinatura ainda não paga (${subscription.status}): plano mantido`);
+      return;
+    }
+    if (await ativarSeForDoApp(subscription)) return;
+
     // Buscar usuário no MongoDB
     let userDoc = null;
 
@@ -263,6 +313,7 @@ async function handleSubscriptionUpdated(subscription) {
     userId = userDoc.uid; // Garantir que temos o userId correto
     console.log(`✅ Usuário identificado: ${userId}`);
     if (avisoDeOutraAssinatura(userDoc, subscriptionId)) return;
+    if (subscription.metadata?.origem === "app" && naoEhAssinaturaDaConta(userDoc, subscriptionId)) return;
 
     // Validação de segurança básica
     if (userDoc.stripeSubscriptionId && userDoc.stripeSubscriptionId !== subscriptionId) {
@@ -343,7 +394,10 @@ async function handleSubscriptionDeleted(subscription) {
       return;
     }
 
-    if (avisoDeOutraAssinatura(await Subscription.findOne({ uid: targetUserId }).lean(), subscription.id)) return;
+    const docAlvo = await Subscription.findOne({ uid: targetUserId }).lean();
+    if (avisoDeOutraAssinatura(docAlvo, subscription.id)) return;
+    // Tentativa de assinar no cartão (dentro do app) que não foi paga e foi cancelada: o plano da conta não muda.
+    if (naoEhAssinaturaDaConta(docAlvo, subscription.id)) return;
 
     console.log(`❌ Assinatura cancelada para usuário: ${targetUserId}`);
 
@@ -387,6 +441,17 @@ async function handlePaymentSucceeded(invoice) {
 
     const userId = userDoc.uid;
     console.log(`✅ Pagamento para usuário: ${userId}`);
+
+    // 1ª cobrança de uma assinatura feita dentro do app: liga o plano (o recibo sai da fatura).
+    if (userDoc.stripeSubscriptionId !== subscriptionId && invoice.billing_reason === "subscription_create") {
+      try {
+        const { getStripeInstance } = await import("../config/stripe.js");
+        const sub = await getStripeInstance().subscriptions.retrieve(subscriptionId);
+        if (await ativarSeForDoApp(sub)) return;
+      } catch (e) {
+        console.error("[STRIPE] não consegui ler a assinatura da 1ª cobrança:", e?.code || e?.message);
+      }
+    }
     if (avisoDeOutraAssinatura(userDoc, subscriptionId)) return;
 
     // Buscar data de expiração atualizada
@@ -456,6 +521,8 @@ async function handlePaymentFailed(invoice) {
     const userId = userDoc.uid;
     console.log(`⚠️ Pagamento falhou para usuário: ${userId}`);
     if (avisoDeOutraAssinatura(userDoc, subscriptionId)) return;
+    // Cartão recusado na 1ª cobrança (a pessoa ainda está na tela de pagar e pode tentar outro): o plano não muda.
+    if (invoice.billing_reason === "subscription_create" && naoEhAssinaturaDaConta(userDoc, subscriptionId)) return;
 
     await Subscription.findOneAndUpdate({ uid: userId }, {
       status: "expired",

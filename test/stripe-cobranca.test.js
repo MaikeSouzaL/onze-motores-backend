@@ -9,7 +9,7 @@ import mongoose from "mongoose";
 import { buildApp } from "../src/app.js";
 import { definirFonteCertificados } from "../src/services/firebaseAuth.service.js";
 import Stripe from "stripe";
-import { definirFabricaStripeParaTeste, definirStripeDoCofre, definirStripeParaTeste, esquecerContaStripe } from "../src/config/stripe.js";
+import { definirFabricaStripeParaTeste, definirStripeDoCofre, definirStripeParaTeste, esquecerAvisoStripe, esquecerContaStripe } from "../src/config/stripe.js";
 import { lerSegredo } from "../src/services/cofre.service.js";
 import { urlPublica } from "../src/controllers/v2/stripe.js";
 import { processStripeWebhook } from "../src/services/webhook.service.js";
@@ -97,6 +97,171 @@ const stripeFalso = {
 };
 // Assinatura dos avisos com a biblioteca de verdade (só calcula, não chama o Stripe).
 stripeFalso.webhooks = new Stripe("sk_test_nao_usado").webhooks;
+
+// Pagamento dentro do app: clientes, produtos, assinaturas, cartões guardados, Pix, faturas e avisos.
+const naoAchou = () => Object.assign(new Error("No such object"), { statusCode: 404, code: "resource_missing" });
+let seq = 0;
+const novoId = (prefixo) => `${prefixo}_teste${String(++seq).padStart(10, "0")}`;
+const clientes = new Map();
+const produtos = new Set();
+const assinaturas = new Map();
+const faturas = new Map();
+const intencoes = new Map(); // PaymentIntents (cartão da assinatura e Pix)
+const cartoesSalvos = new Map(); // SetupIntents
+const assinaturasCriadas = [];
+const assinaturasCanceladas = [];
+const pixCriados = [];
+const idempotencia = new Map();
+let falharPix = null;
+const avisosDaConta = [];
+const expandir = (s, expand = []) => {
+  const c = structuredClone(s);
+  if ((expand || []).some((e) => e.includes("latest_invoice"))) {
+    const inv = structuredClone(faturas.get(s.latest_invoice));
+    if ((expand || []).some((e) => e.includes("payment_intent"))) inv.payment_intent = inv.payment_intent ? structuredClone(intencoes.get(inv.payment_intent)) : null;
+    c.latest_invoice = inv;
+  }
+  return c;
+};
+const assinaturaAntiga = (id) => ({ id, status: "active", current_period_end: Math.floor((Date.now() + 31 * DIA) / 1000) });
+Object.assign(stripeFalso, {
+  customers: {
+    async create(p) {
+      const id = novoId("cus");
+      clientes.set(id, { id, ...structuredClone(p) });
+      return { id };
+    },
+    async retrieve(id) {
+      if (!clientes.has(id)) throw naoAchou();
+      return structuredClone(clientes.get(id));
+    },
+  },
+  products: {
+    async retrieve(id) {
+      if (!produtos.has(id)) throw naoAchou();
+      return { id };
+    },
+    async create(p) {
+      produtos.add(p.id);
+      return { id: p.id };
+    },
+  },
+  subscriptions: {
+    async create(p, opcoes) {
+      if (opcoes?.idempotencyKey && idempotencia.has(opcoes.idempotencyKey)) return structuredClone(idempotencia.get(opcoes.idempotencyKey));
+      const id = novoId("sub");
+      const carencia = !!p.trial_end;
+      const valor = p.items[0].price_data.unit_amount;
+      const piId = carencia ? null : novoId("pi");
+      if (piId) intencoes.set(piId, { id: piId, client_secret: `${piId}_secret_teste`, status: "requires_payment_method", amount: valor });
+      const invId = novoId("in");
+      faturas.set(invId, { id: invId, status: carencia ? "paid" : "open", amount_paid: 0, amount_due: carencia ? 0 : valor, customer: p.customer, subscription: id, billing_reason: "subscription_create", payment_intent: piId });
+      const s = {
+        id,
+        customer: p.customer,
+        status: carencia ? "trialing" : "incomplete",
+        metadata: structuredClone(p.metadata),
+        items: { data: [{ price: { unit_amount: valor } }] },
+        latest_invoice: invId,
+        current_period_end: carencia ? p.trial_end : Math.floor((Date.now() + (p.items[0].price_data.recurring.interval === "year" ? 366 : 31) * DIA) / 1000),
+        default_payment_method: p.default_payment_method ?? null,
+      };
+      assinaturas.set(id, s);
+      assinaturasCriadas.push(structuredClone(p));
+      const r = expandir(s, p.expand);
+      if (opcoes?.idempotencyKey) idempotencia.set(opcoes.idempotencyKey, r);
+      return r;
+    },
+    async list({ customer, status }) {
+      return { data: [...assinaturas.values()].filter((s) => s.customer === customer && (!status || s.status === status)).map((s) => expandir(s, ["latest_invoice.payment_intent"])) };
+    },
+    async cancel(id) {
+      const s = assinaturas.get(id);
+      s.status = "canceled";
+      assinaturasCanceladas.push(id);
+      return structuredClone(s);
+    },
+    async retrieve(id, p) {
+      if (assinaturas.has(id)) return expandir(assinaturas.get(id), p?.expand);
+      return assinaturaAntiga(id);
+    },
+  },
+  invoices: {
+    async retrieve(id) {
+      if (!faturas.has(id)) throw naoAchou();
+      return structuredClone(faturas.get(id));
+    },
+  },
+  setupIntents: {
+    async create(p) {
+      const id = novoId("seti");
+      const si = { id, client_secret: `${id}_secret_teste`, status: "requires_payment_method", customer: p.customer ?? null, metadata: structuredClone(p.metadata || {}), payment_method: null };
+      cartoesSalvos.set(id, si);
+      return structuredClone(si);
+    },
+    async retrieve(id) {
+      if (!cartoesSalvos.has(id)) throw naoAchou();
+      return structuredClone(cartoesSalvos.get(id));
+    },
+    async cancel(id) {
+      if (cartoesSalvos.has(id)) cartoesSalvos.get(id).status = "canceled";
+      return { id, status: "canceled" };
+    },
+  },
+  paymentIntents: {
+    async create(p) {
+      if (falharPix) {
+        const e = typeof falharPix === "function" ? falharPix(p) : falharPix;
+        if (e) throw e;
+      }
+      const id = novoId("pi");
+      const pi = {
+        id,
+        status: "requires_action",
+        amount: p.amount,
+        metadata: structuredClone(p.metadata),
+        customer: p.customer ?? null,
+        next_action: { type: "pix_display_qr_code", pix_display_qr_code: { data: `00020126BR.GOV.BCB.PIX${id}6304ABCD`, image_url_png: `https://qr.stripe.com/${id}.png`, expires_at: Math.floor(Date.now() / 1000) + 3600 } },
+      };
+      pixCriados.push(structuredClone(p));
+      intencoes.set(id, pi);
+      return structuredClone(pi);
+    },
+    async retrieve(id) {
+      if (!intencoes.has(id)) throw naoAchou();
+      return structuredClone(intencoes.get(id));
+    },
+  },
+  webhookEndpoints: {
+    list() {
+      return (async function* () {
+        for (const w of avisosDaConta) yield structuredClone(w);
+      })();
+    },
+    async create(p) {
+      const w = { id: novoId("we"), url: p.url, status: "enabled", enabled_events: [...p.enabled_events], secret: "whsec_refeitoPeloPainel1" };
+      avisosDaConta.push(w);
+      return structuredClone(w);
+    },
+    async del(id) {
+      const i = avisosDaConta.findIndex((w) => w.id === id);
+      if (i >= 0) avisosDaConta.splice(i, 1);
+      return { id, deleted: true };
+    },
+    async update(id, p) {
+      const w = avisosDaConta.find((x) => x.id === id);
+      if (w) Object.assign(w, p);
+      return structuredClone(w);
+    },
+  },
+});
+const pagarAssinatura = (id) => {
+  const s = assinaturas.get(id);
+  s.status = "active";
+  const inv = faturas.get(s.latest_invoice);
+  Object.assign(inv, { status: "paid", amount_paid: inv.amount_due, status_transitions: { paid_at: Math.floor(Date.now() / 1000) } });
+  intencoes.get(inv.payment_intent).status = "succeeded";
+};
 const ultima = () => criadas[criadas.length - 1];
 const pagar = (id, extra = {}) => Object.assign(sessoes.get(id), { status: "complete", payment_status: "paid", customer: "cus_teste", ...extra });
 
@@ -145,7 +310,8 @@ after(async () => {
 // ---------------------------------------------------------------- escolha no painel
 
 test("GET /v2/app: sem escolha vale a Google Play; o admin escolhe o Stripe e o Pix, com validação", async () => {
-  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "google_play", pix: false });
+  const semCartao = { cartao: false, chavePublica: null };
+  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "google_play", pix: false, ...semCartao });
 
   const adm = fb("adm");
   assert.equal((await api("POST", "/api/config", { token: fb("ana"), corpo: { billing: { method: "stripe" } } })).status, 403);
@@ -156,13 +322,13 @@ test("GET /v2/app: sem escolha vale a Google Play; o admin escolhe o Stripe e o 
   }
   assert.equal((await api("POST", "/api/config", { token: adm, corpo: { billing: { method: "stripe" } } })).status, 200);
   // O Pix começa desligado: só o admin liga, depois de liberado na conta do Stripe.
-  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "stripe", pix: false });
+  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "stripe", pix: false, ...semCartao });
   assert.equal((await api("POST", "/api/config", { token: adm, corpo: { billing: { stripePix: true } } })).status, 200);
-  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "stripe", pix: true });
+  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "stripe", pix: true, ...semCartao });
   assert.equal((await api("POST", "/api/config", { token: adm, corpo: { billing: { stripePix: false } } })).status, 200);
-  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "stripe", pix: false });
+  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "stripe", pix: false, ...semCartao });
   assert.equal((await api("POST", "/api/config", { token: adm, corpo: { billing: { method: "google_play" } } })).status, 200);
-  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "google_play", pix: false });
+  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "google_play", pix: false, ...semCartao });
 });
 
 test("GET /v2/admin/stripe: só admin; diz se há chave, o modo, os avisos e a situação da conta, sem mostrar a chave", async () => {
@@ -482,7 +648,9 @@ test("chave pelo painel: só admin; recusa formato errado e chave que o Stripe n
   try {
     const salvar = (uid, chave) => api("POST", "/api/v2/admin/stripe/chave", { token: fb(uid), corpo: { chave } });
     assert.equal((await salvar("ana", "sk_live_abcdefghijklmnop")).status, 403);
-    assert.equal((await salvar("adm", "pk_live_abcdefghijklmnop")).json.codigo, "CHAVE_PUBLICAVEL");
+    // A publicável colada no campo da secreta vale como publicável: real com a secreta de teste do servidor não combina.
+    assert.equal((await salvar("adm", "pk_live_abcdefghijklmnop")).json.codigo, "CHAVES_DE_MODOS_DIFERENTES");
+    assert.equal((await api("POST", "/api/v2/admin/stripe/chave", { token: fb("adm"), corpo: {} })).json.codigo, "CHAVE_VAZIA");
     assert.equal((await salvar("adm", "minha chave")).json.codigo, "CHAVE_INVALIDA");
     const recusada = await salvar("adm", "sk_live_RecusadaPeloStripe1");
     assert.equal(recusada.status, 400);
@@ -522,4 +690,260 @@ test("chave pelo painel: só admin; recusa formato errado e chave que o Stripe n
     definirFabricaStripeParaTeste();
     definirStripeDoCofre(null);
   }
+});
+
+// ---------------------------------------------------------------- pagamento dentro do app (sem a página do Stripe)
+
+const PK = "pk_test_ChaveDoAppTeste1234";
+const cartao = (uid, corpo) => api("POST", "/api/v2/assinatura/stripe/cartao", { token: fb(uid), corpo });
+const pix = (uid, corpo) => api("POST", "/api/v2/assinatura/stripe/pix", { token: fb(uid), corpo });
+const conferirId = (uid, id) => api("POST", "/api/v2/assinatura/stripe/conferir", { token: fb(uid), corpo: { id } });
+const aviso = (type, object) => processStripeWebhook({ type, data: { object } });
+const novosUsuarios = (...uids) => User.create(uids.map((uid) => ({ uid, email: `${uid}@t.com`, name: uid })));
+
+test("chave publicável pelo painel: mesmo modo e mesma conta da secreta; vai para o app; aviso refeito com a chave do servidor", async () => {
+  definirFabricaStripeParaTeste((chave) => ({
+    setupIntents: {
+      async retrieve(id, p) {
+        // Só a publicável da mesma conta lê o "guardar cartão" criado pela secreta.
+        if (!chave.includes("ChaveDoApp") || !cartoesSalvos.has(id) || p?.client_secret !== cartoesSalvos.get(id).client_secret) throw naoAchou();
+        return { id, status: "requires_payment_method" };
+      },
+    },
+  }));
+  try {
+    const adm = fb("adm");
+    const salvar = (corpo) => api("POST", "/api/v2/admin/stripe/chave", { token: adm, corpo });
+    assert.equal((await salvar({ chavePublica: "sk_test_abcdefghijklmnop" })).json.codigo, "CHAVE_SECRETA_NO_LUGAR_ERRADO");
+    assert.equal((await salvar({ chavePublica: "pk_qualquer" })).json.codigo, "CHAVE_PUBLICA_INVALIDA");
+    assert.equal((await salvar({ chavePublica: "pk_live_ChaveDoAppReal12345" })).json.codigo, "CHAVES_DE_MODOS_DIFERENTES");
+    assert.equal((await salvar({ chavePublica: "pk_test_DeOutraContaQualquer1" })).json.codigo, "CHAVE_DE_OUTRA_CONTA");
+    // A conferência não deixa "guardar cartão" aberto na conta.
+    assert.ok([...cartoesSalvos.values()].every((si) => si.status === "canceled"));
+
+    const ok = await salvar({ chavePublica: ` ${PK} ` });
+    assert.equal(ok.status, 200, ok.texto);
+    assert.deepEqual(ok.json.data.chavePublica, { colocada: true, modo: "teste", final: "1234" });
+    assert.equal((await lerSegredo("stripe")).publicavel, PK);
+
+    await usarStripe(true);
+    assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "stripe", pix: true, cartao: true, chavePublica: PK });
+
+    // Aviso refeito com a chave que já está no servidor: eventos novos, segredo no cofre, a publicável continua.
+    avisosDaConta.push({ id: "we_velho", url: `${base}/api/stripe/webhook`, status: "enabled", enabled_events: ["checkout.session.completed"] });
+    esquecerAvisoStripe();
+    const antes = await api("GET", "/api/v2/admin/stripe", { token: adm });
+    assert.deepEqual(antes.json.data.aviso.existe, true);
+    assert.ok(antes.json.data.aviso.faltam.includes("payment_intent.succeeded"));
+    assert.equal((await api("POST", "/api/v2/admin/stripe/aviso", { token: fb("ana") })).status, 403);
+    const refeito = await api("POST", "/api/v2/admin/stripe/aviso", { token: adm });
+    assert.equal(refeito.status, 200, refeito.texto);
+    assert.equal(refeito.json.data.avisoDoPainel, true);
+    assert.deepEqual(refeito.json.data.aviso, { existe: true, ligado: true, faltam: [] });
+    assert.ok(!avisosDaConta.some((w) => w.id === "we_velho"));
+    assert.ok(!refeito.texto.includes("whsec_"));
+    const cofre = await lerSegredo("stripe");
+    assert.equal(cofre.avisoSecret, "whsec_refeitoPeloPainel1");
+    assert.equal(cofre.publicavel, PK);
+    assert.equal(cofre.chave ?? null, null);
+  } finally {
+    definirFabricaStripeParaTeste();
+    definirStripeDoCofre(null);
+  }
+});
+
+test("cartão dentro do app: assinatura esperando o cartão; tentativa não paga não derruba o teste; pago liga com recibo", async () => {
+  definirStripeDoCofre({ publicavel: PK });
+  try {
+    await usarStripe(false);
+    await novosUsuarios("hugo");
+    const fimTeste = new Date(Date.now() + 5 * DIA);
+    await Subscription.create({ uid: "hugo", status: "free", trial: { isTrial: true, trialStartDate: new Date(), trialEndDate: fimTeste } });
+
+    assert.equal((await cartao("hugo", { plano: "monthly", uid: "outro" })).json.codigo, "UID_DIFERENTE_DO_TOKEN");
+    const r = await cartao("hugo", { plano: "monthly", preco: 1 });
+    assert.equal(r.status, 200, r.texto);
+    const d = r.json.data;
+    assert.equal(d.etapa, "pagar");
+    assert.match(d.assinaturaId, /^sub_/);
+    assert.match(d.id, /^pi_/);
+    assert.match(d.clientSecret, /_secret_/);
+    assert.equal(d.chavePublica, PK);
+    assert.equal(d.valor, 29.9);
+    assert.equal(d.primeiraCobrancaEm, null);
+    const p = assinaturasCriadas.at(-1);
+    assert.equal(p.payment_behavior, "default_incomplete");
+    assert.deepEqual(p.payment_settings.payment_method_types, ["card"]);
+    assert.equal(p.items[0].price_data.unit_amount, 2990);
+    assert.equal(p.items[0].price_data.recurring.interval, "month");
+    assert.deepEqual(p.metadata, { userId: "hugo", planType: "monthly", origem: "app" });
+    assert.equal(clientes.get(p.customer).metadata.userId, "hugo");
+    assert.equal((await Subscription.findOne({ uid: "hugo" }).lean()).stripeCustomerId, p.customer);
+
+    // Sem pagar: nada liga; o aviso da assinatura incompleta não mexe no plano.
+    assert.deepEqual((await conferirId("hugo", d.assinaturaId)).json.data, { ativo: false, pendente: false, forma: "cartao" });
+    await aviso("customer.subscription.created", expandir(assinaturas.get(d.assinaturaId)));
+    assert.equal((await Subscription.findOne({ uid: "hugo" }).lean()).status, "free");
+
+    // Abriu de novo com o mesmo plano: reaproveita. Trocou para o anual: a mensal sem pagar é cancelada.
+    assert.equal((await cartao("hugo", { plano: "monthly" })).json.data.assinaturaId, d.assinaturaId);
+    const anual = (await cartao("hugo", { plano: "annual" })).json.data;
+    assert.notEqual(anual.assinaturaId, d.assinaturaId);
+    assert.ok(assinaturasCanceladas.includes(d.assinaturaId));
+    // Os avisos do cancelamento e do cartão recusado na 1ª cobrança não tiram o teste.
+    await aviso("customer.subscription.deleted", structuredClone(assinaturas.get(d.assinaturaId)));
+    await aviso("invoice.payment_failed", { ...structuredClone(faturas.get(assinaturas.get(anual.assinaturaId).latest_invoice)) });
+    const ainda = await Subscription.findOne({ uid: "hugo" }).lean();
+    assert.equal(ainda.status, "free");
+    assert.equal(ainda.trial.isTrial, true);
+
+    // Outra conta não confere a assinatura do hugo.
+    assert.equal((await conferirId("ana", anual.assinaturaId)).status, 403);
+
+    // Cartão passou: liga o anual com o id da assinatura e o recibo da 1ª fatura, uma vez só.
+    pagarAssinatura(anual.assinaturaId);
+    const pago = await conferirId("hugo", anual.assinaturaId);
+    assert.equal(pago.json.data.ativo, true);
+    let sub = await Subscription.findOne({ uid: "hugo" }).lean();
+    assert.equal(sub.status, "active");
+    assert.equal(sub.plan, "annual");
+    assert.equal(sub.provider, "stripe");
+    assert.equal(sub.stripeSubscriptionId, anual.assinaturaId);
+    assert.ok(perto(sub.endDate, mesesDepois(new Date(), 12), 3 * DIA));
+    await aviso("customer.subscription.updated", expandir(assinaturas.get(anual.assinaturaId)));
+    await aviso("invoice.payment_succeeded", structuredClone(faturas.get(assinaturas.get(anual.assinaturaId).latest_invoice)));
+    await conferirId("hugo", anual.assinaturaId);
+    const recibos = await PaymentReceipt.find({ uid: "hugo" }).lean();
+    assert.equal(recibos.length, 1);
+    assert.equal(recibos[0].amount, 28800);
+    assert.equal(recibos[0].paymentMethod, "card");
+    sub = await Subscription.findOne({ uid: "hugo" }).lean();
+    assert.equal(sub.status, "active");
+
+    // Já assina no cartão: não cria outra.
+    assert.equal((await cartao("hugo", { plano: "monthly" })).json.codigo, "JA_ASSINA_CARTAO");
+  } finally {
+    definirStripeDoCofre(null);
+  }
+});
+
+test("cartão dentro do app com dias pagos: guarda o cartão agora e a 1ª cobrança é quando os dias acabam", async () => {
+  definirStripeDoCofre({ publicavel: PK });
+  try {
+    await usarStripe(true);
+    await novosUsuarios("iara");
+    const fimPix = new Date(Date.now() + 20 * DIA);
+    await Subscription.create({ uid: "iara", status: "active", plan: "monthly", provider: "stripe", startDate: new Date(), endDate: fimPix, stripePix: { sessoes: ["pi_antigo"], ultimoPagamento: new Date() } });
+
+    const d = (await cartao("iara", { plano: "monthly" })).json.data;
+    assert.equal(d.etapa, "salvar_cartao");
+    assert.match(d.id, /^seti_/);
+    assert.equal(d.assinaturaId, null);
+    assert.ok(perto(d.primeiraCobrancaEm, fimPix, 2000));
+    assert.deepEqual((await conferirId("iara", d.id)).json.data, { ativo: false, pendente: false, forma: "cartao" });
+
+    // O app confirmou o cartão: a assinatura nasce com o cartão e a cobrança na data do fim dos dias pagos.
+    Object.assign(cartoesSalvos.get(d.id), { status: "succeeded", payment_method: "pm_teste_visa" });
+    const criadasAntes = assinaturasCriadas.length;
+    const ok = await conferirId("iara", d.id);
+    assert.equal(ok.json.data.ativo, true, ok.texto);
+    const p = assinaturasCriadas.at(-1);
+    assert.equal(assinaturasCriadas.length, criadasAntes + 1);
+    assert.equal(p.default_payment_method, "pm_teste_visa");
+    assert.equal(p.trial_end, Math.floor(fimPix.getTime() / 1000));
+    assert.equal(p.metadata.cartaoSalvo, d.id);
+    const sub = await Subscription.findOne({ uid: "iara" }).lean();
+    assert.ok(sub.stripeSubscriptionId);
+    assert.equal(sub.status, "active");
+    assert.ok(perto(sub.endDate, fimPix, 2000), "vale até o fim dos dias pagos, sem ganhar um mês de graça");
+    assert.equal(await PaymentReceipt.countDocuments({ uid: "iara" }), 0, "nada foi cobrado ainda");
+
+    // Conferir de novo e o aviso do Stripe não criam outra assinatura.
+    await conferirId("iara", d.id);
+    await aviso("setup_intent.succeeded", structuredClone(cartoesSalvos.get(d.id)));
+    assert.equal(assinaturasCriadas.length, criadasAntes + 1);
+  } finally {
+    definirStripeDoCofre(null);
+  }
+});
+
+test("Pix dentro do app: QR Code e copia e cola; CPF só se o Stripe pedir; pago soma 1 mês uma vez só; expira", async () => {
+  await usarStripe(true);
+  await novosUsuarios("joao");
+  const r = await pix("joao", { plano: "monthly", valor: 1 });
+  assert.equal(r.status, 200, r.texto);
+  const d = r.json.data;
+  assert.match(d.id, /^pi_/);
+  assert.match(d.copiaECola, /BR\.GOV\.BCB\.PIX/);
+  assert.match(d.qrCodeUrl, /^https:\/\/qr\.stripe\.com\//);
+  assert.ok(perto(d.expiraEm, new Date(Date.now() + 3600 * 1000), 5000));
+  assert.equal(d.valor, 29.9);
+  const p = pixCriados.at(-1);
+  assert.deepEqual(p.payment_method_types, ["pix"]);
+  assert.equal(p.confirm, true);
+  assert.equal(p.amount, 2990);
+  assert.equal(p.payment_method_options.pix.expires_after_seconds, 3600);
+  assert.deepEqual(p.metadata, { userId: "joao", planType: "monthly", forma: "pix", origem: "app" });
+  assert.equal(p.payment_method_data.billing_details.tax_id, undefined);
+
+  // O Stripe pede o CPF: o app mostra o campo; CPF errado nem vai ao Stripe; o certo vai.
+  falharPix = (q) => (q.payment_method_data.billing_details.tax_id ? null : Object.assign(new Error("Missing required param: payment_method_data[billing_details][tax_id]."), { type: "StripeInvalidRequestError", param: "payment_method_data[billing_details][tax_id]" }));
+  try {
+    assert.equal((await pix("joao", { plano: "monthly" })).json.codigo, "PIX_PEDE_CPF");
+    assert.equal((await pix("joao", { plano: "monthly", cpf: "123.456.789-00" })).json.codigo, "CPF_INVALIDO");
+    const comCpf = await pix("joao", { plano: "monthly", cpf: "529.982.247-25" });
+    assert.equal(comCpf.status, 200, comCpf.texto);
+    assert.equal(pixCriados.at(-1).payment_method_data.billing_details.tax_id, "52998224725");
+    // Conta que não conhece o CPF no pagamento: tenta de novo sem ele.
+    falharPix = (q) => (q.payment_method_data.billing_details.tax_id ? Object.assign(new Error("Received unknown parameter: payment_method_data[billing_details][tax_id]"), { type: "StripeInvalidRequestError" }) : null);
+    assert.equal((await pix("joao", { plano: "monthly", cpf: "52998224725" })).status, 200);
+    assert.equal(pixCriados.at(-1).payment_method_data.billing_details.tax_id, undefined);
+  } finally {
+    falharPix = null;
+  }
+
+  // Gerado e não pago: pendente. Outra conta não confere.
+  assert.deepEqual((await conferirId("joao", d.id)).json.data, { ativo: false, pendente: true, expirado: false, forma: "pix" });
+  assert.equal((await conferirId("ana", d.id)).status, 403);
+
+  // Pago: o aviso do Stripe liga 1 mês; a conferência do app e um 2º aviso não somam de novo.
+  Object.assign(intencoes.get(d.id), { status: "succeeded", amount_received: 2990, next_action: null });
+  await aviso("payment_intent.succeeded", structuredClone(intencoes.get(d.id)));
+  let sub = await Subscription.findOne({ uid: "joao" }).lean();
+  assert.equal(sub.status, "active");
+  assert.equal(sub.plan, "monthly");
+  assert.ok(perto(sub.endDate, mesesDepois(new Date(), 1)));
+  const fim = sub.endDate;
+  const c = await conferirId("joao", d.id);
+  assert.equal(c.json.data.ativo, true);
+  await aviso("payment_intent.succeeded", structuredClone(intencoes.get(d.id)));
+  sub = await Subscription.findOne({ uid: "joao" }).lean();
+  assert.equal(new Date(sub.endDate).getTime(), new Date(fim).getTime());
+  const recibos = await PaymentReceipt.find({ uid: "joao" }).lean();
+  assert.equal(recibos.length, 1);
+  assert.equal(recibos[0].paymentMethod, "pix");
+  assert.equal(recibos[0].amount, 2990);
+
+  // O cartão da assinatura também gera "payment_intent.succeeded": não é Pix, não soma nada.
+  await aviso("payment_intent.succeeded", { id: "pi_doCartao12345", status: "succeeded", metadata: {} });
+  assert.equal(new Date((await Subscription.findOne({ uid: "joao" }).lean()).endDate).getTime(), new Date(fim).getTime());
+
+  // Código vencido: expirado.
+  const outro = (await pix("joao", { plano: "monthly" })).json.data;
+  intencoes.get(outro.id).next_action.pix_display_qr_code.expires_at = Math.floor(Date.now() / 1000) - 10;
+  assert.deepEqual((await conferirId("joao", outro.id)).json.data, { ativo: false, pendente: false, expirado: true, forma: "pix" });
+
+  // Pix desligado no painel: 409.
+  await usarStripe(false);
+  assert.equal((await pix("joao", { plano: "monthly" })).json.codigo, "PIX_DESLIGADO");
+});
+
+test("cartão dentro do app sem a chave publicável: o app não mostra o cartão e o servidor responde claro", async () => {
+  await usarStripe(true);
+  await novosUsuarios("kaka");
+  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "stripe", pix: true, cartao: false, chavePublica: null });
+  const r = await cartao("kaka", { plano: "monthly" });
+  assert.equal(r.status, 503);
+  assert.equal(r.json.codigo, "CARTAO_INDISPONIVEL");
+  assert.equal((await conferirId("kaka", "qualquer-coisa")).json.codigo, "SESSAO_INVALIDA");
 });
