@@ -1,7 +1,7 @@
-/** Um usuário: plano, cobrança, motores, pedidos de ficha, uso de hoje e concessão manual de plano (ADM-04 do app). */
+/** Um usuário: plano, cobrança, pagamentos (com devolução), motores, pedidos de ficha, uso de hoje e concessão manual de plano (ADM-04 do app). */
 import * as React from 'react';
-import { ClipboardList, Gift, RotateCcw, Sparkles } from 'lucide-react';
-import { lerUsuario, definirAssinatura } from '@/lib/api';
+import { ClipboardList, Gift, Receipt, RotateCcw, Sparkles, Undo2 } from 'lucide-react';
+import { lerUsuario, definirAssinatura, devolverPagamento } from '@/lib/api';
 import { dataBR, descricaoLonga, horaBR, mensagemDeErro, nomeDoUsuario, numero, plural, quando, situacaoDoPedido, TEXTO_PEDIDO, type UsuarioLista } from '@/lib/util';
 import { tituloDoRecurso } from '@/lib/recursos';
 import { useCarregar } from '@/lib/usarDados';
@@ -25,6 +25,10 @@ const CONCESSOES = [
   { chave: 'mensal', titulo: 'Plano mensal por 30 dias', texto: 'Cortesia, sem cobrança.', corpo: { status: 'active', plan: 'monthly' }, dias: 30 },
   { chave: 'anual', titulo: 'Plano anual por 365 dias', texto: 'Cortesia, sem cobrança.', corpo: { status: 'active', plan: 'annual' }, dias: 365 },
 ] as const;
+
+const FORMA: Record<string, string> = { pix: 'Pix', cartao: 'Cartão', google_play: 'Google Play' };
+const MOTIVO_CANCELAMENTO = (c: { por?: string | null; motivo?: string | null; detalhe?: string | null; devolucao?: boolean; em: string }) =>
+  c.devolucao ? `Dinheiro devolvido pelo admin em ${dataBR(c.em)}` : `Pela pessoa no app em ${dataBR(c.em)}${c.motivo ? ` · ${c.motivo}` : ''}${c.detalhe ? ` · “${c.detalhe}”` : ''}`;
 
 const COBRANCA: Record<string, string> = { google_play: 'Google Play', stripe: 'Stripe', cortesia: 'Cortesia do admin (sem cobrança)' };
 const ESTADO_PLAY: Record<string, string> = {
@@ -54,6 +58,7 @@ export default function Usuario() {
   const { rota, ir } = useRoteador();
   const uid = rota.param ?? '';
   const [aplicando, setAplicando] = React.useState(false);
+  const [devolvendo, setDevolvendo] = React.useState<string | null>(null);
   const {
     dados: d,
     erro,
@@ -123,6 +128,41 @@ export default function Usuario() {
     await aplicar({ status: 'free', plan: null }, 'Usuário no plano gratuito.');
   }
 
+  /** Devolve um pagamento: o dinheiro volta pelo mesmo meio e a conta volta ao gratuito agora (pedido do dono). */
+  async function devolver(p: { id: string; valor: string; forma: string | null; data: string }) {
+    const nome = nomeDoUsuario(d.usuario);
+    const ok = await confirmar({
+      titulo: `Devolver ${p.valor} para ${nome}?`,
+      texto: (
+        <>
+          O dinheiro volta {p.forma === 'pix' ? 'por Pix para a conta de onde saiu' : 'para o mesmo cartão'} (pagamento de {dataBR(p.data)}). A assinatura no cartão, se houver, para de cobrar e a
+          conta volta para o plano gratuito agora. Não dá para desfazer.
+        </>
+      ),
+      ok: 'Devolver o dinheiro',
+      cancelar: 'Voltar',
+      perigo: true,
+    });
+    if (!ok) return;
+    setDevolvendo(p.id);
+    try {
+      const r = await devolverPagamento(uid, p.id);
+      avisar(
+        r?.cartaoAindaAtivo
+          ? 'Dinheiro devolvido e conta no gratuito, mas a assinatura no cartão não foi cancelada: cancele no painel do Stripe.'
+          : r?.status === 'pending'
+            ? `${p.valor} em devolução (o banco confirma em instantes). A conta voltou para o plano gratuito.`
+            : `${p.valor} devolvidos. A conta voltou para o plano gratuito.`,
+        { erro: !!r?.cartaoAindaAtivo, tempo: 7000 },
+      );
+      await carregar();
+    } catch (e) {
+      avisar(mensagemDeErro(e, 'Não foi possível devolver agora. Nada foi mudado.'), { erro: true });
+    } finally {
+      setDevolvendo(null);
+    }
+  }
+
   if (!d)
     return (
       <>
@@ -135,6 +175,7 @@ export default function Usuario() {
   const nome = nomeDoUsuario(d.usuario);
   const a = d.assinatura;
   const pedidos: any[] = d.pedidos ?? [];
+  const pagamentos: any[] = d.pagamentos ?? [];
   const pendentes = pedidos.filter((p) => situacaoDoPedido(p.status) === 'aguardando').length;
 
   return (
@@ -179,6 +220,7 @@ export default function Usuario() {
               a?.startDate ? ['Início', dataBR(a.startDate)] : null,
               a?.endDate ? [d.situacao === 'pago' ? 'Renova ou vence em' : 'Acesso até', dataBR(a.endDate)] : null,
               ['Teste grátis', a?.trial?.isTrial ? `Em teste até ${dataBR(a.trial.trialEndDate)}` : a?.trial?.trialUsed ? 'Já usou' : 'Ainda não usou'],
+              a?.cancelamento ? ['Cancelamento', MOTIVO_CANCELAMENTO(a.cancelamento)] : null,
             ]}
           />
         </Bloco>
@@ -196,6 +238,39 @@ export default function Usuario() {
           />
         </Bloco>
       </Grade>
+      <Bloco className="mt-4" titulo="Pagamentos" sub={pagamentos.length ? 'Os do Stripe podem ser devolvidos daqui' : undefined} corpo={false}>
+        {pagamentos.length ? (
+          <ListaSimples>
+            {pagamentos.map((p) => (
+              <ItemLista
+                key={p.id}
+                direita={
+                  p.devolucao ? (
+                    <Selo>{p.devolucao.status === 'pending' ? 'Em devolução' : 'Devolvido'}</Selo>
+                  ) : p.podeDevolver && !d.usuario.isAdmin ? (
+                    <Botao tipo="perigo" tamanho="pequeno" icone={<Undo2 />} carregando={devolvendo === p.id} disabled={!!devolvendo} onClick={() => devolver(p)}>
+                      Devolver o dinheiro
+                    </Botao>
+                  ) : p.forma === 'google_play' ? (
+                    <span className="text-[13px] text-mudo">Devolução na Play Console</span>
+                  ) : null
+                }
+              >
+                <div className="truncate text-texto">
+                  {p.valor} · {p.plano}
+                  {p.forma ? ` · ${FORMA[p.forma] ?? p.forma}` : ''}
+                </div>
+                <div className="text-[13px] text-mudo">
+                  {p.data ? `${dataBR(p.data)} às ${horaBR(p.data)}` : ''}
+                  {p.devolucao ? ` · devolvido em ${dataBR(p.devolucao.em)}` : ''}
+                </div>
+              </ItemLista>
+            ))}
+          </ListaSimples>
+        ) : (
+          <Vazio icone={<Receipt />} titulo="Sem pagamentos" texto="Este usuário ainda não pagou nada." />
+        )}
+      </Bloco>
       <Grade className="mt-4">
         <Bloco titulo="Pedidos de ficha" sub={pendentes > 0 ? `${plural(pendentes, 'pedido aguardando', 'pedidos aguardando')} resposta` : plural(pedidos.length, 'pedido', 'pedidos')} corpo={false}>
           {pedidos.length ? (

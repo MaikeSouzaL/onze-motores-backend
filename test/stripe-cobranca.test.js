@@ -879,3 +879,153 @@ test("cartão dentro do app sem a chave publicável: o app não mostra o cartão
   assert.equal(r.json.codigo, "CARTAO_INDISPONIVEL");
   assert.equal((await conferirId("kaka", "qualquer-coisa")).json.codigo, "SESSAO_INVALIDA");
 });
+
+// ---------------------------------------------------------------- cancelar no app e devolver pelo painel
+
+const reembolsos = [];
+stripeFalso.refunds = {
+  async create(p, opcoes) {
+    if (opcoes?.idempotencyKey) {
+      const ja = reembolsos.find((r) => r.chave === opcoes.idempotencyKey);
+      if (ja) return { id: ja.id, status: ja.status };
+    }
+    const alvo = p.payment_intent || p.charge;
+    if (reembolsos.some((r) => (r.p.payment_intent || r.p.charge) === alvo)) {
+      throw Object.assign(new Error("Charge has already been refunded."), { type: "StripeInvalidRequestError", code: "charge_already_refunded" });
+    }
+    const id = novoId("re");
+    const status = String(alvo).startsWith("pi_") && intencoes.get(alvo)?.metadata?.forma === "pix" ? "pending" : "succeeded";
+    reembolsos.push({ id, status, p: structuredClone(p), chave: opcoes?.idempotencyKey });
+    return { id, status };
+  },
+};
+const cancelarApp = (uid, corpo) => api("POST", "/api/v2/assinatura/cancelar", { token: fb(uid), corpo });
+const devolver = (uid, reciboId, quem = "adm") => api("POST", `/api/v2/admin/painel/usuarios/${uid}/devolver`, { token: fb(quem), corpo: { reciboId } });
+const detalhe = (uid) => api("GET", `/api/v2/admin/painel/usuarios/${uid}`, { token: fb("adm") });
+
+/** Conta com o cartão do app pago (assinatura ativa, recibo da 1ª fatura). */
+async function comCartaoPago(uid, plano = "monthly") {
+  const d = (await cartao(uid, { plano })).json.data;
+  pagarAssinatura(d.assinaturaId);
+  assert.equal((await conferirId(uid, d.assinaturaId)).json.data.ativo, true);
+  return d.assinaturaId;
+}
+
+/** Conta com um Pix do app pago (1 mês, recibo do Pix). */
+async function comPixPago(uid) {
+  const d = (await pix(uid, { plano: "monthly" })).json.data;
+  Object.assign(intencoes.get(d.id), { status: "succeeded", amount_received: 2990, next_action: null });
+  await aviso("payment_intent.succeeded", structuredClone(intencoes.get(d.id)));
+  return d.id;
+}
+
+test("cancelar no app: o cartão para de cobrar e vale até o fim do que pagou; Pix também; Google Play e sem plano não", async () => {
+  process.env.STRIPE_PUBLISHABLE_KEY = PK;
+  try {
+    await usarStripe(true);
+    await novosUsuarios("lia", "mel", "nina", "otto");
+
+    // Cartão: a assinatura do Stripe acaba agora; o plano continua até o fim do mês pago.
+    const assinaturaId = await comCartaoPago("lia");
+    const fim = (await Subscription.findOne({ uid: "lia" }).lean()).endDate;
+    assert.equal((await cancelarApp("lia", { motivo: "Ficou caro", detalhe: "  muito caro  ", uid: "outro" })).json.codigo, "UID_DIFERENTE_DO_TOKEN");
+    const r = await cancelarApp("lia", { motivo: "Ficou caro", detalhe: "  muito caro  " });
+    assert.equal(r.status, 200, r.texto);
+    assert.equal(new Date(r.json.data.ate).getTime(), new Date(fim).getTime());
+    assert.ok(assinaturasCanceladas.includes(assinaturaId));
+    let sub = await Subscription.findOne({ uid: "lia" }).lean();
+    assert.equal(sub.status, "canceled");
+    assert.equal(new Date(sub.endDate).getTime(), new Date(fim).getTime(), "os dias pagos não se perdem");
+    assert.deepEqual({ por: sub.cancelamento.por, motivo: sub.cancelamento.motivo, detalhe: sub.cancelamento.detalhe }, { por: "usuario", motivo: "Ficou caro", detalhe: "muito caro" });
+    let me = (await api("GET", "/api/v2/me", { token: fb("lia") })).json;
+    assert.equal(me.plano.situacao, "cancelado");
+    assert.equal(me.plano.pago, true);
+    // O aviso do Stripe do cancelamento não tira os dias pagos; cancelar de novo não dá erro.
+    await aviso("customer.subscription.deleted", structuredClone(assinaturas.get(assinaturaId)));
+    sub = await Subscription.findOne({ uid: "lia" }).lean();
+    assert.equal(new Date(sub.endDate).getTime(), new Date(fim).getTime());
+    assert.equal((await cancelarApp("lia")).json.data.jaCancelada, true);
+    // Passou o fim: volta ao gratuito sozinho.
+    await Subscription.updateOne({ uid: "lia" }, { $set: { endDate: new Date(Date.now() - 1000) } });
+    me = (await api("GET", "/api/v2/me", { token: fb("lia") })).json;
+    assert.equal(me.plano.pago, false);
+
+    // Pix: não há cobrança para parar; marca como cancelado e vale até o fim.
+    await comPixPago("mel");
+    const fimPix = (await Subscription.findOne({ uid: "mel" }).lean()).endDate;
+    const c = await cancelarApp("mel");
+    assert.equal(c.status, 200, c.texto);
+    sub = await Subscription.findOne({ uid: "mel" }).lean();
+    assert.equal(sub.status, "canceled");
+    assert.equal(new Date(sub.endDate).getTime(), new Date(fimPix).getTime());
+    assert.equal((await api("GET", "/api/v2/me", { token: fb("mel") })).json.plano.situacao, "cancelado");
+
+    // Google Play: só a Google cancela. Sem plano pago: nada para cancelar.
+    await Subscription.create({ uid: "nina", status: "active", plan: "monthly", provider: "google_play", endDate: new Date(Date.now() + 20 * DIA), googlePlay: { purchaseToken: "tok-nina" } });
+    assert.equal((await cancelarApp("nina")).json.codigo, "CANCELAR_NA_PLAY");
+    assert.equal((await cancelarApp("otto")).json.codigo, "SEM_ASSINATURA");
+    assert.equal((await api("POST", "/api/v2/assinatura/cancelar", { corpo: {} })).status, 401);
+  } finally {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
+  }
+});
+
+test("devolver pelo painel: só admin; Pix e cartão voltam pelo mesmo meio; a conta volta ao gratuito na hora; uma vez só", async () => {
+  process.env.STRIPE_PUBLISHABLE_KEY = PK;
+  try {
+    await usarStripe(true);
+    await novosUsuarios("pia", "rui", "sol");
+
+    // Pix: o painel mostra o pagamento e deixa devolver.
+    const piId = await comPixPago("pia");
+    let d = (await detalhe("pia")).json.data;
+    assert.equal(d.pagamentos.length, 1);
+    assert.deepEqual({ valor: d.pagamentos[0].valor, forma: d.pagamentos[0].forma, podeDevolver: d.pagamentos[0].podeDevolver, devolucao: d.pagamentos[0].devolucao }, { valor: "R$ 29,90", forma: "pix", podeDevolver: true, devolucao: null });
+    const reciboId = d.pagamentos[0].id;
+    assert.equal((await devolver("pia", reciboId, "pia")).status, 403, "só admin devolve");
+    assert.equal((await devolver("pia", "nao-e-id")).json.codigo, "RECIBO_INVALIDO");
+    assert.equal((await devolver("rui", reciboId)).json.codigo, "RECIBO_NAO_ENCONTRADO", "o recibo é de outra conta");
+    const r = await devolver("pia", reciboId);
+    assert.equal(r.status, 200, r.texto);
+    assert.deepEqual(r.json.data, { valor: "R$ 29,90", status: "pending", cartaoAindaAtivo: false });
+    assert.equal(reembolsos.at(-1).p.payment_intent, piId);
+    assert.equal(reembolsos.at(-1).chave, `devolver-${reciboId}`);
+    let sub = await Subscription.findOne({ uid: "pia" }).lean();
+    assert.equal(sub.status, "free");
+    assert.equal(sub.plan, null);
+    assert.ok(new Date(sub.endDate).getTime() <= Date.now());
+    assert.equal(sub.cancelamento.por, "admin");
+    assert.equal(sub.cancelamento.devolucao, true);
+    assert.equal((await api("GET", "/api/v2/me", { token: fb("pia") })).json.plano.pago, false);
+    d = (await detalhe("pia")).json.data;
+    assert.equal(d.situacao, "gratis");
+    assert.equal(d.pagamentos[0].podeDevolver, false);
+    assert.equal(d.pagamentos[0].devolucao.status, "pending");
+    assert.equal((await devolver("pia", reciboId)).json.codigo, "JA_DEVOLVIDO");
+    assert.equal(reembolsos.filter((x) => x.p.payment_intent === piId).length, 1);
+
+    // Cartão: devolve a fatura paga, cancela a assinatura e o aviso do cancelamento não mexe mais no plano.
+    const assinaturaId = await comCartaoPago("rui", "annual");
+    await aviso("invoice.payment_succeeded", structuredClone(faturas.get(assinaturas.get(assinaturaId).latest_invoice)));
+    d = (await detalhe("rui")).json.data;
+    assert.equal(d.pagamentos.length, 1);
+    assert.equal(d.pagamentos[0].forma, "cartao");
+    const rc = await devolver("rui", d.pagamentos[0].id);
+    assert.equal(rc.status, 200, rc.texto);
+    assert.equal(rc.json.data.status, "succeeded");
+    assert.equal(reembolsos.at(-1).p.payment_intent, faturas.get(assinaturas.get(assinaturaId).latest_invoice).payment_intent);
+    assert.ok(assinaturasCanceladas.includes(assinaturaId));
+    sub = await Subscription.findOne({ uid: "rui" }).lean();
+    assert.equal(sub.status, "free");
+    assert.equal(sub.stripeSubscriptionId, undefined);
+    await aviso("customer.subscription.deleted", structuredClone(assinaturas.get(assinaturaId)));
+    assert.equal((await Subscription.findOne({ uid: "rui" }).lean()).status, "free", "o aviso depois da devolução não muda nada");
+
+    // Google Play: devolver só na Play Console.
+    const play = await PaymentReceipt.create({ uid: "sol", planType: "monthly", planName: "Plano Mensal", amount: 2990, amountFormatted: "R$ 29,90", provider: "google_play", googlePlayOrderId: "GPA.1", paymentDate: new Date(), receiptNumber: "GP-1" });
+    assert.equal((await detalhe("sol")).json.data.pagamentos[0].podeDevolver, false);
+    assert.equal((await devolver("sol", String(play._id))).json.codigo, "DEVOLVER_NA_PLAY");
+  } finally {
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
+  }
+});

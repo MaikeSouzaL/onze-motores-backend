@@ -119,6 +119,8 @@ export const atualizarMotor = (id: string, corpo: unknown) => api.put(`/v2/motor
 export const excluirMotor = (id: string) => api.del(`/v2/motores/${encodeURIComponent(id)}`);
 export const enviarArquivo = (corpo: unknown) => api.post('/v2/arquivos', corpo, { tempo: 60000 });
 export const lerUsuario = (uid: string) => api.get(`/v2/admin/painel/usuarios/${encodeURIComponent(uid)}`).then(dados);
+/** Devolve um pagamento do Stripe (cartão ou Pix): o dinheiro volta e a conta volta ao gratuito na hora. */
+export const devolverPagamento = (uid: string, reciboId: string) => api.post(`/v2/admin/painel/usuarios/${encodeURIComponent(uid)}/devolver`, { reciboId }, { tempo: 40000 }).then(dados);
 export const lerAdmob = (atualizar?: boolean) => api.get('/v2/admin/admob', atualizar ? { atualizar: 1 } : undefined, { tempo: 40000 }).then(dados);
 export const conectarAdmob = () => api.post('/v2/admin/admob/conectar').then(dados);
 export const desconectarAdmob = () => api.post('/v2/admin/admob/desconectar');

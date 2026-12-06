@@ -715,3 +715,143 @@ async function conferirPagamentoNoApp({ uid, id, admin }) {
   }
 }
 
+
+// ---------------------------------------------------------------- cancelar (app) e devolver o dinheiro (painel)
+
+/** O Stripe já não tem a assinatura ou ela já foi cancelada: para nós dá no mesmo. */
+const jaCanceladaNoStripe = (e) => naoExiste(e) || /canceled|cancelled/i.test(String(e?.message || ""));
+
+async function cancelarNoStripe(stripe, id) {
+  try {
+    await stripe.subscriptions.cancel(id);
+  } catch (e) {
+    if (!jaCanceladaNoStripe(e)) throw e;
+  }
+}
+
+const textoCurto = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
+
+/**
+ * A pessoa cancela no app (pedido do dono em 06/12/2026: "se o usuário cancelar por conta própria, ele só volta para
+ * a conta free no final do mês, no último dia já pago"). Cartão: a assinatura do Stripe acaba agora e nada mais é
+ * cobrado. Pix e cortesia: não há cobrança para parar. Em todos o plano vale até o fim do período pago e depois a
+ * conta volta ao gratuito sozinha. Google Play: só a Google cancela. Devolve { ate, jaCancelada }.
+ */
+export async function cancelarAssinaturaDoUsuario({ uid, motivo, detalhe }) {
+  const agora = new Date();
+  const sub = await Subscription.findOne({ uid }).lean();
+  if (!sub || !calcularEstadoPlano(sub, agora).isPremium) {
+    throw new ErroCobranca(409, "SEM_ASSINATURA", "Você não tem assinatura paga para cancelar.");
+  }
+  if (sub.provider === "google_play") {
+    throw new ErroCobranca(409, "CANCELAR_NA_PLAY", "Sua assinatura é pela Google Play: o cancelamento é feito na Google Play.");
+  }
+  if (sub.status === "canceled") return { ate: sub.endDate ?? null, jaCancelada: true };
+  if (sub.stripeSubscriptionId) {
+    if (!stripeConfigurado()) throw new ErroCobranca(503, "STRIPE_NAO_CONFIGURADO", "Não foi possível cancelar agora. Sua assinatura continua ativa.");
+    try {
+      await cancelarNoStripe(getStripeInstance(), sub.stripeSubscriptionId);
+    } catch (e) {
+      console.error("[STRIPE] cancelar a assinatura falhou:", { codigo: e?.code, mensagem: e?.message });
+      throw new ErroCobranca(502, "CANCELAR_FALHOU", "Não foi possível cancelar agora. Sua assinatura continua ativa. Tente de novo em alguns minutos.");
+    }
+  }
+  const cancelamento = { em: agora, por: "usuario" };
+  const m = textoCurto(motivo, 60);
+  const d = textoCurto(detalhe, 1000);
+  if (m) cancelamento.motivo = m;
+  if (d) cancelamento.detalhe = d;
+  await Subscription.updateOne({ uid }, { $set: { status: "canceled", cancelamento } });
+  return { ate: sub.endDate ?? null, jaCancelada: false };
+}
+
+/** O pagamento do Stripe por trás de um recibo: { payment_intent } ou { charge }, ou null. */
+async function pagamentoDoRecibo(stripe, recibo) {
+  const daFatura = async (id) => {
+    const inv = await stripe.invoices.retrieve(id);
+    if (inv?.payment_intent) return { payment_intent: idDe(inv.payment_intent) };
+    if (inv?.charge) return { charge: idDe(inv.charge) };
+    return null;
+  };
+  if (recibo.stripeInvoiceId) return daFatura(recibo.stripeInvoiceId);
+  const id = String(recibo.stripeSessionId || "");
+  if (ID_PAGAMENTO.test(id)) return { payment_intent: id };
+  if (ID_SESSAO.test(id)) {
+    const s = await stripe.checkout.sessions.retrieve(id);
+    if (s?.payment_intent) return { payment_intent: idDe(s.payment_intent) };
+    if (s?.invoice) return daFatura(idDe(s.invoice));
+  }
+  return null;
+}
+
+/** Recibo que o painel pode devolver: pago pelo Stripe e ainda não devolvido. */
+export function podeDevolver(recibo) {
+  if (!recibo || recibo.devolucao?.em || recibo.provider === "google_play") return false;
+  return !!(recibo.stripeInvoiceId || recibo.stripeSessionId);
+}
+
+const ID_RECIBO = /^[0-9a-f]{24}$/i;
+
+/**
+ * O admin devolve um pagamento pelo painel (pedido do dono em 06/12/2026: "se eu admin devolver o dinheiro pra ele,
+ * ele volta na hora para o plano free"). Devolve o valor inteiro pelo mesmo meio (cartão ou Pix), cancela a assinatura
+ * no cartão e a conta volta ao plano gratuito agora. Devolve { valor, status } (status do Stripe: Pix pode ficar
+ * "pending" até o banco confirmar) e cartaoAindaAtivo (o Stripe não cancelou a assinatura: cancelar no painel do Stripe).
+ */
+export async function devolverPagamento({ uid, reciboId, adminUid }) {
+  if (typeof reciboId !== "string" || !ID_RECIBO.test(reciboId)) throw new ErroCobranca(400, "RECIBO_INVALIDO", "Pagamento inválido.");
+  const recibo = await PaymentReceipt.findOne({ _id: reciboId, uid }).lean();
+  if (!recibo) throw new ErroCobranca(404, "RECIBO_NAO_ENCONTRADO", "Pagamento não encontrado.");
+  if (recibo.devolucao?.em) throw new ErroCobranca(409, "JA_DEVOLVIDO", "Esse pagamento já foi devolvido.");
+  if (recibo.provider === "google_play") throw new ErroCobranca(409, "DEVOLVER_NA_PLAY", "Pagamento pela Google Play: a devolução é feita na Play Console.");
+  if (!podeDevolver(recibo)) throw new ErroCobranca(409, "SEM_PAGAMENTO_STRIPE", "Esse pagamento não foi feito pelo Stripe.");
+  if (!stripeConfigurado()) throw new ErroCobranca(503, "STRIPE_NAO_CONFIGURADO", "O Stripe não está ligado no servidor.");
+  const stripe = getStripeInstance();
+
+  let reembolso;
+  try {
+    const alvo = await pagamentoDoRecibo(stripe, recibo);
+    if (!alvo) throw new ErroCobranca(409, "PAGAMENTO_NAO_ACHADO", "Não achei esse pagamento no Stripe. Devolva pelo painel do Stripe.");
+    reembolso = await stripe.refunds.create(
+      { ...alvo, reason: "requested_by_customer", metadata: { userId: uid, reciboId: String(recibo._id), origem: "painel" } },
+      { idempotencyKey: `devolver-${recibo._id}` },
+    );
+  } catch (e) {
+    if (e instanceof ErroCobranca) throw e;
+    console.error("[STRIPE] devolver o pagamento falhou:", { codigo: e?.code, mensagem: e?.message });
+    if (e?.code === "charge_already_refunded") throw new ErroCobranca(409, "JA_DEVOLVIDO", "Esse pagamento já foi devolvido no Stripe.");
+    if (naoExiste(e)) throw new ErroCobranca(409, "PAGAMENTO_NAO_ACHADO", "Não achei esse pagamento no Stripe. Devolva pelo painel do Stripe.");
+    throw new ErroCobranca(502, "DEVOLUCAO_FALHOU", "O Stripe não fez a devolução agora. Nada foi mudado. Tente de novo em alguns minutos.");
+  }
+
+  const agora = new Date();
+  await PaymentReceipt.updateOne(
+    { _id: recibo._id },
+    { $set: { devolucao: { em: agora, stripeRefundId: reembolso.id, status: reembolso.status ?? null, ...(adminUid ? { porUid: adminUid } : {}) } } },
+  );
+
+  // A conta volta ao gratuito agora; o cartão (se houver) não cobra mais. Sem o id da assinatura na conta, o aviso
+  // do cancelamento que o Stripe manda depois não mexe mais no plano.
+  const sub = await Subscription.findOne({ uid }).lean();
+  let cartaoAindaAtivo = false;
+  if (sub?.stripeSubscriptionId) {
+    try {
+      await cancelarNoStripe(stripe, sub.stripeSubscriptionId);
+    } catch (e) {
+      cartaoAindaAtivo = true;
+      console.error("[STRIPE] dinheiro devolvido, mas cancelar a assinatura no cartão falhou:", { codigo: e?.code, mensagem: e?.message });
+    }
+  }
+  if (sub) {
+    const mudanca = { $set: { status: "free", plan: null, endDate: agora, cancelamento: { em: agora, por: "admin", devolucao: true } } };
+    // Só esquece a assinatura do cartão quando ela foi mesmo cancelada (senão o painel do Stripe ainda precisa dela).
+    if (sub.stripeSubscriptionId && !cartaoAindaAtivo) mudanca.$unset = { stripeSubscriptionId: "" };
+    await Subscription.updateOne({ uid }, mudanca);
+  }
+  sendPushNotificationToUser(uid, {
+    title: "Pagamento devolvido",
+    body: `Devolvemos ${recibo.amountFormatted}. Sua conta voltou para o plano gratuito.`,
+    data: { type: "subscription_refunded", userId: uid },
+  }).catch(() => undefined);
+  return { valor: recibo.amountFormatted, status: reembolso.status ?? null, cartaoAindaAtivo };
+}

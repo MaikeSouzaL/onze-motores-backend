@@ -22,6 +22,14 @@ const paymentReceiptSchema = new mongoose.Schema({
   // Conta excluída: o recibo fica (obrigação fiscal), sem ligação com a pessoa.
   anonimizado: { type: Boolean, default: false },
 
+  // Devolução feita pelo painel (aditivo): o recibo fica, marcado como devolvido.
+  devolucao: {
+    em: { type: Date },
+    stripeRefundId: { type: String },
+    status: { type: String },
+    porUid: { type: String },
+  },
+
   paymentDate: { type: Date, required: true },
   receiptNumber: { type: String, required: true },
 

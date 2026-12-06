@@ -8,7 +8,7 @@ import { exigirLogin, exigirAdmin } from "../../middleware/auth.js";
 import { limiteUpload, limitarTaxa } from "../../middleware/hardening.js";
 import { ativarCompraPlay, sincronizarPlayAdmin, verPlayAdmin } from "../../controllers/googlePlay.controller.js";
 import { excluirMinhaConta, listarPedidos, concluirPedido } from "../../controllers/v2/conta.js";
-import { criarCartao, criarPagamento, criarPix, conferirPagamento, atualizarAvisoStripe, verStripeAdmin } from "../../controllers/v2/stripe.js";
+import { criarCartao, criarPagamento, criarPix, conferirPagamento, atualizarAvisoStripe, verStripeAdmin, cancelarAssinatura, devolverPagamentoAdmin } from "../../controllers/v2/stripe.js";
 import { obterContexto } from "../../services/plano.service.js";
 import { me, appPublico, registrarAceiteTermos } from "../../controllers/v2/me.js";
 import {
@@ -113,6 +113,8 @@ router.post("/assinatura/stripe/pagamento", limitarTaxa({ nome: "stripepagamento
 router.post("/assinatura/stripe/cartao", limitarTaxa({ nome: "stripecartao", max: 20 }), assinc(criarCartao));
 router.post("/assinatura/stripe/pix", limitarTaxa({ nome: "stripepix", max: 20 }), assinc(criarPix));
 router.post("/assinatura/stripe/conferir", limitarTaxa({ nome: "stripeconferir", max: 60 }), assinc(conferirPagamento));
+// Cancelar no app (cartão ou Pix): o plano vale até o fim do que foi pago e depois volta ao gratuito.
+router.post("/assinatura/cancelar", limitarTaxa({ nome: "cancelarassinatura", max: 10 }), assinc(cancelarAssinatura));
 
 // Exclusão da própria conta (exigência da Google Play)
 router.post("/conta/excluir", limitarTaxa({ nome: "excluirconta", max: 5 }), assinc(excluirMinhaConta));
@@ -135,6 +137,8 @@ router.get("/admin/painel/motores/:id", exigirAdmin, assinc(obterMotorPainel));
 router.get("/admin/painel/acervo/:id", exigirAdmin, assinc(obterAcervoPainel));
 router.put("/admin/painel/acervo/:id", exigirAdmin, assinc(editarAcervoPainel));
 router.get("/admin/painel/usuarios/:uid", exigirAdmin, assinc(usuarioPainel));
+// Devolver um pagamento do Stripe pelo painel: o dinheiro volta e a conta volta ao gratuito na hora.
+router.post("/admin/painel/usuarios/:uid/devolver", exigirAdmin, limitarTaxa({ nome: "devolver", max: 20 }), assinc(devolverPagamentoAdmin));
 router.get("/admin/admob", exigirAdmin, assinc(verAdmob));
 router.post("/admin/admob/conectar", exigirAdmin, limitarTaxa({ nome: "admobconectar", max: 10 }), assinc(conectarAdmob));
 router.post("/admin/admob/desconectar", exigirAdmin, assinc(desconectarAdmobRota));

@@ -47,6 +47,15 @@ const subscriptionSchema = new mongoose.Schema({
     ultimoPagamento: { type: Date },
   },
 
+  // Cancelamento (aditivo): pela pessoa no app (vale até o fim do período pago) ou pelo admin ao devolver o dinheiro.
+  cancelamento: {
+    em: { type: Date },
+    por: { type: String, enum: ['usuario', 'admin'] },
+    motivo: { type: String },
+    detalhe: { type: String },
+    devolucao: { type: Boolean },
+  },
+
   // Controle de Trial
   trial: {
     isTrial: { type: Boolean, default: false },

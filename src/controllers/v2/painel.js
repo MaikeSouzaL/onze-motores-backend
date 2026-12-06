@@ -21,6 +21,8 @@ import PedidoExclusao from "../../models/PedidoExclusao.js";
 import RecompensaAnuncio from "../../models/RecompensaAnuncio.js";
 import UsoDiario from "../../models/UsoDiario.js";
 import AppConfig from "../../models/AppConfig.js";
+import PaymentReceipt from "../../models/PaymentReceipt.js";
+import { podeDevolver } from "../../services/stripeCobranca.service.js";
 import { diaDeHoje } from "../../constants/recursos.js";
 import { regexContem, inteiroLimitado } from "../../utils/seguranca.js";
 import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
@@ -281,12 +283,13 @@ export async function usuarioPainel(req, res) {
   const user = await User.findOne({ uid }).select("uid name email photoUrl role active createdAt aceiteTermos").lean();
   if (!user) return erro(res, 404, "USUARIO_NAO_ENCONTRADO", "Usuário não encontrado.");
   const hoje = diaDeHoje();
-  const [sub, motores, pedidos, usos, premiados] = await Promise.all([
+  const [sub, motores, pedidos, usos, premiados, recibos] = await Promise.all([
     Subscription.findOne({ uid }).lean(),
     Motor.countDocuments({ uid }),
     EsquemaPedido.find({ uid }).sort({ createdAt: -1 }).limit(100).lean(),
     UsoDiario.find({ uid, dia: hoje }).select("recurso total").lean(),
     RecompensaAnuncio.countDocuments({ uid, dia: hoje }),
+    PaymentReceipt.find({ uid }).sort({ paymentDate: -1 }).limit(24).lean(),
   ]);
   const admin = user.role === "admin";
   return res.status(200).json({
@@ -312,6 +315,9 @@ export async function usuarioPainel(req, res) {
             stripe: !!(sub.stripeSubscriptionId || sub.stripeCustomerId),
             googlePlay: sub.googlePlay?.purchaseToken ? { productId: sub.googlePlay.productId ?? null, autoRenewing: sub.googlePlay.autoRenewing ?? null, estado: sub.googlePlay.state ?? null } : null,
             trial: { isTrial: !!sub.trial?.isTrial, trialEndDate: sub.trial?.trialEndDate ?? null, trialUsed: !!sub.trial?.trialUsed },
+            cancelamento: sub.cancelamento?.em
+              ? { em: sub.cancelamento.em, por: sub.cancelamento.por ?? null, motivo: sub.cancelamento.motivo ?? null, detalhe: sub.cancelamento.detalhe ?? null, devolucao: !!sub.cancelamento.devolucao }
+              : null,
           }
         : null,
       situacao: situacaoDaConta({ admin, status: sub?.status, plan: sub?.plan, endDate: sub?.endDate }),
@@ -319,6 +325,16 @@ export async function usuarioPainel(req, res) {
       pedidos,
       usoHoje: usos.map((u) => ({ recurso: u.recurso, total: u.total })).sort((a, b) => b.total - a.total),
       premiadosHoje: premiados,
+      // Pagamentos (recibos), do mais novo para o mais antigo. Os do Stripe ainda não devolvidos podem ser devolvidos.
+      pagamentos: recibos.map((r) => ({
+        id: String(r._id),
+        data: r.paymentDate,
+        valor: r.amountFormatted,
+        plano: r.planName,
+        forma: r.provider === "google_play" ? "google_play" : r.paymentMethod === "pix" ? "pix" : r.paymentMethod === "card" ? "cartao" : null,
+        devolucao: r.devolucao?.em ? { em: r.devolucao.em, status: r.devolucao.status ?? null } : null,
+        podeDevolver: podeDevolver(r),
+      })),
     },
   });
 }

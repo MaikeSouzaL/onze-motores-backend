@@ -6,6 +6,8 @@
  *   POST /api/v2/assinatura/stripe/pagamento   (login, apps antigos) { plano, forma } -> { sessionId, url } (página do Stripe)
  *   GET  /api/v2/admin/stripe                  (admin) situação do Stripe no servidor e da conta (nunca mostra a chave)
  *   POST /api/v2/admin/stripe/aviso            (admin) põe os eventos desta versão no aviso de pagamentos que já existe
+ *   POST /api/v2/assinatura/cancelar           (login) { motivo?, detalhe? } -> { ate, jaCancelada } (vale até o fim do que pagou)
+ *   POST /api/v2/admin/painel/usuarios/:uid/devolver (admin) { reciboId } -> { valor, status, cartaoAindaAtivo } (volta ao gratuito agora)
  * As chaves ficam só no .env do servidor (scripts/ligar-stripe.sh): nenhuma rota recebe nem devolve chave.
  */
 import AppConfig from "../../models/AppConfig.js";
@@ -20,7 +22,16 @@ import {
   segredosDosAvisos,
   stripeConfigurado,
 } from "../../config/stripe.js";
-import { cobrancaDoConfig, conferirPagamentoStripe, criarCartaoStripe, criarPagamentoStripe, criarPixStripe, ErroCobranca } from "../../services/stripeCobranca.service.js";
+import {
+  cancelarAssinaturaDoUsuario,
+  cobrancaDoConfig,
+  conferirPagamentoStripe,
+  criarCartaoStripe,
+  criarPagamentoStripe,
+  criarPixStripe,
+  devolverPagamento,
+  ErroCobranca,
+} from "../../services/stripeCobranca.service.js";
 
 export { EVENTOS_AVISO };
 
@@ -78,6 +89,26 @@ export async function criarPix(req, res) {
 export async function conferirPagamento(req, res) {
   try {
     const r = await conferirPagamentoStripe({ uid: req.user.uid, sessionId: req.body?.sessionId, id: req.body?.id, admin: req.user.role === "admin" });
+    return res.status(200).json({ success: true, data: r });
+  } catch (e) {
+    return responderErro(res, e);
+  }
+}
+
+/** POST /api/v2/assinatura/cancelar: a pessoa cancela no app (cartão ou Pix); o plano vale até o fim do que pagou. */
+export async function cancelarAssinatura(req, res) {
+  try {
+    const r = await cancelarAssinaturaDoUsuario({ uid: req.user.uid, motivo: req.body?.motivo, detalhe: req.body?.detalhe });
+    return res.status(200).json({ success: true, data: r });
+  } catch (e) {
+    return responderErro(res, e);
+  }
+}
+
+/** POST /api/v2/admin/painel/usuarios/:uid/devolver: o admin devolve um pagamento; a conta volta ao gratuito agora. */
+export async function devolverPagamentoAdmin(req, res) {
+  try {
+    const r = await devolverPagamento({ uid: String(req.params.uid || ""), reciboId: req.body?.reciboId, adminUid: req.user?.uid });
     return res.status(200).json({ success: true, data: r });
   } catch (e) {
     return responderErro(res, e);
