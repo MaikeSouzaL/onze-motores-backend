@@ -24,7 +24,7 @@ export async function handleWebhook(req, res) {
 
   const stripe = getStripeInstance();
   const signature = req.headers['stripe-signature'];
-  // Segredo do aviso criado pelo painel (cofre) e os do STRIPE_WEBHOOK_SECRET (separados por vírgula).
+  // Segredos do STRIPE_WEBHOOK_SECRET no .env (separados por vírgula).
   const webhookSecrets = segredosDosAvisos();
 
   if (!webhookSecrets.length) {

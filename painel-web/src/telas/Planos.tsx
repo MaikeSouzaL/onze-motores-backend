@@ -6,7 +6,7 @@
  */
 import * as React from 'react';
 import { RefreshCw, Send } from 'lucide-react';
-import { lerConfig, salvarConfig, listarUsuarios, lerPlay, enviarPrecosPlay, lerMe, lerStripe, salvarChaveStripe, refazerAvisoStripe } from '@/lib/api';
+import { lerConfig, salvarConfig, listarUsuarios, lerPlay, enviarPrecosPlay, lerMe, lerStripe, atualizarAvisoStripe } from '@/lib/api';
 import { dataBR, dinheiro, lerFimDoDiaBR, lerNumero, mascararDataBR, mensagemDeErro, numeroParaCampo, plural, quando, situacaoDoUsuario, type UsuarioLista } from '@/lib/util';
 import { useMudancasNaoSalvas, useRoteador } from '@/roteador';
 import { Botao } from '@/components/ui/botao';
@@ -163,7 +163,8 @@ function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play,
   if (temCobranca && r.meio === 'stripe' && meioAntes !== 'stripe' && stripe && !stripe.configurado)
     erros.meio = 'O servidor ainda não tem a chave do Stripe. Sem ela ninguém consegue pagar: continue na Google Play até a chave ser colocada.';
   else if (temCobranca && r.meio === 'stripe' && meioAntes !== 'stripe' && stripe?.chavePublica && !stripe.chavePublica.colocada)
-    erros.meio = 'Falta a chave publicável do Stripe (pk_live_). Sem ela o app não mostra o pagamento no cartão: cole a chave abaixo e depois troque para o Stripe.';
+    erros.meio =
+      'Falta a chave publicável do Stripe (pk_live_) no servidor. Sem ela o app não mostra o pagamento no cartão: rode o script das chaves (passo a passo abaixo) e depois troque para o Stripe.';
   if (temCobranca && r.meio === 'stripe' && r.pix && !(config.billing?.stripePix === true) && stripe?.conta && !stripe.conta.pix)
     erros.pix = 'O Pix ainda não está liberado na conta do Stripe. Ligue o Pix no painel do Stripe (Configurações › Formas de pagamento) e volte aqui.';
 
@@ -475,7 +476,7 @@ export default function Planos() {
         </Coluna>
         <div className="grid min-w-0 content-start gap-4">
           {k.temCobranca ? (
-            <BlocoCobranca r={r} erro={erros.meio} erroPix={erros.pix} stripe={stripe} erroStripe={erroStripe} tentar={carregarStripe} aoSalvarChave={setStripe} mudar={mudarR} />
+            <BlocoCobranca r={r} erro={erros.meio} erroPix={erros.pix} stripe={stripe} erroStripe={erroStripe} tentar={carregarStripe} aoAtualizarStripe={setStripe} mudar={mudarR} />
           ) : null}
           <BlocoPlay config={config} play={play} erroPlay={erroPlay} enviando={enviando} enviar={enviarPlay} tentar={carregarPlay} />
         </div>
@@ -631,163 +632,85 @@ function linhasDoStripe(st: Stripe): Array<[string, string]> {
   return linhas;
 }
 
+const COMANDO_STRIPE = 'bash /var/www/backend/scripts/ligar-stripe.sh';
+
 /**
- * Chaves do Stripe coladas no painel (dá para fazer pelo celular). A secreta: o servidor confere no Stripe, cria o aviso
- * de pagamentos e guarda tudo cifrado. A publicável: o app usa para pagar no cartão dentro dele; o servidor confere se é
- * da mesma conta. Nenhuma chave volta para a tela.
+ * As chaves do Stripe ficam só no .env do servidor (pedido do dono em 06/12/2026: "nada no banco, o mais seguro
+ * possível"): o painel não recebe nem mostra chave nenhuma. Aqui só o passo a passo do script que o dono roda no
+ * terminal do servidor (dá para abrir pelo celular, no painel da Hostinger).
  */
-function ChaveStripe({ stripe, aoSalvar }: { stripe: Stripe; aoSalvar: (s: Stripe) => void }) {
-  // Servidor antigo não diz nada da publicável: não pede.
+function ComoColocarChaves({ stripe }: { stripe: Stripe }) {
   const faltaPublica = !!stripe.chavePublica && !stripe.chavePublica.colocada;
   const precisa = !stripe.configurado || stripe.modo !== 'real' || faltaPublica;
   const [aberto, setAberto] = React.useState(precisa);
-  const [chave, setChave] = React.useState('');
-  const [publica, setPublica] = React.useState('');
-  const [erro, setErro] = React.useState<string | null>(null);
-  const [erroPublica, setErroPublica] = React.useState<string | null>(null);
-  const [salvando, setSalvando] = React.useState(false);
   React.useEffect(() => {
     if (precisa) setAberto(true);
   }, [precisa]);
-
-  async function salvar() {
-    let secreta = chave.replace(/\s+/g, '');
-    let pk = publica.replace(/\s+/g, '');
-    // Colou a publicável no campo da secreta: vale como publicável.
-    if (/^pk_/.test(secreta) && !pk) [secreta, pk] = ['', secreta];
-    if (!secreta && !pk) return setErro('Cole a chave secreta e a chave publicável do Stripe.');
-    if (secreta && !/^(sk|rk)_(live|test)_/.test(secreta)) return setErro('A chave secreta do Stripe começa com sk_live_.');
-    if (pk && /^(sk|rk)_/.test(pk)) return setErroPublica('Essa é a chave secreta: ela vai no campo de cima. A publicável começa com pk_live_.');
-    if (pk && !/^pk_(live|test)_/.test(pk)) return setErroPublica('A chave publicável do Stripe começa com pk_live_.');
-    if (!secreta && !stripe.configurado) return setErro('Cole também a chave secreta: sem ela o servidor não cobra.');
-    setSalvando(true);
-    setErro(null);
-    setErroPublica(null);
-    try {
-      const s = await salvarChaveStripe({ ...(secreta ? { chave: secreta } : {}), ...(pk ? { chavePublica: pk } : {}) });
-      setChave('');
-      setPublica('');
-      aoSalvar(s);
-      const aindaFalta = !!s?.chavePublica && !s.chavePublica.colocada;
-      if (!aindaFalta) setAberto(false);
-      avisar(
-        s?.modo !== 'real'
-          ? 'Chaves de teste salvas: ninguém é cobrado de verdade.'
-          : aindaFalta
-            ? 'Chave secreta salva. Cole agora a chave publicável para o cartão funcionar dentro do app.'
-            : 'Chaves salvas. O app já cobra de verdade pelo Stripe.',
-      );
-    } catch (e) {
-      const msg = mensagemDeErro(e, 'Não foi possível salvar agora. Tente de novo.');
-      const codigo = (e as { codigo?: string })?.codigo || '';
-      if (/PUBLICA|OUTRA_CONTA|MODOS_DIFERENTES/.test(codigo)) setErroPublica(msg);
-      else setErro(msg);
-    } finally {
-      setSalvando(false);
-    }
-  }
-
   if (!aberto)
     return (
       <CartaoCorpo className="border-t border-borda">
-        <Botao onClick={() => setAberto(true)}>Trocar as chaves do Stripe</Botao>
+        <Botao tipo="texto" onClick={() => setAberto(true)}>
+          Como trocar as chaves do Stripe
+        </Botao>
       </CartaoCorpo>
     );
   return (
     <CartaoCorpo className="grid gap-3 border-t border-borda">
-      <p className="m-0 text-[13px] leading-5 text-texto2">
-        No site do Stripe: Desenvolvedores › Chaves de API. Copie a chave publicável (começa com pk_live_) e a chave secreta (começa com sk_live_) e cole aqui. Elas ficam guardadas no servidor e não
-        aparecem de novo. Se a chave secreta já está no servidor, basta colar a publicável.
+      <p className="m-0 text-[13px] leading-5 text-texto2">Por segurança, as chaves do Stripe ficam só no arquivo .env do servidor: nunca no banco nem no painel. Para colocar ou trocar:</p>
+      <ol className="m-0 grid gap-1 pl-5 text-[13px] leading-5 text-texto2">
+        <li>No site do Stripe, abra Desenvolvedores › Chaves de API. Deixe à mão a chave publicável (pk_live_) e a chave secreta (sk_live_).</li>
+        <li>No painel da Hostinger, abra a VPS e o Terminal do navegador.</li>
+        <li>Rode o comando abaixo e cole as duas chaves quando ele pedir. Elas não aparecem na tela.</li>
+      </ol>
+      <code className="block break-all rounded-md border border-borda bg-fundo px-3 py-2 font-mono text-[13px] text-texto">{COMANDO_STRIPE}</code>
+      <p className="m-0 text-[13px] leading-5 text-mudo">
+        O script confere as chaves no Stripe, cria o aviso de pagamentos, grava tudo no .env e reinicia o servidor. Depois, volte aqui e atualize a página.
       </p>
-      <form
-        noValidate
-        className="grid gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          salvar();
-        }}
-      >
-        <Campo
-          id="chave-stripe"
-          rotulo="Chave secreta do Stripe"
-          tipo="password"
-          valor={chave}
-          placeholder="sk_live_..."
-          erro={erro}
-          desabilitado={salvando}
-          autoComplete="off"
-          aoDigitar={(v) => {
-            setChave(v);
-            if (erro) setErro(null);
-          }}
-        />
-        <Campo
-          id="chave-publica-stripe"
-          rotulo="Chave publicável do Stripe"
-          valor={publica}
-          placeholder="pk_live_..."
-          erro={erroPublica}
-          desabilitado={salvando}
-          autoComplete="off"
-          aoDigitar={(v) => {
-            setPublica(v);
-            if (erroPublica) setErroPublica(null);
-          }}
-        />
-        <div className="flex flex-wrap gap-2">
-          <Botao type="submit" tipo="primario" carregando={salvando}>
-            Salvar
+      {!precisa ? (
+        <div>
+          <Botao tipo="texto" onClick={() => setAberto(false)}>
+            Fechar
           </Botao>
-          {!precisa ? (
-            <Botao
-              tipo="texto"
-              disabled={salvando}
-              onClick={() => {
-                setChave('');
-                setPublica('');
-                setErro(null);
-                setErroPublica(null);
-                setAberto(false);
-              }}
-            >
-              Cancelar
-            </Botao>
-          ) : null}
         </div>
-      </form>
+      ) : null}
     </CartaoCorpo>
   );
 }
 
-/** Refaz o aviso de pagamentos no Stripe com a chave do servidor (eventos novos: Pix e cartão dentro do app). */
-function RefazerAviso({ stripe, aoSalvar }: { stripe: Stripe; aoSalvar: (s: Stripe) => void }) {
-  const [refazendo, setRefazendo] = React.useState(false);
+/** Põe no aviso de pagamentos que já existe no Stripe os eventos novos (Pix e cartão dentro do app). Nenhuma chave muda. */
+function AtualizarAviso({ stripe, aoAtualizar }: { stripe: Stripe; aoAtualizar: (s: Stripe) => void }) {
+  const [atualizando, setAtualizando] = React.useState(false);
   const [erro, setErro] = React.useState<string | null>(null);
-  async function refazer() {
-    setRefazendo(true);
+  const existe = !stripe.aviso || stripe.aviso.existe;
+  async function atualizar() {
+    setAtualizando(true);
     setErro(null);
     try {
-      const s = await refazerAvisoStripe();
-      aoSalvar(s);
-      avisar('Aviso de pagamentos refeito no Stripe.');
+      const s = await atualizarAvisoStripe();
+      aoAtualizar(s);
+      avisar('Aviso de pagamentos atualizado no Stripe.');
     } catch (e) {
-      setErro(mensagemDeErro(e, 'Não foi possível refazer o aviso agora. Tente de novo.'));
+      setErro(mensagemDeErro(e, 'Não foi possível atualizar o aviso agora. Tente de novo.'));
     } finally {
-      setRefazendo(false);
+      setAtualizando(false);
     }
   }
+  if (!existe)
+    return (
+      <CartaoCorpo className="border-t border-borda">
+        <Aviso tipo="alerta">
+          O Stripe ainda não avisa este servidor quando um pagamento cai. Sem o aviso, renovação, cancelamento e Pix pago com o app fechado não chegam. Rode o comando {COMANDO_STRIPE} no terminal do
+          servidor: ele cria o aviso para {stripe.enderecoAvisos}.
+        </Aviso>
+      </CartaoCorpo>
+    );
   return (
     <CartaoCorpo className="grid gap-3 border-t border-borda">
-      <Aviso tipo="alerta">
-        {stripe.aviso && !stripe.aviso.existe
-          ? 'O Stripe ainda não avisa este servidor quando um pagamento cai. Sem o aviso, renovação, cancelamento e Pix pago com o app fechado não chegam.'
-          : 'O aviso de pagamentos do Stripe não está completo: falta avisar do Pix e do cartão pago dentro do app.'}{' '}
-        O servidor refaz o aviso sozinho para {stripe.enderecoAvisos}.
-      </Aviso>
+      <Aviso tipo="alerta">O aviso de pagamentos do Stripe não está completo: falta avisar do Pix e do cartão pagos dentro do app. O servidor completa o aviso sem mexer nas chaves.</Aviso>
       {erro ? <Aviso tipo="erro">{erro}</Aviso> : null}
       <div>
-        <Botao icone={<RefreshCw />} carregando={refazendo} onClick={refazer}>
-          Refazer o aviso de pagamentos
+        <Botao icone={<RefreshCw />} carregando={atualizando} onClick={atualizar}>
+          Completar o aviso de pagamentos
         </Botao>
       </div>
     </CartaoCorpo>
@@ -802,7 +725,7 @@ function BlocoCobranca({
   stripe,
   erroStripe,
   tentar,
-  aoSalvarChave,
+  aoAtualizarStripe,
   mudar,
 }: {
   r: Form;
@@ -811,7 +734,7 @@ function BlocoCobranca({
   stripe: Stripe;
   erroStripe: string | null;
   tentar: () => void;
-  aoSalvarChave: (s: Stripe) => void;
+  aoAtualizarStripe: (s: Stripe) => void;
   mudar: (p: Partial<Form>) => void;
 }) {
   return (
@@ -864,7 +787,7 @@ function BlocoCobranca({
             ) : (
               <>
                 <Dados className="py-1" linhas={linhasDoStripe(stripe)} />
-                <ChaveStripe stripe={stripe} aoSalvar={aoSalvarChave} />
+                <ComoColocarChaves stripe={stripe} />
                 {stripe.configurado && stripe.modo !== 'real' ? (
                   <CartaoCorpo className="border-t border-borda">
                     <Aviso>Modo de teste: ninguém é cobrado de verdade. Para testar, pague com o cartão 4242 4242 4242 4242, qualquer validade futura e qualquer código.</Aviso>
@@ -878,7 +801,7 @@ function BlocoCobranca({
                     </Aviso>
                   </CartaoCorpo>
                 ) : null}
-                {stripe.configurado && avisoCerto(stripe) === false ? <RefazerAviso stripe={stripe} aoSalvar={aoSalvarChave} /> : null}
+                {stripe.configurado && avisoCerto(stripe) === false ? <AtualizarAviso stripe={stripe} aoAtualizar={aoAtualizarStripe} /> : null}
               </>
             )}
           </div>

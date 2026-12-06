@@ -1,21 +1,20 @@
 /**
- * Configuração do Stripe.
- * A chave vem do cofre (colada pelo admin no painel, services/cofre.service.js) ou, sem ela, do STRIPE_SECRET_KEY do .env.
- * Os avisos (webhook) aceitam o segredo do cofre e os do STRIPE_WEBHOOK_SECRET (lista separada por vírgula).
- * A chave publicável (pk_, pública por natureza) vai para o app pagar no cartão dentro dele: cofre ou STRIPE_PUBLISHABLE_KEY.
+ * Configuração do Stripe. Todas as chaves ficam só no .env do servidor (pedido do dono em 06/12/2026: "nada no banco,
+ * o mais seguro possível"), postas pelo scripts/ligar-stripe.sh rodado no servidor:
+ *   STRIPE_SECRET_KEY       chave secreta (sk_live_ ou restrita rk_live_)
+ *   STRIPE_PUBLISHABLE_KEY  chave publicável (pk_live_, pública por natureza): vai para o app pagar no cartão dentro dele
+ *   STRIPE_WEBHOOK_SECRET   segredo do aviso de pagamentos (webhook); aceita uma lista separada por vírgula
+ * Nenhuma chave passa pelo painel, pelo banco, por resposta ou por log.
  */
 
 import Stripe from 'stripe';
 import { config } from './index.js';
-import { lerSegredo } from '../services/cofre.service.js';
 
 /** Versão da API: os avisos chegam no formato que o código lê (invoice.subscription etc.). */
 export const VERSAO_API_STRIPE = '2024-11-20.acacia';
 
 let stripeInstance = null;
 let stripeInjetado = null;
-let fabricaDeTeste = null;
-let doCofre = null; // { chave, avisoSecret, avisoId, publicavel } (cada um pode faltar)
 let contaEmCache = null;
 let avisoEmCache = null;
 
@@ -24,18 +23,7 @@ export function definirStripeParaTeste(cliente) {
   stripeInjetado = cliente || null;
 }
 
-/** Testes: troca como se cria um cliente a partir de uma chave colada (null volta ao real). */
-export function definirFabricaStripeParaTeste(fabrica) {
-  fabricaDeTeste = fabrica || null;
-}
-
-/** Cliente do Stripe para uma chave qualquer (a colada no painel, antes de guardar). */
-export function criarClienteStripe(chave) {
-  if (fabricaDeTeste) return fabricaDeTeste(chave);
-  return new Stripe(chave, { apiVersion: VERSAO_API_STRIPE });
-}
-
-/** Avisos do Stripe que o servidor trata (services/webhook.service.js). O aviso criado pelo painel assina estes. */
+/** Avisos do Stripe que o servidor trata (services/webhook.service.js). O scripts/ligar-stripe.mjs assina estes. */
 export const EVENTOS_AVISO = [
   'checkout.session.completed',
   'checkout.session.async_payment_succeeded',
@@ -51,64 +39,26 @@ export const EVENTOS_AVISO = [
 
 const texto = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
 
-/**
- * Passa a usar o que está no cofre: chave secreta, aviso e chave publicável. Sem chave secreta no cofre, a do .env
- * continua valendo (o cofre pode guardar só o aviso refeito e a chave publicável). null: volta só ao .env.
- */
-export function definirStripeDoCofre(dados) {
-  const d = {
-    chave: texto(dados?.chave),
-    avisoSecret: texto(dados?.avisoSecret),
-    avisoId: texto(dados?.avisoId),
-    publicavel: texto(dados?.publicavel),
-  };
-  doCofre = d.chave || d.avisoSecret || d.publicavel ? d : null;
-  stripeInstance = null;
-  contaEmCache = null;
-  avisoEmCache = null;
-}
-
-/** O que está no cofre agora (só para o servidor; nunca vai para resposta nem log). */
-export function dadosDoCofreStripe() {
-  return doCofre ? { ...doCofre } : null;
-}
-
-/** Lê o cofre na subida do servidor e põe no aviso do painel os eventos que esta versão trata. */
-export async function carregarStripeDoCofre() {
-  definirStripeDoCofre(await lerSegredo('stripe'));
-  if (doCofre?.avisoId && stripeConfigurado()) {
-    try {
-      await getStripeInstance().webhookEndpoints.update(doCofre.avisoId, { enabled_events: EVENTOS_AVISO });
-    } catch (e) {
-      console.warn('[STRIPE] Não consegui pôr os eventos novos no aviso do Stripe:', e?.code || e?.type || 'erro');
-    }
-  }
-  return !!doCofre;
-}
-
 /** Chave publicável (pk_) para o app pagar no cartão dentro dele, ou null. */
 export function chavePublicaStripe() {
-  return doCofre?.publicavel || texto(process.env.STRIPE_PUBLISHABLE_KEY) || null;
+  return texto(process.env.STRIPE_PUBLISHABLE_KEY);
 }
 
 function chaveAtual() {
-  return doCofre?.chave || (config.stripe.secretKey || '').trim();
+  return (config.stripe.secretKey || '').trim();
 }
 
-/** De onde vem a chave: "painel" (cofre), "servidor" (.env) ou null. */
+/** De onde vem a chave: sempre "servidor" (.env), ou null sem chave. */
 export function origemDaChaveStripe() {
-  if (doCofre?.chave) return 'painel';
-  return (config.stripe.secretKey || '').trim() ? 'servidor' : null;
+  return chaveAtual() ? 'servidor' : null;
 }
 
 /** Segredos aceitos para conferir a assinatura dos avisos do Stripe. */
 export function segredosDosAvisos() {
-  const lista = String(config.stripe.webhookSecret || '')
+  return String(config.stripe.webhookSecret || '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  if (doCofre?.avisoSecret) lista.unshift(doCofre.avisoSecret);
-  return lista;
 }
 
 /** Há chave do Stripe no servidor (ou um cliente simulado nos testes)? */
@@ -118,7 +68,7 @@ export function stripeConfigurado() {
 
 /** "teste" (chave sk_test_ ou rk_test_), "real" (sk_live_ ou rk_live_) ou null sem chave. Nunca devolve a chave. */
 export function modoStripe() {
-  if (stripeInjetado && !doCofre?.chave) return 'teste';
+  if (stripeInjetado && !chaveAtual()) return 'teste';
   const k = chaveAtual();
   if (!k) return null;
   return /^(sk|rk)_live_/.test(k) ? 'real' : 'teste';
@@ -201,4 +151,17 @@ export async function lerAvisoStripe(endereco) {
 /** Testes e troca de aviso: esquece o aviso guardado. */
 export function esquecerAvisoStripe() {
   avisoEmCache = null;
+}
+
+/**
+ * Põe no aviso deste servidor (o que já existe na conta, no endereço dele) os eventos que esta versão trata. Atualizar
+ * não troca o segredo do aviso, então nada muda no .env. Devolve quantos avisos foram atualizados (0: não existe).
+ */
+export async function atualizarEventosDoAviso(endereco) {
+  const cliente = getStripeInstance();
+  const achados = [];
+  for await (const w of cliente.webhookEndpoints.list({ limit: 100 })) if (w.url === endereco) achados.push(w.id);
+  for (const id of achados) await cliente.webhookEndpoints.update(id, { enabled_events: EVENTOS_AVISO, disabled: false });
+  avisoEmCache = null;
+  return achados.length;
 }

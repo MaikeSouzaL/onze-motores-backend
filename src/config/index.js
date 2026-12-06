@@ -39,8 +39,9 @@ export const config = {
   firebaseProjectId: (process.env.FIREBASE_PROJECT_ID || "").trim(),
 };
 
-// Validação de configurações obrigatórias
-const requiredEnvVars = ["STRIPE_SECRET_KEY", "MONGODB_URI", "JWT_SECRET"];
+// Validação de configurações obrigatórias. O Stripe é opcional: sem STRIPE_SECRET_KEY o app cobra pela Google Play e o
+// painel não deixa escolher o Stripe.
+const requiredEnvVars = ["MONGODB_URI", "JWT_SECRET"];
 
 const missingVars = requiredEnvVars.filter((varName) => !process.env[varName]);
 

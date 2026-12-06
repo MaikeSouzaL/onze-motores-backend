@@ -5,19 +5,14 @@
  *   POST /api/v2/assinatura/stripe/conferir    (login) { id } ou { sessionId } -> { ativo, pendente, forma, expirado?, ateQuando? }
  *   POST /api/v2/assinatura/stripe/pagamento   (login, apps antigos) { plano, forma } -> { sessionId, url } (página do Stripe)
  *   GET  /api/v2/admin/stripe                  (admin) situação do Stripe no servidor e da conta (nunca mostra a chave)
- *   POST /api/v2/admin/stripe/chave            (admin) { chave?, chavePublica? } guarda as chaves coladas no painel
- *   POST /api/v2/admin/stripe/aviso            (admin) refaz o aviso de pagamentos com a chave que já está no servidor
+ *   POST /api/v2/admin/stripe/aviso            (admin) põe os eventos desta versão no aviso de pagamentos que já existe
+ * As chaves ficam só no .env do servidor (scripts/ligar-stripe.sh): nenhuma rota recebe nem devolve chave.
  */
 import AppConfig from "../../models/AppConfig.js";
 import {
   EVENTOS_AVISO,
-  VERSAO_API_STRIPE,
+  atualizarEventosDoAviso,
   chavePublicaStripe,
-  criarClienteStripe,
-  dadosDoCofreStripe,
-  definirStripeDoCofre,
-  esquecerAvisoStripe,
-  getStripeInstance,
   lerAvisoStripe,
   lerContaStripe,
   modoStripe,
@@ -25,7 +20,6 @@ import {
   segredosDosAvisos,
   stripeConfigurado,
 } from "../../config/stripe.js";
-import { guardarSegredo } from "../../services/cofre.service.js";
 import { cobrancaDoConfig, conferirPagamentoStripe, criarCartaoStripe, criarPagamentoStripe, criarPixStripe, ErroCobranca } from "../../services/stripeCobranca.service.js";
 
 export { EVENTOS_AVISO };
@@ -103,8 +97,6 @@ export async function verStripeAdmin(req, res) {
       modo: modoStripe(),
       origem: origemDaChaveStripe(),
       avisos: segredosDosAvisos().length > 0,
-      // O aviso foi criado por este servidor (painel): o segredo dele está guardado e os eventos são os certos.
-      avisoDoPainel: !!dadosDoCofreStripe()?.avisoId,
       // O aviso na conta do Stripe: existe, ligado, eventos que faltam.
       aviso: await lerAvisoStripe(endereco),
       enderecoAvisos: endereco,
@@ -115,134 +107,23 @@ export async function verStripeAdmin(req, res) {
   });
 }
 
-const FORMATO_CHAVE = /^(sk|rk)_(live|test)_[A-Za-z0-9]{10,250}$/;
-const FORMATO_PUBLICA = /^pk_(live|test)_[A-Za-z0-9]{10,250}$/;
-const modoDaChave = (k) => (/_live_/.test(k) ? "real" : "teste");
-
-/** Cria o aviso de pagamentos (webhook) para este servidor e apaga os antigos no mesmo endereço. */
-async function criarAviso(cliente, endereco) {
-  const antigos = [];
-  for await (const w of cliente.webhookEndpoints.list({ limit: 100 })) if (w.url === endereco) antigos.push(w.id);
-  const aviso = await cliente.webhookEndpoints.create({
-    url: endereco,
-    enabled_events: EVENTOS_AVISO,
-    api_version: VERSAO_API_STRIPE,
-    description: "Onze Motores: assinaturas do app (cartão e Pix)",
-  });
-  for (const id of antigos) await cliente.webhookEndpoints.del(id).catch(() => {});
-  esquecerAvisoStripe();
-  return aviso;
-}
-
 /**
- * A chave publicável é da mesma conta da chave secreta? O servidor cria um "guardar cartão" vazio com a chave secreta e
- * lê com a publicável (só a mesma conta consegue); depois cancela. Nada é cobrado.
+ * POST /api/v2/admin/stripe/aviso: põe no aviso de pagamentos (webhook) deste servidor os eventos que esta versão trata
+ * (Pix e cartão pagos dentro do app). Só atualiza o aviso que já existe na conta: o segredo dele não muda e nada vai
+ * para o banco. Sem aviso na conta, quem cria é o scripts/ligar-stripe.sh (que grava o segredo no .env).
  */
-async function mesmaConta(clienteSecreto, publica) {
-  let si;
+export async function atualizarAvisoStripe(req, res) {
+  if (!stripeConfigurado()) return erro(res, 400, "FALTA_CHAVE_SECRETA", "O servidor ainda não tem a chave do Stripe no .env. Rode o scripts/ligar-stripe.sh no servidor.");
+  let atualizados;
   try {
-    si = await clienteSecreto.setupIntents.create({ payment_method_types: ["card"], usage: "off_session", metadata: { conferencia: "chave-publicavel" } });
-    await criarClienteStripe(publica).setupIntents.retrieve(si.id, { client_secret: si.client_secret });
-    return true;
-  } catch {
-    return false;
-  } finally {
-    if (si?.id) await clienteSecreto.setupIntents.cancel(si.id).catch(() => {});
-  }
-}
-
-/**
- * POST /api/v2/admin/stripe/chave: o admin cola a chave secreta pelo painel (pedido do dono em 06/12/2026, pelo celular).
- * Confere a chave no Stripe, cria o aviso de pagamentos (webhook) para este servidor, apaga avisos antigos do mesmo
- * endereço e guarda chave e segredo do aviso no cofre cifrado. Responde como o GET (nunca devolve a chave).
- */
-export async function salvarChaveStripe(req, res) {
-  const limpar = (v) => (typeof v === "string" ? v.replace(/\s+/g, "") : "");
-  let chave = limpar(req.body?.chave);
-  let publica = limpar(req.body?.chavePublica);
-  // Colou a publicável no campo da secreta: trata como publicável.
-  if (/^pk_/.test(chave) && !publica) [chave, publica] = ["", chave];
-  if (!chave && !publica) return erro(res, 400, "CHAVE_VAZIA", "Cole a chave secreta (sk_live_) ou a publicável (pk_live_) do Stripe.");
-  if (/^pk_/.test(chave)) {
-    return erro(res, 400, "CHAVE_PUBLICAVEL", "Essa é a chave publicável (pk_). No campo da chave secreta, cole a que começa com sk_live_.");
-  }
-  if (chave && !FORMATO_CHAVE.test(chave)) {
-    return erro(res, 400, "CHAVE_INVALIDA", "Isso não parece a chave secreta do Stripe. Ela começa com sk_live_.");
-  }
-  if (publica && /^(sk|rk)_/.test(publica)) {
-    return erro(res, 400, "CHAVE_SECRETA_NO_LUGAR_ERRADO", "Essa é a chave secreta. No campo da chave publicável, cole a que começa com pk_live_.");
-  }
-  if (publica && !FORMATO_PUBLICA.test(publica)) {
-    return erro(res, 400, "CHAVE_PUBLICA_INVALIDA", "Isso não parece a chave publicável do Stripe. Ela começa com pk_live_.");
-  }
-  if (!chave && !stripeConfigurado()) {
-    return erro(res, 400, "FALTA_CHAVE_SECRETA", "Cole primeiro a chave secreta (sk_live_). A publicável vem junto ou depois.");
-  }
-
-  const atual = dadosDoCofreStripe();
-  const cliente = chave ? criarClienteStripe(chave) : getStripeInstance();
-  if (chave) {
-    try {
-      await cliente.accounts.retrieve();
-    } catch (e) {
-      console.warn("[STRIPE] Chave colada no painel recusada:", e?.code || e?.type || "erro");
-      return erro(res, 400, "CHAVE_RECUSADA", "O Stripe não aceitou essa chave. Copie de novo a chave secreta inteira e cole aqui.");
-    }
-  }
-
-  const modoSecreta = chave ? modoDaChave(chave) : modoStripe();
-  let publicavel = atual?.publicavel || null;
-  if (publica) {
-    if (modoDaChave(publica) !== modoSecreta) {
-      return erro(res, 400, "CHAVES_DE_MODOS_DIFERENTES", "Uma chave é de teste e a outra é real. Use as duas do mesmo modo (sk_live_ com pk_live_).");
-    }
-    if (!(await mesmaConta(cliente, publica))) {
-      return erro(res, 400, "CHAVE_DE_OUTRA_CONTA", "A chave publicável não é da mesma conta do Stripe da chave secreta. Copie as duas da mesma conta.");
-    }
-    publicavel = publica;
-  } else if (chave && publicavel && (modoDaChave(publicavel) !== modoSecreta || !(await mesmaConta(cliente, publicavel)))) {
-    publicavel = null; // a publicável guardada era de outra conta: o painel pede a nova
-  }
-
-  let aviso = null;
-  if (chave) {
-    try {
-      aviso = await criarAviso(cliente, `${urlPublica(req)}/api/stripe/webhook`);
-    } catch (e) {
-      console.warn("[STRIPE] Não consegui criar o aviso no Stripe:", e?.code || e?.type || "erro");
-      return erro(res, 502, "AVISO_FALHOU", "A chave está certa, mas o Stripe não deixou criar o aviso de pagamentos. Use a chave secreta (sk_live_), não uma restrita, e tente de novo.");
-    }
-  }
-
-  const dados = {
-    chave: chave || atual?.chave || null,
-    avisoSecret: aviso ? aviso.secret : atual?.avisoSecret || null,
-    avisoId: aviso ? aviso.id : atual?.avisoId || null,
-    publicavel,
-  };
-  await guardarSegredo("stripe", dados, req.user?.uid);
-  definirStripeDoCofre(dados);
-  console.log(`[STRIPE] Chaves trocadas pelo painel (${modoStripe()}): secreta ${chave ? "nova" : "mantida"}, publicável ${publica ? "nova" : publicavel ? "mantida" : "falta"}${aviso ? `; aviso ${aviso.id} criado` : ""}.`);
-  return verStripeAdmin(req, res);
-}
-
-/**
- * POST /api/v2/admin/stripe/aviso: refaz o aviso de pagamentos com a chave que já está no servidor (a do .env ou a do
- * painel), com os eventos que esta versão trata, e guarda o segredo dele no cofre. Para quem não quer colar a chave.
- */
-export async function refazerAvisoStripe(req, res) {
-  if (!stripeConfigurado()) return erro(res, 400, "FALTA_CHAVE_SECRETA", "O servidor ainda não tem a chave secreta do Stripe. Cole a chave primeiro.");
-  let aviso;
-  try {
-    aviso = await criarAviso(getStripeInstance(), `${urlPublica(req)}/api/stripe/webhook`);
+    atualizados = await atualizarEventosDoAviso(`${urlPublica(req)}/api/stripe/webhook`);
   } catch (e) {
-    console.warn("[STRIPE] Não consegui refazer o aviso no Stripe:", e?.code || e?.type || "erro");
-    return erro(res, 502, "AVISO_FALHOU", "O Stripe não deixou criar o aviso de pagamentos com a chave do servidor. Cole a chave secreta (sk_live_) no painel.");
+    console.warn("[STRIPE] Não consegui atualizar o aviso no Stripe:", e?.code || e?.type || "erro");
+    return erro(res, 502, "AVISO_FALHOU", "O Stripe não deixou atualizar o aviso de pagamentos agora. Tente de novo em instantes.");
   }
-  const atual = dadosDoCofreStripe();
-  const dados = { chave: atual?.chave || null, avisoSecret: aviso.secret, avisoId: aviso.id, publicavel: atual?.publicavel || null };
-  await guardarSegredo("stripe", dados, req.user?.uid);
-  definirStripeDoCofre(dados);
-  console.log(`[STRIPE] Aviso refeito pelo painel: ${aviso.id}.`);
+  if (!atualizados) {
+    return erro(res, 409, "AVISO_NAO_EXISTE", "A conta do Stripe ainda não tem o aviso deste servidor. Rode o scripts/ligar-stripe.sh no servidor: ele cria o aviso e guarda o segredo no .env.");
+  }
+  console.log(`[STRIPE] Eventos do aviso atualizados pelo painel (${atualizados}).`);
   return verStripeAdmin(req, res);
 }

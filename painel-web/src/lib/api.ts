@@ -95,13 +95,8 @@ export const lerStripe = async () => {
     throw e;
   }
 };
-/**
- * Guarda as chaves do Stripe coladas no painel: a secreta (o servidor cria o aviso no Stripe) e/ou a publicável (o app usa
- * para pagar no cartão dentro dele). Responde como lerStripe, sem as chaves.
- */
-export const salvarChaveStripe = (corpo: { chave?: string; chavePublica?: string }) => api.post('/v2/admin/stripe/chave', corpo, { tempo: 40000 }).then(dados);
-/** Refaz o aviso de pagamentos (webhook) no Stripe com a chave que já está no servidor. Responde como lerStripe. */
-export const refazerAvisoStripe = () => api.post('/v2/admin/stripe/aviso', {}, { tempo: 40000 }).then(dados);
+/** Põe no aviso de pagamentos (webhook) que já existe no Stripe os eventos desta versão. Responde como lerStripe. As chaves ficam só no .env do servidor. */
+export const atualizarAvisoStripe = () => api.post('/v2/admin/stripe/aviso', {}, { tempo: 40000 }).then(dados);
 export const enviarPrecosPlay = () => api.post('/v2/admin/google-play/sincronizar', {}, { tempo: 40000 }).then(dados);
 export const listarExclusoes = () => api.get('/v2/admin/pedidos-exclusao').then(lista);
 export const concluirExclusao = (id: string, apagarDados: boolean) => api.post(`/v2/admin/pedidos-exclusao/${encodeURIComponent(id)}/concluir`, { apagarDados }).then(dados);

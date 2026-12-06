@@ -9,8 +9,8 @@ import mongoose from "mongoose";
 import { buildApp } from "../src/app.js";
 import { definirFonteCertificados } from "../src/services/firebaseAuth.service.js";
 import Stripe from "stripe";
-import { definirFabricaStripeParaTeste, definirStripeDoCofre, definirStripeParaTeste, esquecerAvisoStripe, esquecerContaStripe } from "../src/config/stripe.js";
-import { lerSegredo } from "../src/services/cofre.service.js";
+import fs from "node:fs";
+import { EVENTOS_AVISO, definirStripeParaTeste, esquecerAvisoStripe, esquecerContaStripe } from "../src/config/stripe.js";
 import { urlPublica } from "../src/controllers/v2/stripe.js";
 import { processStripeWebhook } from "../src/services/webhook.service.js";
 import { assinaturasAtivasDoUsuario } from "../src/services/exclusaoConta.service.js";
@@ -616,82 +616,6 @@ test("endereço público: https fora da máquina local; PUBLIC_URL manda quando 
   }
 });
 
-// ---------------------------------------------------------------- chave colada no painel
-
-test("chave pelo painel: só admin; recusa formato errado e chave que o Stripe não aceita; nunca devolve a chave", async () => {
-  const avisos = [{ id: "we_antigo", url: `${base}/api/stripe/webhook` }, { id: "we_outro", url: "https://outro.exemplo.com/api/stripe/webhook" }];
-  const criados = [];
-  const apagados = [];
-  definirFabricaStripeParaTeste((chave) => ({
-    accounts: {
-      async retrieve() {
-        if (chave.includes("Recusada")) throw Object.assign(new Error("Invalid API Key"), { type: "StripeAuthenticationError", code: "api_key_invalid" });
-        return { id: "acct_teste", country: "BR" };
-      },
-    },
-    webhookEndpoints: {
-      list() {
-        return (async function* () {
-          for (const w of avisos) yield w;
-        })();
-      },
-      async create(p) {
-        criados.push(p);
-        return { id: "we_novo", url: p.url, secret: "whsec_doPainelParaTeste123" };
-      },
-      async del(id) {
-        apagados.push(id);
-        return { id, deleted: true };
-      },
-    },
-  }));
-  try {
-    const salvar = (uid, chave) => api("POST", "/api/v2/admin/stripe/chave", { token: fb(uid), corpo: { chave } });
-    assert.equal((await salvar("ana", "sk_live_abcdefghijklmnop")).status, 403);
-    // A publicável colada no campo da secreta vale como publicável: real com a secreta de teste do servidor não combina.
-    assert.equal((await salvar("adm", "pk_live_abcdefghijklmnop")).json.codigo, "CHAVES_DE_MODOS_DIFERENTES");
-    assert.equal((await api("POST", "/api/v2/admin/stripe/chave", { token: fb("adm"), corpo: {} })).json.codigo, "CHAVE_VAZIA");
-    assert.equal((await salvar("adm", "minha chave")).json.codigo, "CHAVE_INVALIDA");
-    const recusada = await salvar("adm", "sk_live_RecusadaPeloStripe1");
-    assert.equal(recusada.status, 400);
-    assert.equal(recusada.json.codigo, "CHAVE_RECUSADA");
-    assert.equal(criados.length, 0);
-
-    const ok = await salvar("adm", " sk_live_ChaveRealDoPainel123 " + String.fromCharCode(10));
-    assert.equal(ok.status, 200, ok.texto);
-    assert.equal(ok.json.data.modo, "real");
-    assert.equal(ok.json.data.origem, "painel");
-    assert.equal(ok.json.data.avisos, true);
-    assert.ok(!ok.texto.includes("ChaveRealDoPainel") && !ok.texto.includes("whsec_doPainel"));
-
-    // O aviso aponta para este servidor, na versão de API que o código lê, e o antigo do mesmo endereço sai.
-    assert.equal(criados.length, 1);
-    assert.equal(criados[0].url, `${base}/api/stripe/webhook`);
-    assert.equal(criados[0].api_version, "2024-11-20.acacia");
-    assert.ok(criados[0].enabled_events.includes("checkout.session.async_payment_succeeded"));
-    assert.ok(criados[0].enabled_events.includes("invoice.payment_succeeded"));
-    assert.deepEqual(apagados, ["we_antigo"]);
-
-    // No banco fica só o texto cifrado; o cofre abre com a chave do servidor.
-    const doc = await mongoose.connection.collection("cofre").findOne({ nome: "stripe" });
-    assert.ok(doc && !doc.cifrado.includes("ChaveRealDoPainel") && !doc.cifrado.includes("whsec_"));
-    assert.equal(doc.atualizadoPor, "adm");
-    const guardado = await lerSegredo("stripe");
-    assert.equal(guardado.chave, "sk_live_ChaveRealDoPainel123");
-    assert.equal(guardado.avisoSecret, "whsec_doPainelParaTeste123");
-
-    // O aviso assinado com o segredo do cofre passa; com outro segredo, não.
-    const payload = JSON.stringify({ id: "evt_teste", object: "event", type: "customer.created", data: { object: { id: "cus_x" } } });
-    const assinar = (secret) => stripeFalso.webhooks.generateTestHeaderString({ payload, secret });
-    const enviar = (secret) => fetch(`${base}/api/stripe/webhook`, { method: "POST", headers: { "Content-Type": "application/json", "Stripe-Signature": assinar(secret) }, body: payload });
-    assert.equal((await enviar("whsec_doPainelParaTeste123")).status, 200);
-    assert.equal((await enviar("whsec_qualquerOutro")).status, 400);
-  } finally {
-    definirFabricaStripeParaTeste();
-    definirStripeDoCofre(null);
-  }
-});
-
 // ---------------------------------------------------------------- pagamento dentro do app (sem a página do Stripe)
 
 const PK = "pk_test_ChaveDoAppTeste1234";
@@ -701,59 +625,67 @@ const conferirId = (uid, id) => api("POST", "/api/v2/assinatura/stripe/conferir"
 const aviso = (type, object) => processStripeWebhook({ type, data: { object } });
 const novosUsuarios = (...uids) => User.create(uids.map((uid) => ({ uid, email: `${uid}@t.com`, name: uid })));
 
-test("chave publicável pelo painel: mesmo modo e mesma conta da secreta; vai para o app; aviso refeito com a chave do servidor", async () => {
-  definirFabricaStripeParaTeste((chave) => ({
-    setupIntents: {
-      async retrieve(id, p) {
-        // Só a publicável da mesma conta lê o "guardar cartão" criado pela secreta.
-        if (!chave.includes("ChaveDoApp") || !cartoesSalvos.has(id) || p?.client_secret !== cartoesSalvos.get(id).client_secret) throw naoAchou();
-        return { id, status: "requires_payment_method" };
-      },
-    },
-  }));
+const comPublicavel = async (valor, fn) => {
+  const antes = process.env.STRIPE_PUBLISHABLE_KEY;
+  if (valor) process.env.STRIPE_PUBLISHABLE_KEY = valor;
+  else delete process.env.STRIPE_PUBLISHABLE_KEY;
   try {
-    const adm = fb("adm");
-    const salvar = (corpo) => api("POST", "/api/v2/admin/stripe/chave", { token: adm, corpo });
-    assert.equal((await salvar({ chavePublica: "sk_test_abcdefghijklmnop" })).json.codigo, "CHAVE_SECRETA_NO_LUGAR_ERRADO");
-    assert.equal((await salvar({ chavePublica: "pk_qualquer" })).json.codigo, "CHAVE_PUBLICA_INVALIDA");
-    assert.equal((await salvar({ chavePublica: "pk_live_ChaveDoAppReal12345" })).json.codigo, "CHAVES_DE_MODOS_DIFERENTES");
-    assert.equal((await salvar({ chavePublica: "pk_test_DeOutraContaQualquer1" })).json.codigo, "CHAVE_DE_OUTRA_CONTA");
-    // A conferência não deixa "guardar cartão" aberto na conta.
-    assert.ok([...cartoesSalvos.values()].every((si) => si.status === "canceled"));
+    return await fn();
+  } finally {
+    if (antes === undefined) delete process.env.STRIPE_PUBLISHABLE_KEY;
+    else process.env.STRIPE_PUBLISHABLE_KEY = antes;
+  }
+};
 
-    const ok = await salvar({ chavePublica: ` ${PK} ` });
-    assert.equal(ok.status, 200, ok.texto);
-    assert.deepEqual(ok.json.data.chavePublica, { colocada: true, modo: "teste", final: "1234" });
-    assert.equal((await lerSegredo("stripe")).publicavel, PK);
+test("chaves só no .env: nenhuma rota recebe chave, nada no banco; a publicável do .env vai para o app; o painel completa o aviso sem trocar o segredo", async () => {
+  const adm = fb("adm");
+  // Não existe mais rota que receba chave pelo painel.
+  assert.equal((await api("POST", "/api/v2/admin/stripe/chave", { token: adm, corpo: { chave: "sk_test_abcdefghijklmnop" } })).status, 404);
 
+  await comPublicavel(PK, async () => {
     await usarStripe(true);
     assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "stripe", pix: true, cartao: true, chavePublica: PK });
+    const st = await api("GET", "/api/v2/admin/stripe", { token: adm });
+    assert.deepEqual(st.json.data.chavePublica, { colocada: true, modo: "teste", final: "1234" });
+    assert.equal(st.json.data.origem, "servidor");
+    assert.equal(st.json.data.avisoDoPainel, undefined);
+  });
 
-    // Aviso refeito com a chave que já está no servidor: eventos novos, segredo no cofre, a publicável continua.
-    avisosDaConta.push({ id: "we_velho", url: `${base}/api/stripe/webhook`, status: "enabled", enabled_events: ["checkout.session.completed"] });
-    esquecerAvisoStripe();
-    const antes = await api("GET", "/api/v2/admin/stripe", { token: adm });
-    assert.deepEqual(antes.json.data.aviso.existe, true);
-    assert.ok(antes.json.data.aviso.faltam.includes("payment_intent.succeeded"));
-    assert.equal((await api("POST", "/api/v2/admin/stripe/aviso", { token: fb("ana") })).status, 403);
-    const refeito = await api("POST", "/api/v2/admin/stripe/aviso", { token: adm });
-    assert.equal(refeito.status, 200, refeito.texto);
-    assert.equal(refeito.json.data.avisoDoPainel, true);
-    assert.deepEqual(refeito.json.data.aviso, { existe: true, ligado: true, faltam: [] });
-    assert.ok(!avisosDaConta.some((w) => w.id === "we_velho"));
-    assert.ok(!refeito.texto.includes("whsec_"));
-    const cofre = await lerSegredo("stripe");
-    assert.equal(cofre.avisoSecret, "whsec_refeitoPeloPainel1");
-    assert.equal(cofre.publicavel, PK);
-    assert.equal(cofre.chave ?? null, null);
-  } finally {
-    definirFabricaStripeParaTeste();
-    definirStripeDoCofre(null);
-  }
+  // Sem aviso deste servidor na conta: o painel manda rodar o script (só ele cria aviso e grava o segredo no .env).
+  avisosDaConta.length = 0;
+  esquecerAvisoStripe();
+  const sem = await api("POST", "/api/v2/admin/stripe/aviso", { token: adm });
+  assert.equal(sem.status, 409);
+  assert.equal(sem.json.codigo, "AVISO_NAO_EXISTE");
+
+  // Aviso antigo, sem os eventos novos: o painel completa os eventos no MESMO aviso (o segredo dele não muda).
+  avisosDaConta.push({ id: "we_velho", url: `${base}/api/stripe/webhook`, status: "enabled", enabled_events: ["checkout.session.completed"] });
+  avisosDaConta.push({ id: "we_outro", url: "https://outro.exemplo.com/api/stripe/webhook", status: "enabled", enabled_events: ["checkout.session.completed"] });
+  esquecerAvisoStripe();
+  const antes = await api("GET", "/api/v2/admin/stripe", { token: adm });
+  assert.equal(antes.json.data.aviso.existe, true);
+  assert.ok(antes.json.data.aviso.faltam.includes("payment_intent.succeeded"));
+  assert.equal((await api("POST", "/api/v2/admin/stripe/aviso", { token: fb("ana") })).status, 403);
+  const ok = await api("POST", "/api/v2/admin/stripe/aviso", { token: adm });
+  assert.equal(ok.status, 200, ok.texto);
+  assert.deepEqual(ok.json.data.aviso, { existe: true, ligado: true, faltam: [] });
+  assert.deepEqual(avisosDaConta.map((w) => w.id), ["we_velho", "we_outro"], "não cria nem apaga aviso");
+  assert.deepEqual(avisosDaConta[0].enabled_events, EVENTOS_AVISO);
+  assert.deepEqual(avisosDaConta[1].enabled_events, ["checkout.session.completed"], "aviso de outro endereço fica como está");
+  assert.ok(!ok.texto.includes("whsec_") && !ok.texto.includes("sk_test_"));
+
+  // Nada de chave no banco.
+  assert.equal(await mongoose.connection.db.listCollections({ name: "cofre" }).hasNext(), false);
+  // O script do servidor assina os mesmos eventos que o código trata.
+  const script = fs.readFileSync(new URL("../scripts/ligar-stripe.mjs", import.meta.url), "utf8");
+  assert.ok(script.includes('import { EVENTOS_AVISO, VERSAO_API_STRIPE } from "../src/config/stripe.js"'));
+  assert.match(script, /STRIPE_PUBLISHABLE_KEY/);
+  avisosDaConta.length = 0;
+  esquecerAvisoStripe();
 });
 
 test("cartão dentro do app: assinatura esperando o cartão; tentativa não paga não derruba o teste; pago liga com recibo", async () => {
-  definirStripeDoCofre({ publicavel: PK });
+  process.env.STRIPE_PUBLISHABLE_KEY = PK;
   try {
     await usarStripe(false);
     await novosUsuarios("hugo");
@@ -823,12 +755,12 @@ test("cartão dentro do app: assinatura esperando o cartão; tentativa não paga
     // Já assina no cartão: não cria outra.
     assert.equal((await cartao("hugo", { plano: "monthly" })).json.codigo, "JA_ASSINA_CARTAO");
   } finally {
-    definirStripeDoCofre(null);
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
   }
 });
 
 test("cartão dentro do app com dias pagos: guarda o cartão agora e a 1ª cobrança é quando os dias acabam", async () => {
-  definirStripeDoCofre({ publicavel: PK });
+  process.env.STRIPE_PUBLISHABLE_KEY = PK;
   try {
     await usarStripe(true);
     await novosUsuarios("iara");
@@ -863,7 +795,7 @@ test("cartão dentro do app com dias pagos: guarda o cartão agora e a 1ª cobra
     await aviso("setup_intent.succeeded", structuredClone(cartoesSalvos.get(d.id)));
     assert.equal(assinaturasCriadas.length, criadasAntes + 1);
   } finally {
-    definirStripeDoCofre(null);
+    delete process.env.STRIPE_PUBLISHABLE_KEY;
   }
 });
 
