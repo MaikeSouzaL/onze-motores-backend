@@ -15,6 +15,8 @@ delete process.env.AUTH_ACEITAR_LEGADO;
 delete process.env.AUTH_ADMIN_LEGADO;
 // Controle de acesso do painel desligado (vale o User.role); o teste dele liga com um dono inventado.
 process.env.PAINEL_DONO_EMAIL = "";
+// Nunca chamar a IA de verdade nos testes (o teste da leitura por foto troca a chamada por uma falsa).
+process.env.DEEPSEEK_API_KEY = "";
 // Nunca usar credenciais reais de Drive nos testes
 for (const k of [
   "GOOGLE_CLIENT_EMAIL", "GOOGLE_PRIVATE_KEY", "GOOGLE_DRIVE_CLIENT_EMAIL", "GOOGLE_DRIVE_PRIVATE_KEY",

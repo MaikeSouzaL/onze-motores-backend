@@ -22,6 +22,7 @@ import { armazenamentoLocal, lerArquivoLocal } from "./services/armazenamento.se
 function limiteJson(req) {
   const url = req.originalUrl || "";
   if (url.startsWith("/api/v2/arquivos")) return "22mb"; // 15 MB de PDF em base64 + folga
+  if (url.startsWith("/api/v2/motores/ler-anotacao")) return "12mb"; // foto de 8 MB em base64 + folga
   if (url.startsWith("/api/v2/")) return "1mb";
   return process.env.JSON_LIMITE_LEGADO || "25mb";
 }

@@ -18,6 +18,7 @@ import {
   atualizarMotor,
   excluirMotor,
 } from "../../controllers/v2/motores.js";
+import { lerAnotacaoMotor } from "../../controllers/v2/leituraMotor.js";
 import { listarAcervo, obterAcervo, pacoteAcervo, versaoDoPacote } from "../../controllers/v2/acervo.js";
 import { editarAcervoPainel, obterAcervoPainel } from "../../controllers/v2/painelAcervo.js";
 import {
@@ -87,6 +88,8 @@ router.post("/me/aceite-termos", assinc(registrarAceiteTermos));
 
 router.get("/motores", assinc(listarMotores));
 router.post("/motores", assinc(criarMotor));
+// Cadastrar motor pela foto da anotação (IA): devolve os campos lidos, não grava.
+router.post("/motores/ler-anotacao", limitarTaxa({ nome: "lernota", max: 10 }), assinc(lerAnotacaoMotor));
 router.get("/motores/:id", assinc(obterMotor));
 router.put("/motores/:id", assinc(atualizarMotor));
 router.delete("/motores/:id", assinc(excluirMotor));

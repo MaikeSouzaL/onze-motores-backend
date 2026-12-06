@@ -23,13 +23,27 @@ export async function usarRecurso(req, res) {
   }
 
   const limite = estado.porDia;
-  const filtro = { uid: req.user.uid, dia: diaDeHoje(), recurso: chave };
-  const respostaOk = (doc, jaContado = false) =>
-    res.status(200).json({ success: true, ok: true, modo: "limite", limite, usados: doc?.total ?? 0, ...(jaContado ? { jaContado: true } : {}) });
+  const r = await contarUsoDoDia({ uid: req.user.uid, chave, limite, item });
+  if (r.ok) return res.status(200).json({ success: true, ok: true, modo: "limite", limite, usados: r.usados, ...(r.jaContado ? { jaContado: true } : {}) });
+  return res.status(403).json({
+    success: false,
+    codigo: "LIMITE_DIARIO",
+    recurso: chave,
+    limite,
+    usados: r.usados,
+    message: "O limite de hoje do plano gratuito acabou.",
+  });
+}
 
+/**
+ * Conta um uso de hoje da função, sem passar do limite (de forma atômica).
+ * O `item` já contado no dia não conta de novo. Devolve { ok, usados, jaContado? }; ok false quando o limite acabou.
+ */
+export async function contarUsoDoDia({ uid, chave, limite, item = "" }) {
+  const filtro = { uid, dia: diaDeHoje(), recurso: chave };
   if (item) {
     const ja = await UsoDiario.findOne({ ...filtro, itens: item }).select("total").lean();
-    if (ja) return respostaOk(ja, true);
+    if (ja) return { ok: true, usados: ja.total ?? 0, jaContado: true };
   }
 
   const condicao = { ...filtro, total: { $lt: limite } };
@@ -42,15 +56,13 @@ export async function usarRecurso(req, res) {
     if (e?.code !== 11000) throw e;
     doc = await UsoDiario.findOneAndUpdate(condicao, mudanca, { new: true }).lean();
   }
-  if (doc) return respostaOk(doc);
+  if (doc) return { ok: true, usados: doc.total ?? 0 };
 
   const atual = await UsoDiario.findOne(filtro).select("total").lean();
-  return res.status(403).json({
-    success: false,
-    codigo: "LIMITE_DIARIO",
-    recurso: chave,
-    limite,
-    usados: atual?.total ?? limite,
-    message: "O limite de hoje do plano gratuito acabou.",
-  });
+  return { ok: false, usados: atual?.total ?? limite };
+}
+
+/** Devolve um uso de hoje (a função falhou por culpa do servidor e a pessoa não deve perder o acesso do dia). */
+export async function devolverUsoDoDia({ uid, chave }) {
+  await UsoDiario.updateOne({ uid, dia: diaDeHoje(), recurso: chave, total: { $gt: 0 } }, { $inc: { total: -1 } });
 }
