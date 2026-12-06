@@ -15,7 +15,7 @@ import { avisarSeSemProjetoFirebase, getAuthModo } from "./config/auth.js";
 import paginasPublicas from "./routes/paginasPublicas.js";
 import { receberAvisoAdmob } from "./controllers/anuncioPremiado.controller.js";
 import { retornoOauthAdmob } from "./controllers/v2/painel.js";
-import painelAdmin from "./routes/painelAdmin.js";
+import painelAdmin, { painelAdminNovo } from "./routes/painelAdmin.js";
 import { armazenamentoLocal, lerArquivoLocal } from "./services/armazenamento.service.js";
 
 /** Limite do corpo JSON por rota. Termos/fotos legados usam base64 (padrão 25 MB). */
@@ -85,6 +85,8 @@ export function buildApp() {
 
   // Painel admin na web (arquivos estáticos; os dados vêm da API, que confere o admin em cada chamada).
   app.use("/painel-admin", painelAdmin);
+  // O painel novo (React), ao lado do antigo até o dono aprovar a troca.
+  app.use("/painel-admin-novo", painelAdminNovo);
 
   app.use("/api", guardaEntrada, authContext, routes);
 

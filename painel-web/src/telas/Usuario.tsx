@@ -1,0 +1,228 @@
+/** Um usuário: plano, cobrança, motores, pedidos de ficha, uso de hoje e concessão manual de plano (ADM-04 do app). */
+import * as React from 'react';
+import { ClipboardList, Gift, RotateCcw, Sparkles } from 'lucide-react';
+import { lerUsuario, definirAssinatura } from '@/lib/api';
+import { dataBR, descricaoLonga, horaBR, mensagemDeErro, nomeDoUsuario, numero, plural, quando, situacaoDoPedido, TEXTO_PEDIDO, type UsuarioLista } from '@/lib/util';
+import { tituloDoRecurso } from '@/lib/recursos';
+import { useCarregar } from '@/lib/usarDados';
+import { useRoteador } from '@/roteador';
+import { Botao } from '@/components/ui/botao';
+import { Bloco } from '@/components/ui/cartao';
+import { Avatar, Dados, Esqueleto, FalhaAoCarregar, Vazio } from '@/components/ui/diversos';
+import { Selo } from '@/components/ui/selo';
+import { ItemLista, ListaSimples } from '@/components/ui/tabela';
+import { Cabecalho, Grade, Rodape } from '@/components/pagina';
+import { Ranking } from '@/components/graficos';
+import { OpcaoGrande } from '@/components/opcoes';
+import { abrirDialogo, avisar, confirmar } from '@/components/dialogos';
+import { ErroApi } from '@/lib/api';
+
+const DIA = 24 * 60 * 60 * 1000;
+
+/** Cortesia: libera o plano sem cobrança (o mesmo do app). */
+const CONCESSOES = [
+  { chave: 'teste7', titulo: 'Teste de 7 dias', texto: 'Libera os recursos pagos por 7 dias.', corpo: { status: 'active', plan: null }, dias: 7 },
+  { chave: 'mensal', titulo: 'Plano mensal por 30 dias', texto: 'Cortesia, sem cobrança.', corpo: { status: 'active', plan: 'monthly' }, dias: 30 },
+  { chave: 'anual', titulo: 'Plano anual por 365 dias', texto: 'Cortesia, sem cobrança.', corpo: { status: 'active', plan: 'annual' }, dias: 365 },
+] as const;
+
+const COBRANCA: Record<string, string> = { google_play: 'Google Play', stripe: 'Stripe', cortesia: 'Cortesia do admin (sem cobrança)' };
+const ESTADO_PLAY: Record<string, string> = {
+  SUBSCRIPTION_STATE_ACTIVE: 'Ativa',
+  SUBSCRIPTION_STATE_CANCELED: 'Cancelada (acesso até o fim do período)',
+  SUBSCRIPTION_STATE_IN_GRACE_PERIOD: 'Em carência (pagamento com problema)',
+  SUBSCRIPTION_STATE_ON_HOLD: 'Suspensa (pagamento recusado)',
+  SUBSCRIPTION_STATE_PAUSED: 'Pausada',
+  SUBSCRIPTION_STATE_EXPIRED: 'Vencida',
+  SUBSCRIPTION_STATE_PENDING: 'Aguardando pagamento',
+};
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Detalhe = any;
+
+/** O usuário no formato das regras de plano (o mesmo da lista). */
+const comoLista = (d: Detalhe): UsuarioLista => ({ ...d.usuario, status: d.assinatura?.status ?? 'free', plan: d.assinatura?.plan ?? null, endDate: d.assinatura?.endDate ?? undefined });
+
+function avisoDaLoja(d: Detalhe) {
+  const cobranca = d.assinatura?.cobranca;
+  if (cobranca === 'google_play') return ' A assinatura na Google Play continua lá: cancelar ou reembolsar só pela Play Console.';
+  if (d.assinatura?.stripe) return ' Se houver assinatura no Stripe, ela continua lá e precisa ser cancelada pelo painel do Stripe.';
+  return '';
+}
+
+export default function Usuario() {
+  const { rota, ir } = useRoteador();
+  const uid = rota.param ?? '';
+  const [aplicando, setAplicando] = React.useState(false);
+  const {
+    dados: d,
+    erro,
+    carregar,
+  } = useCarregar<Detalhe>(async () => {
+    try {
+      return await lerUsuario(uid);
+    } catch (e) {
+      if ((e as ErroApi)?.status === 404) throw new ErroApi('Usuário não encontrado.', { status: 404 });
+      throw e;
+    }
+  });
+
+  async function aplicar(corpo: Record<string, unknown>, texto: string) {
+    setAplicando(true);
+    try {
+      await definirAssinatura(uid, corpo);
+      avisar(texto);
+      await carregar();
+      return true;
+    } catch (e) {
+      avisar(mensagemDeErro(e, 'Não foi possível alterar o plano. Nada foi mudado.'), { erro: true });
+      return false;
+    } finally {
+      setAplicando(false);
+    }
+  }
+
+  /** Diálogo de concessão com as três opções; cada uma pede confirmação com a data de fim. */
+  async function abrirConcessao() {
+    const nome = nomeDoUsuario(d.usuario);
+    const chave = await abrirDialogo<string>({
+      titulo: 'Conceder plano',
+      descricao: `Escolha o que ${nome} recebe. Nenhuma opção cria cobrança.`,
+      corpo: (fechar) => (
+        <div className="grid gap-2">
+          {CONCESSOES.map((c) => (
+            <OpcaoGrande key={c.chave} titulo={c.titulo} texto={c.texto} aoEscolher={() => fechar(c.chave)} />
+          ))}
+        </div>
+      ),
+      botoes: [{ texto: 'Cancelar', valor: null }],
+    });
+    const escolhida = CONCESSOES.find((c) => c.chave === chave);
+    if (!escolhida) return;
+    const fim = new Date(Date.now() + escolhida.dias * DIA);
+    const ok = await confirmar({
+      titulo: `${escolhida.titulo}?`,
+      texto: `${nome} ficará com acesso até ${dataBR(fim)}. Isto não cria cobrança.${avisoDaLoja(d)}`,
+      ok: 'Conceder',
+      cancelar: 'Voltar',
+    });
+    if (!ok) return;
+    await aplicar({ ...escolhida.corpo, endDate: fim.toISOString() }, 'Plano concedido.');
+  }
+
+  async function voltarAoGratuito() {
+    const nome = nomeDoUsuario(d.usuario);
+    const ok = await confirmar({
+      titulo: 'Voltar para o plano gratuito?',
+      texto: `${nome} perde os recursos pagos agora.${avisoDaLoja(d)}`,
+      ok: 'Voltar ao gratuito',
+      cancelar: 'Manter',
+      perigo: true,
+    });
+    if (!ok) return;
+    await aplicar({ status: 'free', plan: null }, 'Usuário no plano gratuito.');
+  }
+
+  if (!d)
+    return (
+      <>
+        <Cabecalho migalha={[{ texto: 'Usuários', href: '#/usuarios' }, { texto: 'Usuário' }]} titulo="Usuário" />
+        {erro ? <FalhaAoCarregar mensagem={erro} tentar={carregar} /> : <Esqueleto linhas={8} />}
+      </>
+    );
+
+  const u = comoLista(d);
+  const nome = nomeDoUsuario(d.usuario);
+  const a = d.assinatura;
+  const pedidos: any[] = d.pedidos ?? [];
+  const pendentes = pedidos.filter((p) => situacaoDoPedido(p.status) === 'aguardando').length;
+
+  return (
+    <div className="animate-subir">
+      <Cabecalho
+        migalha={[{ texto: 'Usuários', href: '#/usuarios' }, { texto: nome }]}
+        titulo={
+          <span className="flex min-w-0 items-center gap-3.5">
+            <Avatar nome={nome} foto={d.usuario.photoUrl} grande />
+            <span className="min-w-0 break-words">{nome}</span>
+          </span>
+        }
+        texto={d.usuario.email ?? undefined}
+        acoes={
+          d.usuario.isAdmin ? (
+            <Selo forte>Administrador</Selo>
+          ) : (
+            <>
+              {d.situacao !== 'gratis' ? (
+                <Botao tipo="perigo" icone={<RotateCcw />} disabled={aplicando} onClick={voltarAoGratuito}>
+                  Voltar para o plano gratuito
+                </Botao>
+              ) : null}
+              <Botao tipo="primario" icone={<Gift />} carregando={aplicando} onClick={abrirConcessao}>
+                Conceder plano
+              </Botao>
+            </>
+          )
+        }
+      />
+      <Grade>
+        <Bloco titulo="Plano" corpo={false}>
+          <Dados
+            className="py-1"
+            linhas={[
+              ['Situação', descricaoLonga(u)],
+              ['Papel', d.usuario.isAdmin ? 'Administrador' : 'Usuário'],
+              ['Cobrança', a?.cobranca ? COBRANCA[a.cobranca] : 'Nenhuma'],
+              a?.googlePlay ? ['Na Google Play', `${ESTADO_PLAY[a.googlePlay.estado] ?? a.googlePlay.estado ?? '—'}${a.googlePlay.autoRenewing === false ? ' · sem renovação automática' : ''}`] : null,
+              a?.googlePlay?.productId ? ['Produto da Play', <code>{a.googlePlay.productId}</code>] : null,
+              ['Assinatura no Stripe', a?.stripe ? 'Sim' : 'Não'],
+              a?.startDate ? ['Início', dataBR(a.startDate)] : null,
+              a?.endDate ? [d.situacao === 'pago' ? 'Renova ou vence em' : 'Acesso até', dataBR(a.endDate)] : null,
+              ['Teste grátis', a?.trial?.isTrial ? `Em teste até ${dataBR(a.trial.trialEndDate)}` : a?.trial?.trialUsed ? 'Já usou' : 'Ainda não usou'],
+            ]}
+          />
+        </Bloco>
+        <Bloco titulo="Conta" corpo={false}>
+          <Dados
+            className="py-1"
+            linhas={[
+              ['Cadastro', d.usuario.createdAt ? `${dataBR(d.usuario.createdAt)} às ${horaBR(d.usuario.createdAt)}` : null],
+              ['Conta ativa', d.usuario.active ? 'Sim' : 'Não'],
+              ['Aceite dos termos', d.usuario.aceiteTermos?.em ? `${dataBR(d.usuario.aceiteTermos.em)}${d.usuario.aceiteTermos.versao ? ` · versão ${d.usuario.aceiteTermos.versao}` : ''}` : null],
+              ['Motores cadastrados', d.motores > 0 ? <a href={`#/motores?uid=${encodeURIComponent(uid)}`}>{numero(d.motores)}</a> : '0'],
+              ['Anúncios premiados hoje', numero(d.premiadosHoje)],
+              ['ID', <code className="text-xs break-all">{uid}</code>],
+            ]}
+          />
+        </Bloco>
+      </Grade>
+      <Grade className="mt-4">
+        <Bloco titulo="Pedidos de ficha" sub={pendentes > 0 ? `${plural(pendentes, 'pedido aguardando', 'pedidos aguardando')} resposta` : plural(pedidos.length, 'pedido', 'pedidos')} corpo={false}>
+          {pedidos.length ? (
+            <ListaSimples>
+              {pedidos.map((p) => {
+                const sit = situacaoDoPedido(p.status);
+                return (
+                  <ItemLista key={p._id} aoAbrir={() => ir(`pedido/${encodeURIComponent(p._id)}`)} direita={<Selo forte={sit === 'aguardando'}>{TEXTO_PEDIDO[sit]}</Selo>}>
+                    <div className="truncate text-texto">{String(p.motorDados?.modelo || 'Pedido sem modelo')}</div>
+                    <div className="text-[13px] text-mudo">{quando(p.createdAt)}</div>
+                  </ItemLista>
+                );
+              })}
+            </ListaSimples>
+          ) : (
+            <Vazio icone={<ClipboardList />} titulo="Sem pedidos" texto="Este usuário ainda não fez pedidos." />
+          )}
+        </Bloco>
+        <Bloco titulo="Uso hoje" sub="Funções contadas para quem não paga" corpo={false}>
+          {d.usoHoje?.length ? (
+            <Ranking itens={d.usoHoje.map((x: { recurso: string; total: number }) => ({ rotulo: tituloDoRecurso(x.recurso), valor: x.total }))} />
+          ) : (
+            <Vazio icone={<Sparkles />} titulo="Nada contado hoje" texto="Quem assina, está no teste ou é admin não tem uso contado." />
+          )}
+        </Bloco>
+      </Grade>
+      {d.usuario.isAdmin ? null : <Rodape>Mudar papel, bloquear acesso e abrir no Stripe ainda não existem no servidor.</Rodape>}
+    </div>
+  );
+}

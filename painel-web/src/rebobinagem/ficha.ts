@@ -1,0 +1,466 @@
+/**
+ * Cálculo pela ficha anotada: o técnico informa passos, espiras e fio; a biblioteca
+ * monta o enrolamento, confere e devolve tudo o que os desenhos precisam.
+ * Porte de `calcFicha` (HTML:1010-1071) e `calcConv` (HTML:1074-1079).
+ */
+import { AWG_MAX, AWG_MIN, awgMaisProximo, diametroIsolado, escolherFio, fioAwg, rendimentoFp, ranhuraUtil } from './awg';
+import { conferirIrregular, fatorEnrolamento, layoutMonoSpans, layoutTri, ramosEquilibrados } from './enrolamento';
+import {
+  Aviso,
+  Bobina,
+  CamadaFicha,
+  ErroCalculo,
+  Fio,
+  Ligacao,
+  Partida,
+  Rede,
+  ResultadoEnrolamento,
+  TipoEnrolamento,
+} from './tipos';
+import { mdc, nf } from './util';
+
+/** Entrada de `calcularFicha`: todos os números já convertidos (veja `fichaParaEntrada`). */
+export interface FichaEntrada {
+  nome?: string;
+  obs?: string;
+  /** Texto do capacitor. */
+  cap?: string;
+  /** Link de vídeo (http/https) opcional. */
+  vid?: string;
+  tipo: 'mono' | 'tri';
+  ranhuras: number;
+  polos: number;
+  /** Tensão de linha de cálculo (V). */
+  tensao: number;
+  frequencia: number;
+  /** Potência em kW (cv × 0,7355). 0 = não informada. */
+  potenciaKW: number;
+  /** Corrente de placa (A). 0 = não informada. */
+  corrente: number;
+  /** Diâmetro interno e pacote (mm); 0 = não informados. */
+  diametro: number;
+  pacote: number;
+  /** Medidas da ranhura (mm): fundo, boca, profundidade. */
+  ranhuraFundo: number;
+  ranhuraBoca: number;
+  ranhuraAltura: number;
+  /* monofásico */
+  passosPrincipal: number[];
+  espirasPrincipal: number[];
+  awgPrincipal: number;
+  fiosPrincipal: number;
+  passosAux: number[];
+  espirasAux: number[];
+  awgAux: number;
+  fiosAux: number;
+  partida: Partida;
+  bivolt: boolean;
+  rede: Rede;
+  /** Número de cabos de saída do mono: 6, 4 ou 2. */
+  saida: number;
+  /* trifásico */
+  /** Passos sem repetição, em ordem decrescente (já convertidos de "1:x" para x-1). */
+  passosTri: number[];
+  espirasTri: number;
+  awgTri: number;
+  fiosTri: number;
+  camada: CamadaFicha;
+  ramos: number;
+  ligacao: Ligacao;
+  /** 3, 6, 9, 90 (9 pontas em triângulo) ou 12. */
+  pontas: number;
+}
+
+export interface ResultadoFicha extends ResultadoEnrolamento {
+  origem: 'ficha';
+  nome: string;
+  obs: string;
+  video: string;
+  capacitor: string;
+}
+
+function falha(codigo: string, erro: string): ErroCalculo {
+  return { ok: false, codigo, erro };
+}
+
+function mk(n: number, k: number): Fio | null {
+  const w = fioAwg(n);
+  return w ? { fios: k, awg: n, diametro: w.diametro, area: k * w.area, alternativas: [] } : null;
+}
+
+interface ItemZip {
+  passo: number;
+  espiras: number;
+}
+
+/** Ordena por passo decrescente, de forma estável. */
+function porPassoDecrescente(l: ItemZip[]): ItemZip[] {
+  return l
+    .map((x, i) => ({ x, i }))
+    .sort((u, v) => v.x.passo - u.x.passo || u.i - v.i)
+    .map((o) => o.x);
+}
+
+function emparelhar(sp: number[], es: number[], nome: string): { lista: ItemZip[] } | ErroCalculo {
+  if (!sp.length) return falha('faltam_passos', 'Informe os passos do ' + nome + ', por exemplo 1:9, 1:7, 1:5.');
+  if (!es.length) return falha('faltam_espiras', 'Informe as espiras de cada bobina do ' + nome + '.');
+  if (es.some((x) => !(x > 0)) || (es.length !== 1 && es.length !== sp.length)) {
+    return falha(
+      'bobinas_incompletas',
+      'Preencha o passo e as espiras de todas as bobinas do ' + nome + '. O passo é o número depois do “1:”, e tem que ser 2 ou mais.',
+    );
+  }
+  return { lista: porPassoDecrescente(sp.map((s, i) => ({ passo: s, espiras: es.length === 1 ? es[0] : es[i] }))) };
+}
+
+const passoTexto = (s: number): string => '1:' + (s + 1);
+
+function passosDoPrincipalFase0(bobinas: Bobina[], grupoDe: (b: Bobina) => boolean): number[] {
+  const set: number[] = [];
+  bobinas.forEach((c) => {
+    if (grupoDe(c) && set.indexOf(c.passo) < 0) set.push(c.passo);
+  });
+  return set.sort((u, v) => v - u);
+}
+
+/** Calcula o enrolamento a partir da ficha anotada. Nunca lança exceção. */
+export function calcularFicha(F: FichaEntrada): ResultadoFicha | ErroCalculo {
+  const mono = F.tipo === 'mono';
+  const p2 = F.polos;
+  const p = p2 / 2;
+  const Z = F.ranhuras;
+  const avisos: Aviso[] = [];
+  const av = (codigo: string, texto: string): void => {
+    avisos.push({ codigo, texto });
+  };
+  if (!(Z > 0 && F.tensao > 0)) return falha('faltam_dados_basicos', 'Preencha pelo menos ranhuras, polos e tensão.');
+  // Guardas que o formulário do protótipo garantia pela interface:
+  if (!(p2 >= 2) || p2 % 2 !== 0 || Math.floor(p2) !== p2 || Math.floor(Z) !== Z || !(F.frequencia > 0)) {
+    return falha('faltam_dados_basicos', 'Preencha pelo menos ranhuras, polos e tensão.');
+  }
+
+  let lay: { bobinas: Bobina[]; grupos: { fase: number; sinal: 1 | -1; bobinas: number[] }[] };
+  let tipo: TipoEnrolamento = 'mono';
+  let a: number;
+  let y = 0;
+  let lig: Ligacao | null = null;
+  let pontas = 6;
+  let p9d = false;
+  let N: number;
+  let condRanhura: number;
+  let nc = 0;
+  let nm = 0;
+  let na = 0;
+  let ts = 0;
+  let desl = 0;
+  let graus = 0;
+  let imb = false;
+
+  if (mono) {
+    const m = emparelhar(F.passosPrincipal, F.espirasPrincipal, 'principal');
+    if ('ok' in m) return m;
+    const au = emparelhar(F.passosAux, F.espirasAux, 'auxiliar');
+    if ('ok' in au) return au;
+    const l = layoutMonoSpans(
+      Z,
+      p2,
+      m.lista.map((c) => c.passo),
+      au.lista.map((c) => c.passo),
+    );
+    if ('erro' in l) return l;
+    l.grupos.forEach((g) =>
+      g.bobinas.forEach((ci, j) => {
+        const c = l.bobinas[ci];
+        const t = (g.fase ? au : m).lista[j].espiras;
+        c.espiras = t;
+        c.peso = t;
+      }),
+    );
+    lay = l;
+    nm = l.nm;
+    na = l.na;
+    ts = l.ts;
+    desl = l.deslocamento;
+    graus = l.graus;
+    imb = !!l.imbricadoPrincipal;
+    a = F.bivolt && F.partida !== 'rev' && F.saida !== 2 ? 2 : 1;
+    N = (m.lista.reduce((x, c) => x + c.espiras, 0) * p2) / a;
+    condRanhura = m.lista[0].espiras;
+    if (Math.abs(l.graus - 90) > 1) {
+      av(
+        'aux_fora_90',
+        'Com esses passos o auxiliar fica a ' + nf(l.graus) + '° elétricos do principal, não a 90°. É normal quando o número de ranhuras por polo é ímpar e os passos são iguais.',
+      );
+    }
+  } else {
+    if (Z % 3 !== 0) return falha('z_nao_div_3', 'O número de ranhuras de um trifásico tem que dividir por 3. Confira a contagem.');
+    const q = Z / (6 * p);
+    const qi = Math.abs(q - Math.round(q)) < 1e-9;
+    const qr = Math.round(q);
+    const irr = (Z / mdc(Z, p)) % 3 !== 0 && Math.abs(Z / (2 * p) - Math.round(Z / (2 * p))) < 1e-9;
+    if ((Z / mdc(Z, p)) % 3 !== 0 && !irr) {
+      return falha('tres_fases_impossivel', 'Com ' + Z + ' ranhuras e ' + p2 + ' polos não dá para montar três fases iguais. Confira ranhuras e polos.');
+    }
+    if (!(F.espirasTri > 0)) return falha('faltam_espiras_bobina', 'Informe as espiras por bobina.');
+    const us = F.passosTri;
+    const tsl = Z / p2;
+    const auto: TipoEnrolamento = qi ? (qr % 2 === 0 ? 'polos' : 'conc') : 'dupla';
+    const so = (l: { bobinas: Bobina[] }): number[] => passosDoPrincipalFase0(l.bobinas, (c) => c.fase === 0);
+    y = us.length ? us[0] : Math.max(1, Math.round((tsl * 5) / 6));
+    if (y > Math.floor(tsl)) y = Math.max(1, Math.floor(tsl));
+    let t: TipoEnrolamento | CamadaFicha = F.camada;
+    if (t === 'auto') {
+      t = auto;
+      if (t !== 'dupla' && us.length === 1 && so(layoutTri(Z, p, t, y, irr)).join() !== us.join()) {
+        t =
+          qi && so(layoutTri(Z, p, 'imb', y, irr)).join() === us.join()
+            ? 'imb'
+            : qi && so(layoutTri(Z, p, 'imbc', y, irr)).join() === us.join()
+              ? 'imbc'
+              : 'dupla';
+      }
+    }
+    if (t === 'polos' && !(qi && qr % 2 === 0)) {
+      av('camada_unica_polos', 'Camada única por polos não fecha com essa combinação. Usei outro tipo.');
+      t = qi ? 'conc' : 'dupla';
+    }
+    if (t === 'conc' && !qi) {
+      av('conc_fracionario', 'Com ranhuras por polo e fase fracionárias só dá camada dupla.');
+      t = 'dupla';
+    }
+    const l = layoutTri(Z, p, t, y, irr);
+    tipo = l.tipo || (t as TipoEnrolamento);
+    lay = l;
+    const cnt = [0, 1, 2].map((h) => l.bobinas.filter((c) => c.fase === h).length);
+    if (cnt[0] !== cnt[1] || cnt[1] !== cnt[2]) return falha('fases_nao_fecham', 'A distribuição das fases não fecha por igual com essa combinação de ranhuras e polos.');
+    if (us.length && tipo !== 'dupla' && so(l).join() !== us.join()) {
+      av(
+        'passos_nao_batem',
+        'Os passos da ficha (' + us.map(passoTexto).join(', ') + ') não batem com esse tipo de enrolamento, que dá ' + so(l).map(passoTexto).join(', ') +
+          '. Desenhei com os passos do tipo; confira a anotação ou troque o tipo de enrolamento.',
+      );
+    }
+    if (irr) {
+      const im = conferirIrregular(l, Z, p, p2);
+      if ('erro' in im) return im.erro;
+      av('irregular', im.aviso);
+    }
+    nc = F.espirasTri;
+    l.bobinas.forEach((c) => {
+      c.espiras = nc;
+    });
+    const gp = l.grupos.filter((g) => g.fase === 0).length;
+    pontas = F.pontas;
+    if (pontas === 90) {
+      pontas = 9;
+      p9d = true;
+    }
+    lig = pontas === 12 || p9d ? 'D' : pontas === 9 ? 'Y' : F.ligacao;
+    a = pontas > 6 ? 2 : F.ramos;
+    if (gp % a !== 0) {
+      av('ramos_nao_dividem', 'Com ' + gp + ' grupos por fase não dá para dividir em ' + a + ' ramos iguais. Desenhei com 1 ramo e 6 pontas.');
+      a = 1;
+      pontas = 6;
+      p9d = false;
+      lig = F.ligacao;
+    } else if (a > 1 && !ramosEquilibrados(l, a, Z, p)) {
+      av(
+        'ramos_desequilibrados',
+        'Com esse enrolamento, ' + a + ' ramos em paralelo ficariam com tensões diferentes e haveria corrente circulando entre eles. Desenhei com 1 ramo' +
+          (pontas > 6 ? ' e 6 pontas' : '') + '; confira a anotação.',
+      );
+      a = 1;
+      if (pontas > 6) pontas = 6;
+      p9d = false;
+      lig = F.ligacao;
+    }
+    N = (nc * l.bobinas.filter((c) => c.fase === 0).length) / a;
+    condRanhura = tipo === 'dupla' ? 2 * nc : nc;
+  }
+
+  const kw = fatorEnrolamento(lay.bobinas, 0, Z, p);
+  if (!(kw > 0.2)) return falha('kw_baixo', 'Não consegui fechar o enrolamento com esses passos. Confira ranhuras, polos e passos.');
+  const Vf = mono ? F.tensao : lig === 'Y' ? F.tensao / Math.sqrt(3) : F.tensao;
+  const phi = (Vf * (mono ? 0.9 : 0.96)) / (4.44 * F.frequencia * kw * N);
+  const Bg = F.diametro > 0 && F.pacote > 0 ? (phi * p) / ((F.diametro / 1000) * (F.pacote / 1000)) : null;
+  const fio = mono ? mk(F.awgPrincipal, F.fiosPrincipal) : mk(F.awgTri, F.fiosTri);
+  if (!fio) {
+    return falha('falta_bitola', 'Informe a bitola do fio (AWG, de ' + AWG_MIN + ' a ' + AWG_MAX + ') anotada na ficha.');
+  }
+  const fioAux = mono ? mk(F.awgAux, F.fiosAux) : undefined;
+
+  const k3 = mono ? 1 : Math.sqrt(3);
+  const paraLinha = (x: number): number => (mono ? x : lig === 'D' ? x * Math.sqrt(3) : x);
+  const paraFase = (x: number): number => (mono ? x : lig === 'D' ? x / Math.sqrt(3) : x);
+  const estimar = (I: number): number => {
+    let e = { eta: 0.75, pf: 0.75 };
+    let k = 0;
+    for (let i = 0; i < 3; i++) {
+      k = (k3 * F.tensao * I * e.eta * e.pf) / 1000;
+      e = rendimentoFp(k, mono);
+    }
+    return k;
+  };
+  let IL: number;
+  let kW: number;
+  let base: 'placa' | 'potencia' | 'fio';
+  if (F.corrente > 0) {
+    IL = F.corrente;
+    base = 'placa';
+    kW = F.potenciaKW > 0 ? F.potenciaKW : estimar(IL);
+  } else if (F.potenciaKW > 0) {
+    kW = F.potenciaKW;
+    const e = rendimentoFp(kW, mono);
+    IL = (kW * 1000) / (k3 * F.tensao * e.eta * e.pf);
+    base = 'potencia';
+  } else {
+    IL = paraLinha(5.5 * fio.area * a);
+    kW = estimar(IL);
+    base = 'fio';
+  }
+  const If = paraFase(IL);
+  const Ip = If / a;
+  const J = Ip / fio.area;
+  if (base !== 'fio' && J > 7.5) {
+    av('densidade_alta', 'Com essa corrente o fio anotado trabalha a ' + nf(J, 1) + ' A/mm², acima do usual (4 a 7). Confira a bitola, o número de fios em mão e a potência.');
+  }
+  if (Bg != null && (Bg > 1.0 || Bg < 0.35)) {
+    av('inducao_fora', 'A indução no entreferro deu ' + nf(Bg, 2) + ' T, fora do usual (0,5 a 0,9 T). Confira espiras, ligação, diâmetro e pacote.');
+  }
+  let areaRanhura = 0;
+  let ranhuraUtilR: ResultadoFicha['ranhuraUtil'] = undefined;
+  let ocupacao: number | undefined;
+  if (F.ranhuraFundo > 0 && F.ranhuraBoca > 0 && F.ranhuraAltura > 0) {
+    const As = ((F.ranhuraFundo + F.ranhuraBoca) / 2) * F.ranhuraAltura;
+    const Su = ranhuraUtil({ sb: F.ranhuraFundo, st: F.ranhuraBoca, sh: F.ranhuraAltura, tiso: 0 }, As);
+    const sq = (w: Fio | null | undefined): number => (w ? w.fios * diametroIsolado(w.diametro) * diametroIsolado(w.diametro) : 0);
+    let occ: number;
+    const util = (Su as NonNullable<typeof Su>).util;
+    if (mono) {
+      const mT = new Array<number>(Z).fill(0);
+      const aT = new Array<number>(Z).fill(0);
+      lay.bobinas.forEach((c) => {
+        const t = c.fase ? aT : mT;
+        t[c.a % Z] += c.espiras as number;
+        t[c.b % Z] += c.espiras as number;
+      });
+      let mx = 0;
+      for (let s = 0; s < Z; s++) mx = Math.max(mx, mT[s] * sq(fio) + aT[s] * sq(fioAux));
+      occ = mx / util;
+    } else occ = (condRanhura * sq(fio)) / util;
+    areaRanhura = As;
+    ranhuraUtilR = Su;
+    ocupacao = occ;
+    if (occ > 0.8) {
+      av('canal_nao_cabe', 'Com esse fio e essas espiras o canal fica ' + nf(occ * 100) + ' % ocupado: não cabe. Use fio mais fino (com mais fios em mão, para manter o cobre) ou confira as medidas do canal.');
+    } else if (occ > 0.78) {
+      av('canal_apertado', 'Canal apertado: ' + nf(occ * 100) + ' % ocupado. Entra com capricho e isolante fino; bem justo, o motor ventila pior e esquenta mais.');
+    }
+  }
+  const video = /^https?:\/\/[^\s<>"']+$/i.test(F.vid || '') && (F.vid as string).length <= 300 ? (F.vid as string) : '';
+
+  const R: ResultadoFicha = {
+    ok: true,
+    mono,
+    tipo,
+    ramos: a,
+    Z,
+    polos: p2,
+    avisos,
+    origem: 'ficha',
+    kw,
+    bobinas: lay.bobinas,
+    grupos: lay.grupos,
+    passoY: y,
+    Vf,
+    tensao: F.tensao,
+    ligacao: lig,
+    frequencia: F.frequencia,
+    bivolt: mono && a === 2,
+    partida: F.partida,
+    pontas,
+    p9d,
+    rede: F.rede,
+    saida: F.saida,
+    N,
+    condRanhura,
+    Bg,
+    fluxo: phi,
+    Bt: null,
+    By: null,
+    areaRanhura,
+    enchimento: null,
+    nome: F.nome || '',
+    obs: F.obs || '',
+    espirasBobina: nc,
+    fio,
+    IL,
+    If,
+    Ip,
+    kW,
+    base,
+    J,
+    video,
+    capacitor: F.cap || '',
+  };
+  if (ranhuraUtilR) {
+    R.ranhuraUtil = ranhuraUtilR;
+    R.ocupacao = ocupacao;
+  }
+  if (mono) {
+    R.fioAux = fioAux;
+    R.principal = lay.grupos[0].bobinas.map((i) => lay.bobinas[i]);
+    R.auxiliar = (lay.grupos.find((g) => g.fase === 1) as { bobinas: number[] }).bobinas.map((i) => lay.bobinas[i]);
+    R.nm = nm;
+    R.na = na;
+    R.modoAux = 'ficha';
+    R.imbricado = imb;
+    R.iguais = false;
+    R.ts = ts;
+    R.deslocamento = desl;
+    R.graus = graus;
+    R.kwAux = fatorEnrolamento(lay.bobinas, 1, Z, p);
+  }
+  return R;
+}
+
+/* ---------- conversão de tensão ---------- */
+
+export interface EntradaConversao {
+  /** Espiras (por bobina ou por fase, a razão é a mesma), diâmetro do cobre (mm) e fios em mão do enrolamento atual. */
+  N1: number;
+  d1: number;
+  k1: number;
+  V1: number;
+  f1: number;
+  a1: number;
+  l1: Ligacao;
+  V2: number;
+  f2: number;
+  a2: number;
+  l2: Ligacao;
+}
+
+export interface ResultadoConversao {
+  ok: true;
+  /** Razão de espiras novas / atuais. */
+  r: number;
+  N2: number;
+  A1: number;
+  A2: number;
+  fio: Fio;
+  /** AWG mais próximo do fio atual. */
+  awgAtual: number;
+}
+
+/** Troca a tensão de um enrolamento existente (HTML:1074-1079). */
+export function calcularConversao(C: EntradaConversao): ResultadoConversao | ErroCalculo {
+  if (!(C.N1 > 0 && C.d1 > 0 && C.V1 > 0 && C.V2 > 0 && C.f1 > 0 && C.f2 > 0 && C.a1 > 0 && C.a2 > 0 && C.k1 > 0)) {
+    return falha('faltam_dados_conversao', 'Preencha espiras, diâmetro do fio e as duas tensões.');
+  }
+  const vf = (V: number, l: Ligacao): number => (l === 'Y' ? V / Math.sqrt(3) : V);
+  const r = (vf(C.V2, C.l2) / vf(C.V1, C.l1)) * (C.f1 / C.f2) * (C.a2 / C.a1);
+  const A1 = (C.k1 * Math.PI * C.d1 * C.d1) / 4;
+  const A2 = A1 / r;
+  return { ok: true, r, N2: C.N1 * r, A1, A2, fio: escolherFio(A2), awgAtual: awgMaisProximo(C.d1).awg };
+}

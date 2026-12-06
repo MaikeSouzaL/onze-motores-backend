@@ -1,0 +1,117 @@
+/** Chamadas à API. O servidor confere o papel de admin em cada rota; o painel só manda o token de quem entrou. */
+
+export class ErroApi extends Error {
+  status: number;
+  codigo: string;
+  dados: unknown;
+  semRede: boolean;
+  constructor(message: string, { status = 0, codigo = '', dados = null, semRede = false }: { status?: number; codigo?: string; dados?: unknown; semRede?: boolean } = {}) {
+    super(message);
+    this.status = status;
+    this.codigo = codigo;
+    this.dados = dados;
+    this.semRede = semRede;
+  }
+}
+
+let pegarToken: () => Promise<string | null> = async () => null;
+let aoSessaoInvalida: () => void = () => {};
+
+export function configurarApi({ token, sessaoInvalida }: { token?: () => Promise<string | null>; sessaoInvalida?: () => void }) {
+  if (token) pegarToken = token;
+  if (sessaoInvalida) aoSessaoInvalida = sessaoInvalida;
+}
+
+type Opcoes = { corpo?: unknown; params?: Record<string, unknown>; tempo?: number };
+
+async function chamar<T = any>(metodo: string, caminho: string, { corpo, params, tempo = 30000 }: Opcoes = {}): Promise<T> {
+  const url = new URL(`/api${caminho}`, location.origin);
+  for (const [k, v] of Object.entries(params ?? {})) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
+  const token = await pegarToken();
+  const controle = new AbortController();
+  const relogio = setTimeout(() => controle.abort(), tempo);
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      method: metodo,
+      headers: { Accept: 'application/json', ...(corpo !== undefined ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: corpo !== undefined ? JSON.stringify(corpo) : undefined,
+      signal: controle.signal,
+    });
+  } catch (e) {
+    throw new ErroApi((e as Error)?.name === 'AbortError' ? 'O servidor demorou para responder. Tente de novo.' : 'Sem conexão com o servidor.', { semRede: true });
+  } finally {
+    clearTimeout(relogio);
+  }
+  let dados: any = null;
+  try {
+    dados = await resp.json();
+  } catch {
+    dados = null;
+  }
+  if (!resp.ok) {
+    if (resp.status === 401) aoSessaoInvalida();
+    const msg =
+      (typeof dados?.message === 'string' && dados.message) ||
+      (typeof dados?.error === 'string' && dados.error) ||
+      (resp.status === 403 ? 'Acesso só para administradores.' : resp.status >= 500 ? 'O servidor teve um problema. Tente de novo.' : 'Não foi possível concluir.');
+    throw new ErroApi(msg, { status: resp.status, codigo: dados?.codigo ?? '', dados });
+  }
+  return dados as T;
+}
+
+export const api = {
+  get: <T = any>(c: string, params?: Record<string, unknown>, op?: Opcoes) => chamar<T>('GET', c, { ...op, params }),
+  post: <T = any>(c: string, corpo?: unknown, op?: Opcoes) => chamar<T>('POST', c, { ...op, corpo: corpo ?? {} }),
+  put: <T = any>(c: string, corpo?: unknown, op?: Opcoes) => chamar<T>('PUT', c, { ...op, corpo: corpo ?? {} }),
+  del: <T = any>(c: string, op?: Opcoes) => chamar<T>('DELETE', c, op),
+};
+
+const dados = (r: any) => r?.data;
+const lista = (r: any) => (Array.isArray(r?.data) ? r.data : []);
+
+/* ---------- o mesmo que a área admin do app usa ---------- */
+
+export const lerEu = () => api.get('/painel/eu').then(dados);
+export const lerMe = () => api.get('/v2/me');
+export const listarUsuarios = () => api.get('/admin/users').then(lista);
+export const lerConfig = () => api.get('/config').then(dados);
+/** Só os blocos enviados mudam (o servidor grava campo a campo). Devolve { data, playSync? }. */
+export const salvarConfig = (blocos: Record<string, unknown>) => api.post('/config', blocos, { tempo: 25000 });
+export const lerPlay = async () => {
+  try {
+    return dados(await api.get('/v2/admin/google-play', undefined, { tempo: 25000 }));
+  } catch (e) {
+    if ((e as ErroApi).status === 404) return null;
+    throw e;
+  }
+};
+export const enviarPrecosPlay = () => api.post('/v2/admin/google-play/sincronizar', {}, { tempo: 40000 }).then(dados);
+export const listarExclusoes = () => api.get('/v2/admin/pedidos-exclusao').then(lista);
+export const concluirExclusao = (id: string, apagarDados: boolean) => api.post(`/v2/admin/pedidos-exclusao/${encodeURIComponent(id)}/concluir`, { apagarDados }).then(dados);
+export const listarPedidos = (uid?: string) => api.get('/satellites/esquema-pedidos', uid ? { uid } : undefined).then(lista);
+export const responderPedido = (id: string, corpo: unknown) => api.put(`/satellites/esquema-pedidos/${encodeURIComponent(id)}`, corpo);
+/** Concessão manual (cortesia): não cria cobrança. */
+export const definirAssinatura = (uid: string, corpo: Record<string, unknown>) => api.post('/subscriptions/status', { uid, ...corpo });
+
+/* ---------- só do painel ---------- */
+
+export const lerResumo = () => api.get('/v2/admin/painel/resumo').then(dados);
+export const listarMotores = (params: Record<string, unknown>) => api.get('/v2/admin/painel/motores', params).then(dados);
+export const lerMotor = (id: string) => api.get(`/v2/admin/painel/motores/${encodeURIComponent(id)}`).then(dados);
+export const criarMotor = (corpo: unknown) => api.post('/v2/motores', corpo);
+export const atualizarMotor = (id: string, corpo: unknown) => api.put(`/v2/motores/${encodeURIComponent(id)}`, corpo);
+export const excluirMotor = (id: string) => api.del(`/v2/motores/${encodeURIComponent(id)}`);
+export const enviarArquivo = (corpo: unknown) => api.post('/v2/arquivos', corpo, { tempo: 60000 });
+export const lerUsuario = (uid: string) => api.get(`/v2/admin/painel/usuarios/${encodeURIComponent(uid)}`).then(dados);
+export const lerAdmob = (atualizar?: boolean) => api.get('/v2/admin/admob', atualizar ? { atualizar: 1 } : undefined, { tempo: 40000 }).then(dados);
+export const conectarAdmob = () => api.post('/v2/admin/admob/conectar').then(dados);
+export const desconectarAdmob = () => api.post('/v2/admin/admob/desconectar');
+
+/* ---------- quem entra no painel (só o dono) ---------- */
+
+export const listarAcessos = () => api.get('/painel/acessos').then(dados);
+export const adicionarAcesso = (email: string) => api.post('/painel/acessos', { email }).then(dados);
+export const liberarAcesso = (id: string) => api.post(`/painel/acessos/${encodeURIComponent(id)}/liberar`).then(dados);
+export const recusarAcesso = (id: string) => api.post(`/painel/acessos/${encodeURIComponent(id)}/recusar`).then(dados);
+export const apagarAcesso = (id: string) => api.del(`/painel/acessos/${encodeURIComponent(id)}`);

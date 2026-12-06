@@ -7,6 +7,7 @@
 import "./_suporte/ambiente-painel.js";
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
 import jwt from "jsonwebtoken";
 import mongoose from "mongoose";
 import { buildApp } from "../src/app.js";
@@ -411,4 +412,36 @@ test("arquivos do painel: página com CSP própria, config sem chave e nada fora
     assert.ok(x.status === 404 || x.status === 400, `${caminho} → ${x.status}`);
     assert.ok(!x.texto.includes('"dependencies"'), caminho);
   }
+});
+
+test("painel novo (React) em /painel-admin-novo: mesma CSP e config, assets com cache longo e nada fora da pasta", async () => {
+  const pagina = await api("GET", "/painel-admin-novo/");
+  assert.equal(pagina.status, 200);
+  assert.match(pagina.headers.get("content-type"), /text\/html/);
+  assert.equal(pagina.headers.get("cache-control"), "no-cache", "a página é conferida a cada visita");
+  assert.equal(pagina.headers.get("content-security-policy"), (await api("GET", "/painel-admin/")).headers.get("content-security-policy"));
+  assert.equal(pagina.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.doesNotMatch(pagina.texto, /<script(?![^>]*\ssrc=)[^>]*>/i, "sem script embutido (a CSP não deixa)");
+  assert.doesNotMatch(pagina.texto, /(src|href)="https?:\/\//i, "nada de CDN: tudo vem do próprio painel");
+
+  assert.equal((await api("GET", "/painel-admin-novo")).status, 200, "redireciona para a barra e abre");
+  assert.deepEqual((await api("GET", "/painel-admin-novo/config.json")).json, { firebase: null, tokenDeTeste: true });
+
+  const js = readdirSync(new URL("../painel-web/pronto/assets/", import.meta.url)).find((n) => /^index-.*\.js$/.test(n));
+  assert.ok(js, "o build do painel está no repositório");
+  const arquivo = await api("GET", `/painel-admin-novo/assets/${js}`);
+  assert.equal(arquivo.status, 200);
+  assert.match(arquivo.headers.get("cache-control"), /immutable/);
+  assert.equal((await api("GET", "/painel-admin/js/app.js")).headers.get("cache-control"), "no-cache", "o painel antigo não ganha cache longo");
+
+  for (const caminho of ["/painel-admin-novo/../package.json", "/painel-admin-novo/%2e%2e/package.json", "/painel-admin-novo/%2e%2e/src/main.tsx", "/painel-admin-novo/.env", "/painel-admin-novo/nao-existe.js"]) {
+    const x = await api("GET", caminho);
+    assert.ok(x.status === 404 || x.status === 400, `${caminho} → ${x.status}`);
+    assert.ok(!x.texto.includes('"dependencies"') && !x.texto.includes("createRoot"), caminho);
+  }
+});
+
+test("o formulário de motor do painel novo é o mesmo arquivo do antigo (o que estes testes conferem)", () => {
+  const ler = (c) => readFileSync(new URL(c, import.meta.url), "utf8").split("\r\n").join("\n");
+  assert.equal(ler("../painel-web/src/lib/motorForm.js"), ler("../painel-admin/js/motorForm.js"));
 });

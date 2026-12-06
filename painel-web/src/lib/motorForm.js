@@ -1,0 +1,424 @@
+/**
+ * Formulário de motor do painel, portado do cadastro do app (src/features/motores/cadastro/formulario.ts).
+ * Grava os mesmos campos: o subdocumento `bobinagem` e os textos antigos, para o app antigo continuar lendo.
+ * O painel não calcula o desenho (o app calcula ao abrir a ficha), então `gruposPorFase`/`bobinasPorGrupo`
+ * só ficam quando o enrolamento não mudou.
+ */
+
+export const CAMADAS = [
+  { valor: 'auto', texto: 'Automático' },
+  { valor: 'imb', texto: 'Imbricado' },
+  { valor: 'imbc', texto: 'Imbricado com polos' },
+  { valor: 'polos', texto: 'Por polos' },
+  { valor: 'conc', texto: 'Concêntrico' },
+  { valor: 'dupla', texto: 'Dupla camada' },
+];
+
+export const NOME_PARTIDA = {
+  cp: { titulo: 'Capacitor de partida', texto: 'Capacitor só na partida; sai do circuito pela chave centrífuga.' },
+  fd: { titulo: 'Fase dividida', texto: 'Sem capacitor. O auxiliar liga pela chave centrífuga.' },
+  psc: { titulo: 'Capacitor permanente', texto: 'Capacitor de trabalho sempre ligado ao auxiliar.' },
+  c2: { titulo: 'Dois capacitores', texto: 'Capacitor de partida e de trabalho.' },
+  rev: { titulo: 'Reversível', texto: 'Dois enrolamentos iguais; o sentido muda trocando a ligação.' },
+};
+
+export const POLOS = [2, 4, 6, 8, 10, 12];
+export const PONTAS = ['3', '6', '9', '12'];
+export const RAMOS = ['1', '2', '3', '4'];
+export const MAX_FOTOS_MOTOR = 6;
+export const MAX_ETIQUETAS = 30;
+export const MAX_LETRAS_ETIQUETA = 40;
+
+/** Campos que o painel muda num motor antigo (sem `bobinagem`): o enrolamento dele só existe em texto. */
+export const CAMPOS_DA_PLACA = [
+  'marca',
+  'modelo',
+  'potencia',
+  'rotacao',
+  'voltagem',
+  'frequencia',
+  'amperagem',
+  'observacoes',
+  'tags',
+  'fotoPlacaUrl',
+  'fotosMotorUrls',
+  'pdfMotorUrl',
+  'pdfMotorName',
+  'pdfMotorId',
+];
+
+/** Como limpar um campo que sumiu do formulário (a API não aceita null fora de `bobinagem`). */
+const VAZIO = { area: '', auxiliar: { passe: '', espiras: '', fio: '', capacitor: '' }, pdfMotorUrl: '', pdfMotorName: '', pdfMotorId: '' };
+
+export function numeroDe(t) {
+  const v = parseFloat(String(t ?? '').replace(',', '.'));
+  return Number.isFinite(v) ? v : 0;
+}
+
+export const apenasNumero = (t, decimal = false) => String(t ?? '').replace(decimal ? /[^0-9.,]/g : /[^0-9]/g, '');
+
+export function semUnidadeNoFim(x, unidade) {
+  return String(x ?? '')
+    .trim()
+    .replace(new RegExp(`\\s*${unidade}\\.?$`, 'i'), '')
+    .trim();
+}
+
+export function rotacaoParaCampo(x) {
+  return String(x ?? '')
+    .replace(/(\d)\.(\d{3})(?!\d)/g, '$1$2')
+    .split('/')
+    .map((g) => (g.match(/\d+/) ?? [''])[0])
+    .filter(Boolean)
+    .slice(0, 3)
+    .join('/');
+}
+
+/** Potência digitada ("5", "1,5", "1/3") em cv. */
+export function potenciaEmCv(t) {
+  const fr = String(t ?? '').match(/(\d+)\s*\/\s*(\d+)/);
+  if (fr && +fr[2] > 0) return +fr[1] / +fr[2];
+  return numeroDe(t);
+}
+
+/** Polos sugeridos pela rotação e pela frequência (2 × piso(60·f ÷ rpm)). */
+export function polosDaRotacao(rotacao, frequencia) {
+  const rpm = numeroDe(rotacao);
+  const f = numeroDe(frequencia) || 60;
+  return rpm > 0 ? Math.max(2, 2 * Math.floor((60 * f) / rpm)) : 0;
+}
+
+export function limparEtiquetas(lista) {
+  const vistas = new Set();
+  const saida = [];
+  for (const item of lista) {
+    const bruto = typeof item === 'string' ? item : item && typeof item === 'object' && typeof item.label === 'string' ? item.label : '';
+    const e = bruto.replace(/\s+/g, ' ').trim().slice(0, MAX_LETRAS_ETIQUETA);
+    const chave = e.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+    if (!e || vistas.has(chave)) continue;
+    vistas.add(chave);
+    saida.push(e);
+    if (saida.length >= MAX_ETIQUETAS) break;
+  }
+  return saida;
+}
+
+export function codificarExtras(e) {
+  const partes = [];
+  if (e.lig) partes.push(`lig=${e.lig}`);
+  if (e.ramos) partes.push(`ramos=${e.ramos}`);
+  if (e.pontas) partes.push(`pontas=${e.pontas}`);
+  if (e.partida) partes.push(`partida=${e.partida}`);
+  if (e.rede) partes.push(`rede=${e.rede}`);
+  if (e.saida) partes.push(`saida=${e.saida}`);
+  if (e.bivolt) partes.push('bivolt=1');
+  return partes.join(';').slice(0, 60);
+}
+
+export function lerExtras(s) {
+  const out = {};
+  for (const par of String(s ?? '').split(';')) {
+    const [k, v] = par.split('=');
+    if (!k || v === undefined) continue;
+    const n = Number(v);
+    if (k === 'lig' && (v === 'D' || v === 'Y')) out.lig = v;
+    else if (k === 'ramos' && n > 0) out.ramos = n;
+    else if (k === 'pontas' && n > 0) out.pontas = n;
+    else if (k === 'partida' && v in NOME_PARTIDA) out.partida = v;
+    else if (k === 'rede' && (v === 'fn' || v === 'ff')) out.rede = v;
+    else if (k === 'saida' && n > 0) out.saida = n;
+    else if (k === 'bivolt') out.bivolt = v === '1';
+  }
+  return out;
+}
+
+export function formVazio() {
+  return {
+    marca: '',
+    modelo: '',
+    potencia: '',
+    rotacao: '',
+    voltagem: '',
+    frequencia: '60',
+    fase: 'tri',
+    amperagem: '',
+    polos: '',
+    ranhuras: '',
+    diametro: '',
+    pacote: '',
+    sb: '',
+    st: '',
+    sh: '',
+    camada: 'auto',
+    passosTri: [''],
+    espirasTri: '',
+    fioTri: { k: '1', awg: '' },
+    ligacao: 'D',
+    ramos: '1',
+    pontas: '6',
+    principal: [{ x: '', e: '' }],
+    aux: [{ x: '', e: '' }],
+    fioPrincipal: { k: '1', awg: '' },
+    fioAux: { k: '1', awg: '' },
+    partida: 'cp',
+    capacitor: '',
+    rede: 'fn',
+    saida: '6',
+    bivolt: false,
+    ligacaoMono: '',
+    observacoes: '',
+    etiquetas: [],
+    etiquetaNova: '',
+    fotoPlaca: null,
+    fotos: [],
+    pdfUrl: null,
+    pdfNome: null,
+    pdfId: null,
+    acervoId: '',
+  };
+}
+
+const textoNum = (n) => (n === null || n === undefined || n === '' ? '' : String(n));
+
+/** Fio guardado → campos do formulário. Fio só em mm (cadastro antigo) fica guardado e volta igual. */
+function fioDoMotor(f) {
+  if (!f) return { k: '1', awg: '' };
+  return { k: String(Math.max(1, Math.round(f.quantidade || 1))), awg: f.awg > 0 ? String(Math.round(f.awg)) : '', mm: !(f.awg > 0) && f.mm > 0 ? f.mm : undefined };
+}
+
+/** "Ranhura: fundo 3,2 · boca 2 · altura 12 mm" → { sb, st, sh }. */
+export function lerArea(area) {
+  const m = String(area ?? '').match(/fundo\s*([^·]*?)\s*·\s*boca\s*([^·]*?)\s*·\s*altura\s*([^·]*?)\s*mm/i);
+  if (!m) return { sb: '', st: '', sh: '' };
+  const limpo = (x) => (x === '—' ? '' : x.trim());
+  return { sb: limpo(m[1]), st: limpo(m[2]), sh: limpo(m[3]) };
+}
+
+/** Motor guardado (documento cru do banco) → formulário. */
+export function formDeMotor(m) {
+  const f = formVazio();
+  const b = m.bobinagem && typeof m.bobinagem === 'object' ? m.bobinagem : null;
+  const freq = String(m.frequencia ?? '');
+  Object.assign(f, {
+    marca: m.marca ?? '',
+    modelo: m.modelo ?? '',
+    potencia: semUnidadeNoFim(m.potencia, 'cv'),
+    rotacao: rotacaoParaCampo(m.rotacao),
+    voltagem: semUnidadeNoFim(m.voltagem, 'v'),
+    frequencia: /50/.test(freq) ? '50' : '60',
+    amperagem: semUnidadeNoFim(m.amperagem, 'a'),
+    diametro: semUnidadeNoFim(m.diametro, 'mm'),
+    pacote: semUnidadeNoFim(m.pacote, 'mm'),
+    ...lerArea(m.area),
+    observacoes: m.observacoes ?? '',
+    etiquetas: limparEtiquetas(Array.isArray(m.tags) ? m.tags : []),
+    fotoPlaca: m.fotoPlacaUrl || null,
+    fotos: Array.isArray(m.fotosMotorUrls) ? m.fotosMotorUrls.filter(Boolean) : [],
+    pdfUrl: m.pdfMotorUrl || null,
+    pdfNome: m.pdfMotorName || null,
+    pdfId: m.pdfMotorId || null,
+  });
+  if (!b) {
+    f.fase = /^\s*(1|mono)/i.test(String(m.fase ?? '')) ? 'mono' : 'tri';
+    return f;
+  }
+  const mono = b.fases === 1;
+  const ex = lerExtras(b.ligacao);
+  f.fase = mono ? 'mono' : 'tri';
+  f.polos = textoNum(b.polos);
+  f.ranhuras = textoNum(b.ranhuras ?? (numeroDe(m.canal) || ''));
+  f.camada = CAMADAS.some((c) => c.valor === b.tipoEnrolamento) ? b.tipoEnrolamento : b.camadas === 'dupla' ? 'dupla' : 'auto';
+  f.acervoId = b.acervoId ?? '';
+  if (mono) {
+    const linhas = (passos, espiras) => (passos?.length ? passos.map((x, i) => ({ x: textoNum(x), e: textoNum(espiras?.[i]) })) : [{ x: '', e: '' }]);
+    f.principal = linhas(b.passos, b.espiras);
+    f.aux = linhas(b.auxiliar?.passos, b.auxiliar?.espiras);
+    f.fioPrincipal = fioDoMotor(b.fios?.[0]);
+    f.fioAux = fioDoMotor(b.auxiliar?.fios?.[0]);
+    f.capacitor = b.auxiliar?.capacitor ?? m.auxiliar?.capacitor ?? '';
+    f.partida = ex.partida ?? 'cp';
+    f.rede = ex.rede ?? 'fn';
+    f.saida = String(ex.saida ?? 6);
+    f.bivolt = !!ex.bivolt;
+    f.ligacaoMono = String(m.ligacao ?? '').trim();
+  } else {
+    f.passosTri = b.passos?.length ? b.passos.map(textoNum) : [''];
+    f.espirasTri = b.espiras?.[0] > 0 ? String(Math.round(b.espiras[0])) : '';
+    f.fioTri = fioDoMotor(b.fios?.[0]);
+    f.ligacao = ex.lig ?? 'D';
+    f.ramos = String(ex.ramos ?? 1);
+    f.pontas = String(ex.pontas ?? 6);
+  }
+  return f;
+}
+
+/** Cópia para "Duplicar": tudo menos as fotos, o PDF e a origem no acervo. */
+export function formParaDuplicar(f) {
+  return { ...f, modelo: f.modelo ? `${f.modelo} (cópia)`.slice(0, 200) : '', fotoPlaca: null, fotos: [], pdfUrl: null, pdfNome: null, pdfId: null, acervoId: '' };
+}
+
+/* ---------- validação (o erro diz o que fazer) ---------- */
+
+export function validar(f) {
+  const e = {};
+  if (!f.marca.trim() && !f.modelo.trim()) e.marca = 'Informe a marca ou o modelo para achar o motor depois.';
+  if (f.potencia.trim() && !(potenciaEmCv(f.potencia) > 0)) e.potencia = 'Use só números, por exemplo 1,5 ou 1/3.';
+  const p = numeroDe(f.polos);
+  if (f.polos.trim() && (p < 2 || p > 48 || p % 2 !== 0)) e.polos = 'Os polos são um número par, a partir de 2.';
+  const z = numeroDe(f.ranhuras);
+  if (f.ranhuras.trim() && (z < 6 || z > 400 || Math.floor(z) !== z)) e.ranhuras = 'Informe o número inteiro de ranhuras (canal), por exemplo 36.';
+  if (!e.ranhuras && p && z && f.fase === 'tri' && z % 3 !== 0) e.ranhuras = 'No trifásico as ranhuras dividem por 3. Confira a contagem no estator.';
+  const lista = f.fase === 'tri' ? f.passosTri.map((x) => ({ x })) : f.principal;
+  lista.forEach((q, i) => {
+    if (q.x.trim() && numeroDe(q.x) < 2) e[`passo${i}`] = 'O passo é o número depois do “1:”, e tem que ser 2 ou mais.';
+  });
+  if (f.fase === 'mono')
+    f.aux.forEach((q, i) => {
+      if (q.x.trim() && numeroDe(q.x) < 2) e[`aux${i}`] = 'O passo é o número depois do “1:”, e tem que ser 2 ou mais.';
+    });
+  return e;
+}
+
+/* ---------- formulário → corpo da API ---------- */
+
+const inteiros = (l) => l.map((x) => Math.round(numeroDe(x))).filter((x) => x > 0);
+
+function fioPayload(fio) {
+  const quantidade = Math.max(1, Math.min(50, Math.round(numeroDe(fio.k) || 1)));
+  if (numeroDe(fio.awg) > 0) return [{ quantidade, awg: Math.round(numeroDe(fio.awg)) }];
+  if (fio.mm > 0) return [{ quantidade, mm: fio.mm }];
+  return undefined;
+}
+
+const fioTexto = (fio) => (numeroDe(fio.awg) > 0 ? `${Math.round(numeroDe(fio.k) || 1)}×${Math.round(numeroDe(fio.awg))} AWG` : '');
+
+/** Tira as chaves undefined (o JSON também tira), para comparar antes e depois. */
+const limpo = (o) => JSON.parse(JSON.stringify(o));
+
+export function bobinagemDeForm(f, original) {
+  const mono = f.fase === 'mono';
+  const polos = Math.round(numeroDe(f.polos));
+  const ranhuras = Math.round(numeroDe(f.ranhuras));
+  const b = {
+    fases: mono ? 1 : 3,
+    polos: polos >= 2 && polos <= 48 ? polos : undefined,
+    ranhuras: ranhuras >= 1 && ranhuras <= 400 ? ranhuras : undefined,
+    camadas: !mono && f.camada === 'dupla' ? 'dupla' : 'unica',
+    tipoEnrolamento: f.camada,
+    origem: f.acervoId ? 'acervo' : 'manual',
+  };
+  if (f.acervoId) b.acervoId = f.acervoId.slice(0, 60);
+  if (mono) {
+    const p = f.principal.filter((x) => numeroDe(x.x) > 1);
+    const a = f.aux.filter((x) => numeroDe(x.x) > 1);
+    if (p.length) {
+      b.passos = inteiros(p.map((x) => x.x));
+      b.espiras = inteiros(p.map((x) => x.e));
+    }
+    b.fios = fioPayload(f.fioPrincipal);
+    b.ligacao = codificarExtras({ partida: f.partida, rede: f.rede, saida: Math.round(numeroDe(f.saida)) || 6, bivolt: f.bivolt });
+    b.auxiliar = {
+      passos: a.length ? inteiros(a.map((x) => x.x)) : undefined,
+      espiras: a.length ? inteiros(a.map((x) => x.e)) : undefined,
+      fios: fioPayload(f.fioAux),
+      capacitor: f.capacitor.trim().slice(0, 60),
+    };
+  } else {
+    const ps = inteiros(f.passosTri.filter((x) => numeroDe(x) > 1));
+    if (ps.length) b.passos = ps;
+    if (numeroDe(f.espirasTri) > 0) b.espiras = [Math.round(numeroDe(f.espirasTri))];
+    b.fios = fioPayload(f.fioTri);
+    b.ligacao = codificarExtras({ lig: f.ligacao, ramos: Math.round(numeroDe(f.ramos)) || 1, pontas: Math.round(numeroDe(f.pontas)) || 6 });
+  }
+  // Grupos e bobinas por grupo vêm do cálculo do app: só continuam valendo se o núcleo e os passos não mudaram.
+  if (original) {
+    const mesmo = ['fases', 'polos', 'ranhuras', 'camadas', 'passos'].every((k) => JSON.stringify(original[k] ?? null) === JSON.stringify(b[k] ?? null));
+    if (mesmo) {
+      if (Number.isInteger(original.gruposPorFase)) b.gruposPorFase = original.gruposPorFase;
+      if (Number.isInteger(original.bobinasPorGrupo)) b.bobinasPorGrupo = original.bobinasPorGrupo;
+    }
+  }
+  return limpo(b);
+}
+
+/** Formulário → corpo completo, como o app grava (`original` = bobinagem já guardada, ao editar). */
+export function payloadDeForm(f, original = null) {
+  const mono = f.fase === 'mono';
+  const rpm = f.rotacao.trim();
+  const pot = f.potencia.trim();
+  const p = {
+    marca: f.marca.trim(),
+    modelo: f.modelo.trim(),
+    potencia: pot ? (/[a-z]/i.test(pot) ? pot : `${pot} cv`) : '',
+    rotacao: rpm ? `${rpm} rpm` : '',
+    voltagem: f.voltagem.trim(),
+    frequencia: f.frequencia,
+    fase: mono ? '1' : '3',
+    amperagem: f.amperagem.trim(),
+    canal: f.ranhuras.trim(),
+    diametro: f.diametro.trim() ? `${f.diametro.trim()}mm` : '',
+    pacote: f.pacote.trim() ? `${f.pacote.trim()}mm` : '',
+    passe: (mono ? f.principal.map((x) => x.x) : f.passosTri).filter((x) => x.trim()).join('-'),
+    espiras: mono
+      ? f.principal
+          .map((x) => x.e)
+          .filter((x) => x.trim())
+          .join('-')
+      : f.espirasTri.trim(),
+    bitolaFio: mono ? fioTexto(f.fioPrincipal) : fioTexto(f.fioTri),
+    ligacao: mono ? f.ligacaoMono.trim().slice(0, 120) : [f.ligacao === 'Y' ? 'Estrela' : 'Triângulo', `${f.pontas} pontas`, numeroDe(f.ramos) > 1 ? 'paralelo' : ''].filter(Boolean).join(', '),
+    possuiAuxiliar: mono,
+    observacoes: f.observacoes.trim(),
+    tags: limparEtiquetas([...f.etiquetas, ...String(f.etiquetaNova ?? '').split(',')]),
+    bobinagem: bobinagemDeForm(f, original),
+  };
+  if (f.sb.trim() || f.st.trim() || f.sh.trim()) p.area = `Ranhura: fundo ${f.sb || '—'} · boca ${f.st || '—'} · altura ${f.sh || '—'} mm`;
+  if (mono) {
+    p.auxiliar = {
+      passe: f.aux
+        .map((x) => x.x)
+        .filter((x) => x.trim())
+        .join('-'),
+      espiras: f.aux
+        .map((x) => x.e)
+        .filter((x) => x.trim())
+        .join('-'),
+      fio: fioTexto(f.fioAux),
+      capacitor: f.capacitor.trim(),
+    };
+  }
+  p.fotoPlacaUrl = f.fotoPlaca ?? '';
+  p.fotosMotorUrls = f.fotos;
+  if (f.pdfUrl) {
+    p.pdfMotorUrl = f.pdfUrl;
+    p.pdfMotorName = f.pdfNome ?? '';
+    if (f.pdfId) p.pdfMotorId = f.pdfId;
+  }
+  return p;
+}
+
+/**
+ * Só o que mudou entre o formulário de quando abriu e o de agora (o PUT do motor é parcial).
+ * `soPlaca`: motor antigo, sem `bobinagem`; o enrolamento dele não sai daqui.
+ */
+export function mudancasDoMotor(inicial, atual, { original = null, soPlaca = false } = {}) {
+  const antes = payloadDeForm(inicial, original);
+  const depois = payloadDeForm(atual, original);
+  const corpo = {};
+  for (const k of new Set([...Object.keys(antes), ...Object.keys(depois)])) {
+    if (soPlaca && !CAMPOS_DA_PLACA.includes(k)) continue;
+    if (JSON.stringify(antes[k]) === JSON.stringify(depois[k])) continue;
+    corpo[k] = depois[k] !== undefined ? depois[k] : VAZIO[k];
+  }
+  return corpo;
+}
+
+/** Texto curto do enrolamento: "1:8 · 1:10 · 1:12 · 42 esp." */
+export function resumoEnrolamento(f) {
+  if (f.fase === 'tri') {
+    const ps = f.passosTri.filter((x) => x.trim()).map((x) => `1:${x}`);
+    return [ps.join(' · '), f.espirasTri ? `${f.espirasTri} esp.` : ''].filter(Boolean).join(' · ') || '';
+  }
+  const ps = f.principal.filter((x) => x.x.trim()).map((x) => `1:${x.x}`);
+  return ps.length ? `${ps.join(' · ')} (principal)` : '';
+}
