@@ -1,5 +1,6 @@
 const { execFile } = require('child_process');
 const fs = require('fs').promises;
+const { createReadStream } = require('fs');
 const path = require('path');
 const axios = require('axios');
 const cron = require('node-cron');
@@ -44,6 +45,7 @@ class BackupService {
       refreshToken: process.env.DRIVE_REFRESH_TOKEN,
       folderId: process.env.DRIVE_BACKUP_FOLDER_ID,
     };
+    this.urlEnvioDrive = 'https://www.googleapis.com/upload/drive/v3/files';
 
     // Configurações do MongoDB
     this.mongoConfig = {
@@ -159,9 +161,7 @@ class BackupService {
       const accessToken = await this.getAccessToken();
       const { folderId } = this.driveConfig;
 
-      // Ler arquivo
-      const fileContent = await fs.readFile(filePath);
-      const fileSize = fileContent.length;
+      const { size: fileSize } = await fs.stat(filePath);
 
       console.log(`📤 Tamanho do arquivo: ${(fileSize / 1024 / 1024).toFixed(2)} MB`);
 
@@ -172,36 +172,30 @@ class BackupService {
         description: `Backup automático do MongoDB - ${new Date().toLocaleString('pt-BR')}`,
       };
 
-      // Criar boundary para multipart
-      const boundary = '-------314159265358979323846';
-      const delimiter = `\r\n--${boundary}\r\n`;
-      const closeDelimiter = `\r\n--${boundary}--`;
+      // Envio retomável em duas etapas: o arquivo vai do disco direto para a rede, sem passar inteiro pela memória.
+      // Com as fotos e os PDFs no banco o backup passa de 600 MB; lido inteiro, estourava o limite de memória do PM2
+      // e a API reiniciava no meio do backup (06/12/2026).
+      const sessao = await axios.post(`${this.urlEnvioDrive}?uploadType=resumable&fields=id`, metadata, {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': contentType,
+          'X-Upload-Content-Length': String(fileSize),
+        },
+      });
+      const destino = sessao.headers.location;
+      if (!destino) throw new Error('O Google Drive não devolveu o endereço de envio do backup.');
 
-      // Montar corpo multipart
-      const multipartBody = Buffer.concat([
-        Buffer.from(delimiter),
-        Buffer.from('Content-Type: application/json; charset=UTF-8\r\n\r\n'),
-        Buffer.from(JSON.stringify(metadata)),
-        Buffer.from(delimiter),
-        Buffer.from(`Content-Type: ${contentType}\r\n\r\n`),
-        fileContent,
-        Buffer.from(closeDelimiter),
-      ]);
-
-      // Upload para Google Drive
-      const response = await axios.post(
-        'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',
-        multipartBody,
-        {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            'Content-Type': `multipart/related; boundary=${boundary}`,
-            'Content-Length': multipartBody.length,
-          },
-          maxContentLength: Infinity,
-          maxBodyLength: Infinity,
-        }
-      );
+      const response = await axios.put(destino, createReadStream(filePath), {
+        headers: {
+          'Content-Type': contentType,
+          'Content-Length': String(fileSize),
+        },
+        maxContentLength: Infinity,
+        maxBodyLength: Infinity,
+        // Sem seguir redirecionamento: o follow-redirects guardaria o corpo inteiro na memória.
+        maxRedirects: 0,
+      });
 
       const fileId = response.data.id;
       const fileUrl = `https://drive.google.com/file/d/${fileId}/view`;

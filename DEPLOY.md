@@ -99,6 +99,9 @@ Os uploads do app novo chegam em base64 pelo JSON (até 15 MB de PDF = cerca de 
   (`DRIVE_BACKUP_FOLDER_ID`), que guarda os 7 mais recentes.
 - Restaurar: `mongorestore --uri="$MONGODB_URI" --gzip --archive=backups/<arquivo> --nsInclude='onze-motores.*'`
   (acrescente `--drop` só se quiser substituir as coleções atuais).
+- Envio ao Drive em partes, do disco para a rede (corrigido em 2026-12-06). Antes o arquivo era lido inteiro na memória:
+  com as fotos e PDFs no banco o backup passou de 600 MB, a API estourou o limite de 500 MB do PM2 às 3h, reiniciou e o
+  backup do dia não chegou ao Drive. Agora o envio usa uns 100 MB de memória para um arquivo de 700 MB.
 
 ## 5. Ações do dono (fora do código)
 
