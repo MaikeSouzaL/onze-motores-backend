@@ -99,8 +99,6 @@ export const definirAssinatura = (uid: string, corpo: Record<string, unknown>) =
 export const lerResumo = () => api.get('/v2/admin/painel/resumo').then(dados);
 export const listarMotores = (params: Record<string, unknown>) => api.get('/v2/admin/painel/motores', params).then(dados);
 export const lerMotor = (id: string) => api.get(`/v2/admin/painel/motores/${encodeURIComponent(id)}`).then(dados);
-/** O desenho de ligação feito à mão no app antigo, em SVG (null quando não há). */
-export const lerDesenhoAntigo = (id: string): Promise<{ svg: string | null }> => api.get(`/v2/admin/painel/motores/${encodeURIComponent(id)}/desenho-antigo`).then(dados);
 /** Acervo de fábrica, as mesmas rotas do app (admin não tem limite de plano nem gasta acesso do dia). */
 export const listarAcervo = (params: Record<string, unknown>) => api.get('/v2/acervo', params);
 export const lerFichaAcervo = (id: string) => api.get(`/v2/acervo/${encodeURIComponent(id)}`).then((r: any) => r?.motor ?? null);

@@ -42,7 +42,7 @@ import { LinhaInterruptor } from '@/components/ui/interruptor';
 import { BarraSalvar, Cabecalho } from '@/components/pagina';
 import { Foto, verFoto } from '@/components/foto';
 import { avisar, confirmar } from '@/components/dialogos';
-import { DesenhoAMao, DesenhosDoMotorSalvo, PreviaDesenhos } from '@/desenho/PreviaDesenhos';
+import { DesenhosDoMotorSalvo, PreviaDesenhos } from '@/desenho/PreviaDesenhos';
 import { nomeDoMotor } from './Motores';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -992,6 +992,7 @@ export default function Motor() {
         toque em Editar.
       </Aviso>,
     );
+  if (temDesenhoAntigo) avisos.push(<Aviso key="desenho">Este motor tem o desenho de ligação feito à mão no app antigo. O painel não mostra nem muda esse desenho; ele continua guardado.</Aviso>);
 
   const nMudancas = novo ? 0 : Object.keys(mudancas ?? {}).length;
   const nErros = Object.keys(erros).length;
@@ -1017,7 +1018,6 @@ export default function Motor() {
           </div>
           <div className="grid min-w-0 content-start gap-4 xl:sticky xl:top-4 xl:col-start-2 xl:row-span-2 xl:row-start-1 xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto xl:rounded-xl rolagem-fina">
             <DesenhosDoMotorSalvo motor={m} />
-            {temDesenhoAntigo ? <DesenhoAMao id={id} /> : null}
           </div>
           <div className="flex min-w-0 flex-col gap-4 xl:col-start-1 xl:row-start-2">{fotosEObs}</div>
         </div>
@@ -1031,9 +1031,8 @@ export default function Motor() {
             <CartaoEnrolamento f={f} e={erros} setF={setF} />
             <CartaoLigacao f={f} setF={setF} />
           </div>
-          <div className="grid min-w-0 content-start gap-4 xl:sticky xl:top-4 xl:col-start-2 xl:row-span-2 xl:row-start-1 xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto xl:rounded-xl rolagem-fina">
+          <div className="min-w-0 xl:sticky xl:top-4 xl:col-start-2 xl:row-span-2 xl:row-start-1 xl:max-h-[calc(100vh-2rem)] xl:overflow-y-auto xl:rounded-xl rolagem-fina">
             <PreviaDesenhos form={f} />
-            {temDesenhoAntigo && !novo ? <DesenhoAMao id={id} /> : null}
           </div>
           <div className="flex min-w-0 flex-col gap-4 xl:col-start-1 xl:row-start-2">{fotosEObs}</div>
         </div>

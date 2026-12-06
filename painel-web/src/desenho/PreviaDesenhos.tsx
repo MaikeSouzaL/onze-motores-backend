@@ -8,10 +8,7 @@ import { geometria, ligacaoGrupos, sequenciaLigacao, tresD, type ResultadoFicha 
 import type { FormMotor } from '@/lib/motorForm';
 import { cn } from '@/lib/cn';
 import { Bloco } from '@/components/ui/cartao';
-import { Aviso, FalhaAoCarregar } from '@/components/ui/diversos';
-import { abrirDialogo } from '@/components/dialogos';
-import { lerDesenhoAntigo } from '@/lib/api';
-import { mensagemDeErro } from '@/lib/util';
+import { Aviso } from '@/components/ui/diversos';
 import { Botao } from '@/components/ui/botao';
 import { Filtros, Segmentado } from '@/components/ui/segmentado';
 import { analisarForm, analisarMotorSalvo, fichaTextoDeForm, ferroDe, type AnaliseForm } from './ficha';
@@ -157,59 +154,6 @@ function SemDesenho({ a, onde }: { a: Exclude<AnaliseForm, { estado: 'pronto' }>
         </p>
       ) : null}
     </div>
-  );
-}
-
-/**
- * O desenho de ligação feito à mão no app antigo (o mesmo SVG do PDF), em fundo branco como no papel.
- * Fica numa imagem: o que estiver escrito nele nunca roda como código.
- */
-export function DesenhoAMao({ id }: { id: string }) {
-  const [svg, setSvg] = React.useState<string | null | undefined>(undefined);
-  const [erro, setErro] = React.useState<string | null>(null);
-  const [recarga, setRecarga] = React.useState(0);
-  React.useEffect(() => {
-    let vivo = true;
-    setErro(null);
-    lerDesenhoAntigo(id)
-      .then((r) => vivo && setSvg(r?.svg ?? null))
-      .catch((e) => vivo && setErro(mensagemDeErro(e, 'Não foi possível abrir o desenho agora.')));
-    return () => {
-      vivo = false;
-    };
-  }, [id, recarga]);
-  const url = React.useMemo(() => (svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : null), [svg]);
-  const alt = 'Desenho de ligação feito à mão no app antigo';
-  const ampliar = () =>
-    url &&
-    abrirDialogo({
-      titulo: 'Desenho feito à mão',
-      largo: true,
-      corpo: (
-        <div className="overflow-auto rounded-lg border border-borda bg-white p-2">
-          <img src={url} alt={alt} className="mx-auto block h-auto w-full min-w-[560px]" />
-        </div>
-      ),
-    });
-  return (
-    <Bloco titulo="Desenho feito à mão" sub="Desenhado no app antigo. Só para ver: o painel não muda este desenho.">
-      {erro ? (
-        <FalhaAoCarregar mensagem={erro} tentar={() => setRecarga((n) => n + 1)} />
-      ) : svg === undefined ? (
-        <div className="h-48 animate-pulse rounded-lg bg-superficie2" aria-label="Carregando o desenho" />
-      ) : url ? (
-        <button
-          type="button"
-          onClick={ampliar}
-          aria-label="Ampliar o desenho feito à mão"
-          className="block w-full cursor-zoom-in rounded-lg border border-borda bg-white p-2 transition-[border-color] hover:border-borda-forte"
-        >
-          <img src={url} alt={alt} className="mx-auto block h-auto max-h-[460px] w-full object-contain" />
-        </button>
-      ) : (
-        <p className="m-0 text-sm text-texto2">O motor está marcado com desenho, mas o desenho guardado está vazio.</p>
-      )}
-    </Bloco>
   );
 }
 

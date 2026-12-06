@@ -23,7 +23,6 @@ import UsoDiario from "../../models/UsoDiario.js";
 import AppConfig from "../../models/AppConfig.js";
 import { diaDeHoje } from "../../constants/recursos.js";
 import { regexContem, inteiroLimitado } from "../../utils/seguranca.js";
-import { renderEsquemaToSVG } from "../../utils/esquemaRenderer.js";
 import { admobConfigurado, concluirAutorizacao, desconectarAdmob, lerState, resumoAdmob, urlDeAutorizacao } from "../../services/admob.service.js";
 
 const FUSO = "America/Sao_Paulo";
@@ -240,44 +239,6 @@ export async function obterMotorPainel(req, res) {
       dono: { uid: motor.uid, nome: dono?.name ?? null, email: dono?.email ?? null, admin: dono?.role === "admin", eu: motor.uid === req.user.uid },
     },
   });
-}
-
-/** O desenho guardado tem algo que o renderizador desenha? (traços, textos, símbolos, ou estator, polos e bobinas visíveis) */
-export function esquemaTemConteudo(e) {
-  if (!e || typeof e !== "object") return false;
-  if (["paths", "textos", "symbols"].some((k) => Array.isArray(e[k]) && e[k].length > 0)) return true;
-  return ["statorConfig", "polosConfig", "arcCoilConfig"].some((k) => e[k]?.visible === true);
-}
-
-const escaparSvg = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-
-/** Cópia do desenho com os textos escapados: o renderizador põe o texto e a legenda no SVG como vieram. */
-function esquemaComTextosEscapados(e) {
-  const textos = Array.isArray(e.textos) ? e.textos.map((t) => (t && typeof t === "object" ? { ...t, texto: escaparSvg(t.texto) } : t)) : e.textos;
-  const leg = e.legendConfig && typeof e.legendConfig === "object" ? { ...e.legendConfig } : e.legendConfig;
-  if (leg) for (const k of ["modelo", "marca", "potencia", "tensao", "rpm"]) if (leg[k]) leg[k] = escaparSvg(leg[k]);
-  return { ...e, textos, legendConfig: leg };
-}
-
-/**
- * GET /api/v2/admin/painel/motores/:id/desenho-antigo
- * O desenho de ligação feito à mão no app antigo, em SVG (o mesmo do PDF), só para ver. Não muda nada.
- * `svg: null` quando o motor não tem desenho ou ele não pôde ser lido.
- */
-export async function desenhoAntigoPainel(req, res) {
-  const { id } = req.params;
-  if (!idValido(id)) return erro(res, 400, "ID_INVALIDO", "ID inválido.");
-  const motor = await Motor.findById(id).select("esquemaLigacao").lean();
-  if (!motor) return erro(res, 404, "NAO_ENCONTRADO", "Motor não encontrado.");
-  let svg = null;
-  if (esquemaTemConteudo(motor.esquemaLigacao)) {
-    try {
-      svg = renderEsquemaToSVG(esquemaComTextosEscapados(motor.esquemaLigacao)) || null;
-    } catch (e) {
-      console.error("[PAINEL] desenho antigo não renderizou:", e?.message);
-    }
-  }
-  return res.status(200).json({ success: true, data: { svg } });
 }
 
 /** GET /api/v2/admin/painel/usuarios/:uid */

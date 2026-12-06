@@ -179,51 +179,6 @@ test("motor: como está gravado, sem o desenho antigo; 400 e 404", async () => {
   assert.equal(r.json.data.dono.uid, "ana");
 });
 
-test("desenho feito à mão no app antigo: SVG só para ver, null sem desenho; só admin; 400 e 404", async () => {
-  const adm = fb("adm");
-  const [comDesenho, soMarcado, semDesenho] = await Motor.create([
-    {
-      uid: "ana",
-      marca: "Arno",
-      modelo: "Desenho à mão",
-      temEsquema: true,
-      esquemaLigacao: {
-        paths: [{ path: "M 10 10 L 120 80", color: "#ff0000", strokeWidth: 3 }],
-        textos: [{ x: 40, y: 40, texto: "U1 <b> & V1", color: "#000000", fontSize: 14 }],
-        legendConfig: { visible: true, marca: "Arno <i>" },
-        symbols: [],
-        canvasSize: { width: 400, height: 300 },
-      },
-    },
-    { uid: "ana", marca: "Arno", modelo: "Marcado sem traço", temEsquema: true, esquemaLigacao: { paths: [], textos: [], symbols: [] } },
-    { uid: "ana", marca: "Arno", modelo: "Sem desenho" },
-  ]);
-  try {
-    const caminho = (m) => `/api/v2/admin/painel/motores/${m._id}/desenho-antigo`;
-    assert.equal((await api("GET", caminho(comDesenho))).status, 401);
-    assert.equal((await api("GET", caminho(comDesenho), { token: fb("ana") })).status, 403, "a dona do motor não é admin");
-    assert.equal((await api("GET", "/api/v2/admin/painel/motores/nao-e-id/desenho-antigo", { token: adm })).status, 400);
-    assert.equal((await api("GET", `/api/v2/admin/painel/motores/${new mongoose.Types.ObjectId()}/desenho-antigo`, { token: adm })).status, 404);
-
-    const r = await api("GET", caminho(comDesenho), { token: adm });
-    assert.equal(r.status, 200);
-    const svg = r.json.data.svg;
-    assert.match(svg, /^<svg /);
-    assert.match(svg, /<path d="M 10 10 L 120 80"/);
-    assert.ok(svg.includes("U1 &lt;b&gt; &amp; V1") && !svg.includes("<b>"), "texto do desenho escapado");
-    assert.ok(svg.includes("Marca: Arno &lt;i&gt;") && !svg.includes("<i>"), "legenda escapada");
-    assert.equal((await api("GET", caminho(soMarcado), { token: adm })).json.data.svg, null, "marcado mas vazio");
-    assert.equal((await api("GET", caminho(semDesenho), { token: adm })).json.data.svg, null);
-
-    // Ler o desenho não muda o motor.
-    const depois = await Motor.findById(comDesenho._id).lean();
-    assert.equal(depois.esquemaLigacao.paths.length, 1);
-    assert.equal(String(depois.updatedAt), String(comDesenho.updatedAt));
-  } finally {
-    await Motor.deleteMany({ _id: { $in: [comDesenho._id, soMarcado._id, semDesenho._id] } });
-  }
-});
-
 test("acervo pelo painel: admin lista e abre fichas sem plano e sem gastar acesso do dia", async () => {
   const adm = fb("adm");
   await AcervoMotor.create([

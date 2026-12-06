@@ -32,7 +32,6 @@ import {
   resumoPainel,
   listarMotoresPainel,
   obterMotorPainel,
-  desenhoAntigoPainel,
   usuarioPainel,
   verAdmob,
   conectarAdmob,
@@ -121,7 +120,6 @@ router.post("/admin/pedidos-exclusao/:id/concluir", exigirAdmin, assinc(concluir
 router.get("/admin/painel/resumo", exigirAdmin, assinc(resumoPainel));
 router.get("/admin/painel/motores", exigirAdmin, assinc(listarMotoresPainel));
 router.get("/admin/painel/motores/:id", exigirAdmin, assinc(obterMotorPainel));
-router.get("/admin/painel/motores/:id/desenho-antigo", exigirAdmin, assinc(desenhoAntigoPainel));
 router.get("/admin/painel/usuarios/:uid", exigirAdmin, assinc(usuarioPainel));
 router.get("/admin/admob", exigirAdmin, assinc(verAdmob));
 router.post("/admin/admob/conectar", exigirAdmin, limitarTaxa({ nome: "admobconectar", max: 10 }), assinc(conectarAdmob));
