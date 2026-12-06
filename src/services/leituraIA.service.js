@@ -15,7 +15,7 @@ const PROVEDORES = {
     base: "OPENCODE_BASE_URL",
     modelo: "OPENCODE_MODEL",
     basePadrao: "https://opencode.ai/inference/openai/v1",
-    // DeepSeek V4.1 Flash, pago: lê imagem e não usa os dados para treinar (os modelos grátis podem usar).
+    // DeepSeek V4.1 Flash, pago: lê imagem. Os modelos grátis do opencode.ai só funcionam dentro do programa OpenCode (403).
     modeloPadrao: "deepseek-v4.1-flash",
   },
   deepseek: { nome: "DeepSeek", chave: "DEEPSEEK_API_KEY", base: "DEEPSEEK_BASE_URL", modelo: "DEEPSEEK_MODEL", basePadrao: "https://api.deepseek.com", modeloPadrao: "deepseek-flash" },
