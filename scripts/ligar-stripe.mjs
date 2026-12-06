@@ -26,7 +26,13 @@ let conta;
 try {
   conta = await stripe.accounts.retrieve();
 } catch (e) {
-  console.error(`O Stripe recusou a chave secreta (${e?.code || e?.type || "erro"}). Nada foi mudado.`);
+  if (e?.type === "StripeAuthenticationError") {
+    console.error(`O Stripe não conhece essa chave secreta (termina em ${chave.slice(-4)}): ela foi apagada, trocada ou não é a que está copiada agora.`);
+    console.error("No Stripe (Desenvolvedores > Chaves da API), a chave que vale termina com outros 4 caracteres: copie a chave nova logo que ela aparecer.");
+  } else {
+    console.error(`O Stripe recusou a chave secreta (${e?.code || e?.type || "erro"}).`);
+  }
+  console.error("Nada foi mudado.");
   process.exit(1);
 }
 const nome = conta?.settings?.dashboard?.display_name || conta?.business_profile?.name || conta?.id;
