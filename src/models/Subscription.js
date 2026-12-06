@@ -40,6 +40,13 @@ const subscriptionSchema = new mongoose.Schema({
     ultimaConferencia: { type: Date },
   },
 
+  // Pix pelo Stripe (não renova sozinho): cada pagamento soma um mês ou um ano. As sessões já somadas ficam aqui
+  // para o mesmo pagamento nunca somar duas vezes (aviso do Stripe e conferência do app chegam juntos). Aditivo.
+  stripePix: {
+    sessoes: { type: [String], default: undefined },
+    ultimoPagamento: { type: Date },
+  },
+
   // Controle de Trial
   trial: {
     isTrial: { type: Boolean, default: false },

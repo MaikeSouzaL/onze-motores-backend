@@ -8,6 +8,7 @@ import { exigirLogin, exigirAdmin } from "../../middleware/auth.js";
 import { limiteUpload, limitarTaxa } from "../../middleware/hardening.js";
 import { ativarCompraPlay, sincronizarPlayAdmin, verPlayAdmin } from "../../controllers/googlePlay.controller.js";
 import { excluirMinhaConta, listarPedidos, concluirPedido } from "../../controllers/v2/conta.js";
+import { criarPagamento, conferirPagamento, verStripeAdmin } from "../../controllers/v2/stripe.js";
 import { obterContexto } from "../../services/plano.service.js";
 import { me, appPublico, registrarAceiteTermos } from "../../controllers/v2/me.js";
 import {
@@ -106,6 +107,9 @@ router.post("/anuncios/recompensa-teste", assinc(recompensaDeTeste));
 
 // Assinatura pela Google Play: o uid vem do token de login, nunca do corpo.
 router.post("/assinatura/google-play", limitarTaxa({ nome: "playcompra", max: 20 }), assinc(ativarCompraPlay));
+// Assinatura pelo Stripe (cartão ou Pix), quando o admin escolhe o Stripe no painel. O uid vem do token.
+router.post("/assinatura/stripe/pagamento", limitarTaxa({ nome: "stripepagamento", max: 20 }), assinc(criarPagamento));
+router.post("/assinatura/stripe/conferir", limitarTaxa({ nome: "stripeconferir", max: 60 }), assinc(conferirPagamento));
 
 // Exclusão da própria conta (exigência da Google Play)
 router.post("/conta/excluir", limitarTaxa({ nome: "excluirconta", max: 5 }), assinc(excluirMinhaConta));
@@ -116,6 +120,8 @@ router.get("/admin/pedidos-exclusao", exigirAdmin, assinc(listarPedidos));
 router.get("/admin/google-play", exigirAdmin, assinc(verPlayAdmin));
 router.post("/admin/google-play/sincronizar", exigirAdmin, limitarTaxa({ nome: "playsync", max: 20 }), assinc(sincronizarPlayAdmin));
 router.post("/admin/pedidos-exclusao/:id/concluir", exigirAdmin, assinc(concluirPedido));
+// Situação do Stripe no servidor (teste ou real, avisos ligados), sem mostrar a chave
+router.get("/admin/stripe", exigirAdmin, assinc(verStripeAdmin));
 
 // Painel admin na web: números, motores de todas as contas, um usuário e o ganho com anúncios (AdMob)
 router.get("/admin/painel/resumo", exigirAdmin, assinc(resumoPainel));

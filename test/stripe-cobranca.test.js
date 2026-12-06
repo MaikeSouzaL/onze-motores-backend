@@ -1,0 +1,447 @@
+/**
+ * Cobrança pelo Stripe no app 2.0 (cartão que renova e Pix que soma um período), com o Stripe simulado.
+ * Banco próprio (onze-motores-test-stripe).
+ */
+import "./_suporte/ambiente-stripe.js";
+import test, { before, after } from "node:test";
+import assert from "node:assert/strict";
+import mongoose from "mongoose";
+import { buildApp } from "../src/app.js";
+import { definirFonteCertificados } from "../src/services/firebaseAuth.service.js";
+import { definirStripeParaTeste, esquecerContaStripe } from "../src/config/stripe.js";
+import { urlPublica } from "../src/controllers/v2/stripe.js";
+import { processStripeWebhook } from "../src/services/webhook.service.js";
+import { assinaturasAtivasDoUsuario } from "../src/services/exclusaoConta.service.js";
+import User from "../src/models/User.js";
+import Subscription from "../src/models/Subscription.js";
+import AppConfig from "../src/models/AppConfig.js";
+import PaymentReceipt from "../src/models/PaymentReceipt.js";
+import { criarEmissor } from "./_suporte/firebase.js";
+
+const BANCO = "onze-motores-test-stripe";
+const DIA = 24 * 60 * 60 * 1000;
+let servidor;
+let base;
+const emissor = criarEmissor();
+const fb = (uid) => emissor.emitir({ sub: uid, email: `${uid}@t.com` });
+
+async function api(metodo, caminho, { token, corpo } = {}) {
+  const resp = await fetch(base + caminho, {
+    method: metodo,
+    headers: { ...(corpo !== undefined ? { "Content-Type": "application/json" } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: corpo !== undefined ? JSON.stringify(corpo) : undefined,
+  });
+  const txt = await resp.text();
+  let json = null;
+  try {
+    json = JSON.parse(txt);
+  } catch {
+    /* não é JSON */
+  }
+  return { status: resp.status, json, texto: txt };
+}
+
+// ---------------------------------------------------------------- Stripe simulado
+
+const sessoes = new Map();
+const criadas = [];
+let falharCriar = null;
+const stripeFalso = {
+  checkout: {
+    sessions: {
+      async create(p) {
+        if (falharCriar) throw falharCriar;
+        criadas.push(structuredClone(p));
+        const id = `cs_test_${String(criadas.length).padStart(12, "0")}`;
+        sessoes.set(id, {
+          id,
+          url: `https://checkout.stripe.com/c/pay/${id}`,
+          mode: p.mode,
+          metadata: p.metadata,
+          client_reference_id: p.client_reference_id,
+          status: "open",
+          payment_status: "unpaid",
+          amount_total: p.line_items[0].price_data.unit_amount,
+          customer: p.customer ?? null,
+          subscription: null,
+        });
+        return { id, url: `https://checkout.stripe.com/c/pay/${id}` };
+      },
+      async retrieve(id) {
+        const s = sessoes.get(id);
+        if (!s) throw Object.assign(new Error("No such checkout.session"), { statusCode: 404, code: "resource_missing" });
+        return structuredClone(s);
+      },
+    },
+  },
+  accounts: {
+    async retrieve() {
+      return {
+        id: "acct_teste",
+        country: "BR",
+        charges_enabled: true,
+        payouts_enabled: false,
+        capabilities: { card_payments: "active" },
+        requirements: { currently_due: ["person_x.verification.proof_of_liveness"] },
+        settings: { dashboard: { display_name: "Oficina Teste" } },
+      };
+    },
+  },
+  subscriptions: {
+    async retrieve(id) {
+      return { id, status: "active", current_period_end: Math.floor((Date.now() + 31 * DIA) / 1000) };
+    },
+  },
+};
+const ultima = () => criadas[criadas.length - 1];
+const pagar = (id, extra = {}) => Object.assign(sessoes.get(id), { status: "complete", payment_status: "paid", customer: "cus_teste", ...extra });
+
+const pagamento = (uid, corpo) => api("POST", "/api/v2/assinatura/stripe/pagamento", { token: fb(uid), corpo });
+const conferir = (uid, sessionId) => api("POST", "/api/v2/assinatura/stripe/conferir", { token: fb(uid), corpo: { sessionId } });
+const usarStripe = (pix = true) => AppConfig.updateOne({ key: "settings" }, { $set: { "billing.method": "stripe", "billing.stripePix": pix } });
+const mesesDepois = (data, n) => {
+  const d = new Date(data);
+  d.setMonth(d.getMonth() + n);
+  return d;
+};
+const perto = (a, b, ms = 60 * 1000) => Math.abs(new Date(a).getTime() - new Date(b).getTime()) < ms;
+
+before(async () => {
+  assert.ok(process.env.MONGODB_URI.endsWith(`/${BANCO}`));
+  await mongoose.connect(process.env.MONGODB_URI);
+  await mongoose.connection.dropDatabase();
+  await mongoose.syncIndexes();
+  definirFonteCertificados(emissor.fonte);
+  definirStripeParaTeste(stripeFalso);
+  await User.create(
+    ["ana", "beto", "caio", "duda", "eva", "fabi", "gil", "adm"].map((uid) => ({
+      uid,
+      email: `${uid}@t.com`,
+      name: uid,
+      ...(uid === "adm" ? { role: "admin" } : {}),
+    }))
+  );
+  await AppConfig.create({ key: "settings", pricing: { monthly: 29.9, annual: 288 }, freeTier: { maxMotors: 3 }, general: { minVersion: "2.0.0" } });
+  const app = buildApp();
+  servidor = await new Promise((ok) => {
+    const s = app.listen(0, "127.0.0.1", () => ok(s));
+  });
+  base = `http://127.0.0.1:${servidor.address().port}`;
+});
+
+after(async () => {
+  servidor.closeAllConnections();
+  await new Promise((ok) => servidor.close(ok));
+  definirFonteCertificados();
+  definirStripeParaTeste();
+  await mongoose.connection.dropDatabase();
+  await mongoose.disconnect();
+});
+
+// ---------------------------------------------------------------- escolha no painel
+
+test("GET /v2/app: sem escolha vale a Google Play; o admin escolhe o Stripe e o Pix, com validação", async () => {
+  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "google_play", pix: false });
+
+  const adm = fb("adm");
+  assert.equal((await api("POST", "/api/config", { token: fb("ana"), corpo: { billing: { method: "stripe" } } })).status, 403);
+  for (const ruim of [{ billing: "stripe" }, { billing: { method: "abacate" } }, { billing: { method: "" } }, { billing: { stripePix: "sim" } }]) {
+    const r = await api("POST", "/api/config", { token: adm, corpo: ruim });
+    assert.equal(r.status, 400, JSON.stringify(ruim));
+    assert.equal(r.json.codigo, "CONFIG_INVALIDA");
+  }
+  assert.equal((await api("POST", "/api/config", { token: adm, corpo: { billing: { method: "stripe" } } })).status, 200);
+  // O Pix começa desligado: só o admin liga, depois de liberado na conta do Stripe.
+  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "stripe", pix: false });
+  assert.equal((await api("POST", "/api/config", { token: adm, corpo: { billing: { stripePix: true } } })).status, 200);
+  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "stripe", pix: true });
+  assert.equal((await api("POST", "/api/config", { token: adm, corpo: { billing: { stripePix: false } } })).status, 200);
+  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "stripe", pix: false });
+  assert.equal((await api("POST", "/api/config", { token: adm, corpo: { billing: { method: "google_play" } } })).status, 200);
+  assert.deepEqual((await api("GET", "/api/v2/app")).json.cobranca, { meio: "google_play", pix: false });
+});
+
+test("GET /v2/admin/stripe: só admin; diz se há chave, o modo, os avisos e a situação da conta, sem mostrar a chave", async () => {
+  assert.equal((await api("GET", "/api/v2/admin/stripe", { token: fb("ana") })).status, 403);
+  esquecerContaStripe();
+  const r = await api("GET", "/api/v2/admin/stripe", { token: fb("adm") });
+  assert.deepEqual(r.json.data.conta, { nome: "Oficina Teste", pais: "BR", cobra: true, repassa: false, cartao: true, pix: false, pendencias: 1 });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.data.configurado, true);
+  assert.equal(r.json.data.modo, "teste");
+  assert.equal(r.json.data.avisos, true);
+  assert.match(r.json.data.enderecoAvisos, /\/api\/stripe\/webhook$/);
+  assert.ok(!r.texto.includes("sk_test_nao_usado") && !r.texto.includes("whsec_nao_usado"));
+});
+
+// ---------------------------------------------------------------- criar o pagamento
+
+test("pagamento: exige login; com a Google Play escolhida responde 409; valida plano e forma", async () => {
+  await AppConfig.updateOne({ key: "settings" }, { $set: { "billing.method": "google_play" } });
+  assert.equal((await api("POST", "/api/v2/assinatura/stripe/pagamento", { corpo: { plano: "monthly", forma: "pix" } })).status, 401);
+  const play = await pagamento("ana", { plano: "monthly", forma: "cartao" });
+  assert.equal(play.status, 409);
+  assert.equal(play.json.codigo, "COBRANCA_PELA_PLAY");
+
+  await usarStripe();
+  for (const [corpo, codigo] of [
+    [{ plano: "semanal", forma: "pix" }, "PLANO_INVALIDO"],
+    [{ plano: "monthly", forma: "boleto" }, "FORMA_INVALIDA"],
+    [{}, "PLANO_INVALIDO"],
+  ]) {
+    const r = await pagamento("ana", corpo);
+    assert.equal(r.status, 400, JSON.stringify(corpo));
+    assert.equal(r.json.codigo, codigo);
+  }
+});
+
+test("cartão: assinatura do Stripe com o preço do servidor e o uid do token (o corpo não escolhe nada)", async () => {
+  await usarStripe();
+  const r = await pagamento("ana", { plano: "annual", forma: "cartao", userId: "beto", price: 1, uid: "beto" });
+  // userId diferente do token: o guarda de entrada recusa antes de chegar ao Stripe
+  assert.equal(r.status, 403);
+  const ok = await pagamento("ana", { plano: "annual", forma: "cartao", price: 1 });
+  assert.equal(ok.status, 200);
+  assert.match(ok.json.data.url, /^https:\/\/checkout\.stripe\.com\//);
+  const p = ultima();
+  assert.equal(p.mode, "subscription");
+  assert.deepEqual(p.payment_method_types, ["card"]);
+  assert.equal(p.line_items[0].price_data.unit_amount, 28800);
+  assert.equal(p.line_items[0].price_data.currency, "brl");
+  assert.equal(p.line_items[0].price_data.recurring.interval, "year");
+  assert.deepEqual(p.metadata, { userId: "ana", planType: "annual", forma: "cartao" });
+  assert.equal(p.client_reference_id, "ana");
+  assert.equal(p.customer_email, "ana@t.com");
+  // O Stripe devolve para a página https do servidor, que abre o app.
+  assert.equal(p.success_url, `${base}/pagamento/concluido?session_id={CHECKOUT_SESSION_ID}`);
+  assert.equal(p.cancel_url, `${base}/pagamento/cancelado`);
+  assert.equal(p.subscription_data.trial_end, undefined);
+});
+
+test("Pix: pagamento único em reais; desligado no painel responde 409; recusa do Stripe vira mensagem clara", async () => {
+  await usarStripe();
+  const r = await pagamento("beto", { plano: "monthly", forma: "pix" });
+  assert.equal(r.status, 200);
+  const p = ultima();
+  assert.equal(p.mode, "payment");
+  assert.deepEqual(p.payment_method_types, ["pix"]);
+  assert.equal(p.line_items[0].price_data.unit_amount, 2990);
+  assert.equal(p.line_items[0].price_data.recurring, undefined);
+  assert.equal(p.payment_intent_data.metadata.userId, "beto");
+
+  falharCriar = Object.assign(new Error("The payment method type `pix` is invalid."), { type: "StripeInvalidRequestError" });
+  const recusa = await pagamento("beto", { plano: "monthly", forma: "pix" });
+  falharCriar = null;
+  assert.equal(recusa.status, 502);
+  assert.equal(recusa.json.codigo, "PIX_INDISPONIVEL");
+
+  await usarStripe(false);
+  const desl = await pagamento("beto", { plano: "monthly", forma: "pix" });
+  assert.equal(desl.status, 409);
+  assert.equal(desl.json.codigo, "PIX_DESLIGADO");
+});
+
+// ---------------------------------------------------------------- conferir e ligar o plano
+
+test("Pix pago: liga o plano por 1 mês, zera o teste, um recibo só; aviso + conferência não somam duas vezes", async () => {
+  await usarStripe();
+  await Subscription.create({ uid: "caio", status: "active", endDate: new Date(Date.now() + 5 * DIA), trial: { isTrial: true, trialEndDate: new Date(Date.now() + 5 * DIA), trialUsed: true } });
+  const r = await pagamento("caio", { plano: "monthly", forma: "pix" });
+  const id = r.json.data.sessionId;
+
+  const antes = await conferir("caio", id);
+  assert.equal(antes.status, 200);
+  assert.deepEqual([antes.json.data.ativo, antes.json.data.pendente], [false, true]);
+  assert.equal((await api("GET", "/api/v2/me", { token: fb("caio") })).json.plano.pago, false);
+
+  assert.equal((await conferir("ana", id)).status, 403);
+  assert.equal((await conferir("caio", "cs_test_naoexiste123")).status, 404);
+  assert.equal((await conferir("caio", "qualquer")).status, 400);
+
+  pagar(id);
+  const agora = new Date();
+  const ok = await conferir("caio", id);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.data.ativo, true);
+  // o mesmo pagamento chega de novo pelo aviso do Stripe e por outra conferência
+  await processStripeWebhook({ id: "evt_1", type: "checkout.session.completed", data: { object: structuredClone(sessoes.get(id)) } });
+  await processStripeWebhook({ id: "evt_2", type: "checkout.session.async_payment_succeeded", data: { object: structuredClone(sessoes.get(id)) } });
+  await conferir("caio", id);
+
+  const sub = await Subscription.findOne({ uid: "caio" }).lean();
+  assert.equal(sub.status, "active");
+  assert.equal(sub.provider, "stripe");
+  assert.equal(sub.plan, "monthly");
+  assert.equal(sub.trial.isTrial, false);
+  assert.ok(perto(sub.endDate, mesesDepois(agora, 1)), `fim ${sub.endDate}`);
+  assert.deepEqual(sub.stripePix.sessoes, [id]);
+  const recibos = await PaymentReceipt.find({ uid: "caio" }).lean();
+  assert.equal(recibos.length, 1);
+  assert.deepEqual([recibos[0].amount, recibos[0].provider, recibos[0].paymentMethod, recibos[0].stripeSessionId], [2990, "stripe", "pix", id]);
+  assert.equal((await api("GET", "/api/v2/me", { token: fb("caio") })).json.plano.pago, true);
+  // Pix não é cobrança que continua: excluir a conta não precisa avisar de assinatura ativa
+  assert.deepEqual(await assinaturasAtivasDoUsuario("caio"), { play: false, stripe: false });
+});
+
+test("Pix antes de vencer soma a partir do fim atual (1 ano depois de 1 mês = 13 meses)", async () => {
+  const fimAntes = (await Subscription.findOne({ uid: "caio" }).lean()).endDate;
+  const r = await pagamento("caio", { plano: "annual", forma: "pix" });
+  assert.equal(r.status, 200);
+  assert.equal(ultima().line_items[0].price_data.unit_amount, 28800);
+  pagar(r.json.data.sessionId);
+  assert.equal((await conferir("caio", r.json.data.sessionId)).json.data.ativo, true);
+  const sub = await Subscription.findOne({ uid: "caio" }).lean();
+  const esperado = new Date(fimAntes);
+  esperado.setFullYear(esperado.getFullYear() + 1);
+  assert.ok(perto(sub.endDate, esperado), `fim ${sub.endDate}`);
+  assert.equal(sub.plan, "annual");
+  assert.equal(sub.stripePix.sessoes.length, 2);
+});
+
+test("Pix pago depois (assíncrono): a sessão concluída sem pagamento não liga; o aviso do pagamento liga", async () => {
+  await usarStripe();
+  const r = await pagamento("duda", { plano: "monthly", forma: "pix" });
+  const id = r.json.data.sessionId;
+  Object.assign(sessoes.get(id), { status: "complete", payment_status: "unpaid" });
+  await processStripeWebhook({ id: "evt_3", type: "checkout.session.completed", data: { object: structuredClone(sessoes.get(id)) } });
+  assert.equal(await Subscription.findOne({ uid: "duda" }).lean(), null);
+  pagar(id);
+  await processStripeWebhook({ id: "evt_4", type: "checkout.session.async_payment_succeeded", data: { object: structuredClone(sessoes.get(id)) } });
+  const sub = await Subscription.findOne({ uid: "duda" }).lean();
+  assert.equal(sub.status, "active");
+  assert.ok(perto(sub.endDate, mesesDepois(new Date(), 1)));
+});
+
+test("cartão pago: liga com o id da assinatura, recibo do 1º pagamento e da renovação; depois não aceita outro pagamento", async () => {
+  await usarStripe();
+  const r = await pagamento("eva", { plano: "monthly", forma: "cartao" });
+  const id = r.json.data.sessionId;
+  pagar(id, { subscription: "sub_eva" });
+  await processStripeWebhook({ id: "evt_5", type: "checkout.session.completed", data: { object: structuredClone(sessoes.get(id)) } });
+  assert.equal((await conferir("eva", id)).json.data.ativo, true);
+  const sub = await Subscription.findOne({ uid: "eva" }).lean();
+  assert.deepEqual([sub.status, sub.provider, sub.stripeSubscriptionId, sub.plan], ["active", "stripe", "sub_eva", "monthly"]);
+  assert.equal(await PaymentReceipt.countDocuments({ uid: "eva" }), 1);
+  assert.deepEqual(await assinaturasAtivasDoUsuario("eva"), { play: false, stripe: true });
+
+  const renov = { id: "in_eva_2", customer: "cus_teste", subscription: "sub_eva", billing_reason: "subscription_cycle", amount_paid: 2990, status_transitions: { paid_at: Math.floor(Date.now() / 1000) } };
+  await processStripeWebhook({ id: "evt_6", type: "invoice.payment_succeeded", data: { object: renov } });
+  await processStripeWebhook({ id: "evt_6b", type: "invoice.payment_succeeded", data: { object: renov } });
+  assert.equal(await PaymentReceipt.countDocuments({ uid: "eva" }), 2);
+
+  for (const forma of ["cartao", "pix"]) {
+    const de = await pagamento("eva", { plano: "annual", forma });
+    assert.equal(de.status, 409);
+    assert.equal(de.json.codigo, "JA_ASSINA_CARTAO");
+  }
+});
+
+test("quem assina pela Google Play não paga de novo pelo Stripe", async () => {
+  await usarStripe();
+  await Subscription.create({ uid: "fabi", status: "active", provider: "google_play", endDate: new Date(Date.now() + 20 * DIA), googlePlay: { purchaseToken: "tok-fabi", state: "SUBSCRIPTION_STATE_ACTIVE" } });
+  const r = await pagamento("fabi", { plano: "monthly", forma: "pix" });
+  assert.equal(r.status, 409);
+  assert.equal(r.json.codigo, "JA_ASSINA_PLAY");
+});
+
+test("cartão com dias de Pix sobrando: o cartão só cobra quando eles acabarem e os dias não se perdem", async () => {
+  await usarStripe();
+  const fimPix = (await Subscription.findOne({ uid: "caio" }).lean()).endDate;
+  const r = await pagamento("caio", { plano: "monthly", forma: "cartao" });
+  assert.equal(r.status, 200);
+  assert.equal(ultima().subscription_data.trial_end, Math.floor(new Date(fimPix).getTime() / 1000));
+  pagar(r.json.data.sessionId, { subscription: "sub_caio", payment_status: "no_payment_required" });
+  sessoes.get(r.json.data.sessionId).amount_total = 0;
+  assert.equal((await conferir("caio", r.json.data.sessionId)).json.data.ativo, true);
+  const sub = await Subscription.findOne({ uid: "caio" }).lean();
+  assert.equal(sub.stripeSubscriptionId, "sub_caio");
+  assert.ok(perto(sub.endDate, fimPix), `fim ${sub.endDate}`);
+  // cobrança grátis (período de teste do cartão) não gera recibo
+  assert.equal(await PaymentReceipt.countDocuments({ stripeSessionId: r.json.data.sessionId }), 0);
+});
+
+test("aviso de um cartão antigo não derruba o plano pago por Pix", async () => {
+  await usarStripe();
+  // gil assinava no cartão, a cobrança falhou (vencido) e ele pagou por Pix
+  await Subscription.create({ uid: "gil", status: "expired", provider: "stripe", plan: "monthly", stripeSubscriptionId: "sub_gil_velha", stripeCustomerId: "cus_gil", endDate: new Date(Date.now() - DIA) });
+  const r = await pagamento("gil", { plano: "monthly", forma: "pix" });
+  pagar(r.json.data.sessionId, { customer: "cus_gil" });
+  assert.equal((await conferir("gil", r.json.data.sessionId)).json.data.ativo, true);
+  let sub = await Subscription.findOne({ uid: "gil" }).lean();
+  assert.equal(sub.stripeSubscriptionId, undefined);
+  const fim = sub.endDate;
+
+  await processStripeWebhook({ id: "evt_7", type: "invoice.payment_failed", data: { object: { id: "in_gil", customer: "cus_gil", subscription: "sub_gil_velha" } } });
+  await processStripeWebhook({
+    id: "evt_8",
+    type: "customer.subscription.updated",
+    data: { object: { id: "sub_gil_velha", customer: "cus_gil", status: "past_due", metadata: { userId: "gil", planType: "monthly" } } },
+  });
+  await processStripeWebhook({ id: "evt_9", type: "customer.subscription.deleted", data: { object: { id: "sub_gil_velha", customer: "cus_gil", metadata: { userId: "gil" } } } });
+  sub = await Subscription.findOne({ uid: "gil" }).lean();
+  assert.equal(sub.status, "active");
+  assert.ok(perto(sub.endDate, fim));
+});
+
+test("rota antiga /stripe/confirm-session com pagamento novo: só o dono, e o Pix não soma de novo", async () => {
+  await usarStripe();
+  const r = await pagamento("duda", { plano: "monthly", forma: "pix" });
+  const id = r.json.data.sessionId;
+  pagar(id);
+  assert.equal((await api("POST", "/api/stripe/confirm-session", { token: fb("ana"), corpo: { sessionId: id } })).status, 403);
+  assert.equal((await api("POST", "/api/stripe/confirm-session", { corpo: { sessionId: id } })).status, 403);
+  const ok = await api("POST", "/api/stripe/confirm-session", { token: fb("duda"), corpo: { sessionId: id } });
+  assert.equal(ok.status, 200);
+  const fim = (await Subscription.findOne({ uid: "duda" }).lean()).endDate;
+  await api("POST", "/api/stripe/confirm-session", { token: fb("duda"), corpo: { sessionId: id } });
+  await conferir("duda", id);
+  assert.ok(perto((await Subscription.findOne({ uid: "duda" }).lean()).endDate, fim, 1000));
+});
+
+test("/v2/me diz como o plano foi pago: pix, cartão, Google Play", async () => {
+  const pagoCom = async (uid) => (await api("GET", "/api/v2/me", { token: fb(uid) })).json.plano.pagoCom;
+  assert.equal(await pagoCom("duda"), "pix");
+  assert.equal(await pagoCom("eva"), "cartao");
+  assert.equal(await pagoCom("fabi"), "google_play");
+  assert.equal(await pagoCom("ana"), undefined); // sem plano pago
+});
+
+// ---------------------------------------------------------------- volta do Stripe para o app
+
+test("volta do pagamento: página https abre o app com o id da sessão; id fora do formato não passa", async () => {
+  const ok = await fetch(`${base}/pagamento/concluido?session_id=cs_live_abcDEF123456`);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get("cache-control"), "no-store");
+  const csp = ok.headers.get("content-security-policy");
+  const nonce = /script-src 'nonce-([^']+)'/.exec(csp)?.[1];
+  assert.ok(nonce, csp);
+  const html = await ok.text();
+  assert.ok(html.includes(`<script nonce="${nonce}">`));
+  assert.ok(html.includes('href="onzemotores://payment-success?session_id=cs_live_abcDEF123456"'));
+  assert.ok(html.includes('location.replace("onzemotores://payment-success?session_id=cs_live_abcDEF123456")'));
+  assert.ok(html.includes("noindex"));
+
+  const ruim = await (await fetch(`${base}/pagamento/concluido?session_id=${encodeURIComponent('cs_live_x"><script>alert(1)</script>')}`)).text();
+  assert.ok(!ruim.includes("alert(1)"));
+  assert.ok(ruim.includes('href="onzemotores://payment-success"'));
+
+  const cancelou = await (await fetch(`${base}/pagamento/cancelado?session_id=cs_live_abcDEF123456`)).text();
+  assert.ok(cancelou.includes('href="onzemotores://payment-cancel"'));
+  assert.ok(cancelou.includes("nada foi cobrado"));
+});
+
+test("endereço público: https fora da máquina local; PUBLIC_URL manda quando existe", () => {
+  const pedido = (host, protocol = "http") => ({ protocol, get: (h) => (h === "host" ? host : undefined) });
+  const antes = process.env.PUBLIC_URL;
+  try {
+    delete process.env.PUBLIC_URL;
+    assert.equal(urlPublica(pedido("api.onzemotores.com.br")), "https://api.onzemotores.com.br");
+    assert.equal(urlPublica(pedido("127.0.0.1:4882")), "http://127.0.0.1:4882");
+    assert.equal(urlPublica(pedido("localhost:4882")), "http://localhost:4882");
+    process.env.PUBLIC_URL = "https://outro.exemplo.com/";
+    assert.equal(urlPublica(pedido("api.onzemotores.com.br")), "https://outro.exemplo.com");
+  } finally {
+    if (antes === undefined) delete process.env.PUBLIC_URL;
+    else process.env.PUBLIC_URL = antes;
+  }
+});

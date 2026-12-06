@@ -374,6 +374,7 @@ test("GET /v2/app traz assinaturaPlay e anuncios; o admin grava googlePlay e ads
     "anuncios",
     "assinaturaPlay",
     "bloquearMotoresGratis",
+    "cobranca",
     "forcarAtualizacao",
     "manutencao",
     "mensagemManutencao",

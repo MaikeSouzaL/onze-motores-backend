@@ -435,7 +435,7 @@ test("cabeçalhos de segurança presentes; JSON inválido -> 400", async () => {
 
 test("GET /v2/app é público e /v2/me devolve o contrato completo", async () => {
   const app = await api("GET", "/api/v2/app");
-  assert.deepEqual(Object.keys(app.json).sort(), ["anuncios", "assinaturaPlay", "bloquearMotoresGratis", "forcarAtualizacao", "manutencao", "mensagemManutencao", "versaoMinima"]);
+  assert.deepEqual(Object.keys(app.json).sort(), ["anuncios", "assinaturaPlay", "bloquearMotoresGratis", "cobranca", "forcarAtualizacao", "manutencao", "mensagemManutencao", "versaoMinima"]);
   assert.equal(app.json.versaoMinima, "2.0.0");
   // Sem frase gravada o app usa a padrão.
   assert.equal(app.json.mensagemManutencao, null);

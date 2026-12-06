@@ -101,3 +101,34 @@ export function paginaPedidoRecebido() {
 <p class="aviso">Se você assina pela Google Play, cancele a assinatura na Play para não ser cobrado de novo.</p>`
   );
 }
+
+/**
+ * Volta do pagamento no Stripe: abre o app (onzemotores://) e mostra o botão para quando o navegador não abre sozinho.
+ * Não indexa. O script só roda com o nonce desta resposta (o CSP do site bloqueia o resto).
+ */
+export function paginaVoltaPagamento({ concluido, destino, nonce }) {
+  const titulo = concluido ? "Pagamento enviado" : "Pagamento não concluído";
+  const texto = concluido
+    ? "Pronto. Volte para o Onze Motores: o plano é liberado assim que o pagamento cair. No Pix isso leva alguns segundos depois de pagar no banco."
+    : "O pagamento foi cancelado e nada foi cobrado. Volte para o Onze Motores para tentar de novo quando quiser.";
+  return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>${esc(titulo)} - Onze Motores</title>
+<style>${CSS}.botao{display:inline-block;margin-top:18px;background:#D97757;color:#1f1e1d;border-radius:8px;padding:13px 22px;font-weight:700;text-decoration:none}</style>
+</head>
+<body>
+<main>
+<h1>${esc(titulo)}</h1>
+<p>${esc(texto)}</p>
+<a class="botao" href="${esc(destino)}">Voltar para o app</a>
+<p class="aviso">Se o app não abrir, feche esta página e abra o Onze Motores.</p>
+</main>
+<script nonce="${esc(nonce)}">location.replace(${JSON.stringify(destino).replace(/</g, "\u003c")});</script>
+</body>
+</html>
+`;
+}

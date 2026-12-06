@@ -11,7 +11,11 @@ const paymentReceiptSchema = new mongoose.Schema({
   stripeCustomerId: { type: String },
   stripeSubscriptionId: { type: String },
   stripeSessionId: { type: String },
-  
+  // Renovação do cartão (aditivo): um recibo por fatura do Stripe.
+  stripeInvoiceId: { type: String, unique: true, sparse: true },
+  // Como pagou no Stripe (aditivo): "card" ou "pix".
+  paymentMethod: { type: String },
+
   // Google Play (aditivo): um recibo por pedido (latestOrderId); índice único evita duplicar.
   provider: { type: String },
   googlePlayOrderId: { type: String, unique: true, sparse: true },

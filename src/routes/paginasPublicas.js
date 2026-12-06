@@ -1,10 +1,12 @@
 /**
- * Páginas públicas na raiz do site (fora de /api): política de privacidade, termos, exclusão de conta
- * e app-ads.txt do AdMob. Não passam por login nem pelo bloqueio de manutenção (que só existe no app).
+ * Páginas públicas na raiz do site (fora de /api): política de privacidade, termos, exclusão de conta,
+ * volta do pagamento no Stripe e app-ads.txt do AdMob. Não passam por login nem pelo bloqueio de manutenção (que só existe no app).
  */
+import crypto from "node:crypto";
 import express from "express";
 import { limitarTaxa } from "../middleware/hardening.js";
-import { paginaPrivacidade, paginaTermos, paginaExcluirConta, paginaPedidoRecebido } from "../legal/paginas.js";
+import { paginaPrivacidade, paginaTermos, paginaExcluirConta, paginaPedidoRecebido, paginaVoltaPagamento } from "../legal/paginas.js";
+import { CANCELA_APP, ID_SESSAO, VOLTA_APP } from "../services/stripeCobranca.service.js";
 import { registrarPedidoExclusao, validarPedidoExclusao } from "../controllers/exclusaoPublica.controller.js";
 
 const router = express.Router();
@@ -48,6 +50,25 @@ router.post(
     return html(res, paginaPedidoRecebido(), 201);
   })
 );
+
+/**
+ * Volta do Stripe (success_url e cancel_url): a página abre o app. O id da sessão só passa se tiver o formato do
+ * Stripe; quem libera o plano é o servidor (aviso do Stripe ou conferência do app), nunca esta página.
+ */
+function voltaPagamento(concluido) {
+  return (req, res) => {
+    const id = typeof req.query.session_id === "string" && ID_SESSAO.test(req.query.session_id) ? req.query.session_id : null;
+    const destino = concluido ? (id ? `${VOLTA_APP}?session_id=${id}` : VOLTA_APP) : CANCELA_APP;
+    const nonce = crypto.randomBytes(16).toString("base64");
+    res.set("Content-Security-Policy", `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
+    res.set("Content-Type", "text/html; charset=utf-8");
+    res.set("Cache-Control", "no-store");
+    res.set("Referrer-Policy", "no-referrer");
+    return res.status(200).send(paginaVoltaPagamento({ concluido, destino, nonce }));
+  };
+}
+router.get("/pagamento/concluido", voltaPagamento(true));
+router.get("/pagamento/cancelado", voltaPagamento(false));
 
 /** app-ads.txt do AdMob: o conteúdo vem da variável ADMOB_APP_ADS_TXT (uma ou mais linhas). */
 router.get("/app-ads.txt", (_req, res) => {

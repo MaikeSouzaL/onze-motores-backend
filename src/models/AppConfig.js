@@ -93,6 +93,13 @@ const appConfigSchema = new mongoose.Schema({
     sync: { type: mongoose.Schema.Types.Mixed, default: null },
   },
 
+  // Por onde o app cobra a assinatura (escolha do admin no painel). Aditivo: doc antigo fica na Google Play.
+  // stripe: página segura do Stripe por cima do app; cartão renova sozinho, Pix (stripePix) vale pelo período pago.
+  billing: {
+    method: { type: String, enum: ['google_play', 'stripe'], default: 'google_play' },
+    stripePix: { type: Boolean, default: false },
+  },
+
   // Anúncios (AdMob) para quem não assina. Aditivo: desligado por padrão.
   // interstitialEveryMinutes: 0 = sem tela cheia; 3 a 120 = intervalo mínimo entre telas cheias.
   ads: {

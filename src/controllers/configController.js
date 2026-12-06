@@ -4,7 +4,7 @@ import { produtosDoConfig } from '../services/googlePlay.service.js';
 import { sincronizarPrecosPlay } from '../services/playPrecos.service.js';
 
 /** Blocos que o admin pode alterar via POST /api/config (lista branca, D-003). */
-const BLOCOS_PERMITIDOS = ['pricing', 'freeTier', 'paidTier', 'general', 'freeTrial', 'offer', 'googlePlay', 'ads'];
+const BLOCOS_PERMITIDOS = ['pricing', 'freeTier', 'paidTier', 'general', 'freeTrial', 'offer', 'googlePlay', 'ads', 'billing'];
 
 /** Blocos da loja (Google Play e anúncios): gravados só depois de validados campo a campo. */
 const ID_PRODUTO = /^[a-z0-9._]{1,100}$/;
@@ -30,6 +30,19 @@ function validarBlocosLoja(entrada) {
         return { erro: `googlePlay.${campo}: use de 1 a 100 caracteres entre a-z, 0-9, ponto e sublinhado.` };
       }
       salvar[`googlePlay.${campo}`] = g[campo];
+    }
+  }
+  // Meio de cobrança (Google Play ou Stripe) e Pix no Stripe.
+  const b = entrada.billing;
+  if (b !== undefined) {
+    if (!b || typeof b !== 'object' || Array.isArray(b)) return { erro: 'billing inválido.' };
+    if (b.method !== undefined) {
+      if (!['google_play', 'stripe'].includes(b.method)) return { erro: 'billing.method: use "google_play" ou "stripe".' };
+      salvar['billing.method'] = b.method;
+    }
+    if (b.stripePix !== undefined) {
+      if (typeof b.stripePix !== 'boolean') return { erro: 'billing.stripePix deve ser verdadeiro ou falso.' };
+      salvar['billing.stripePix'] = b.stripePix;
     }
   }
   const a = entrada.ads;
@@ -118,7 +131,7 @@ export const updateAppConfig = async (req, res) => {
     // tela acabou de gravar. Quem manda o bloco inteiro (app antigo) fica com o mesmo resultado de antes.
     const updateData = {};
     for (const bloco of permitidos) {
-      if (bloco === 'googlePlay' || bloco === 'ads') continue; // validados abaixo
+      if (bloco === 'googlePlay' || bloco === 'ads' || bloco === 'billing') continue; // validados abaixo
       const valor = entrada[bloco];
       if (valor === undefined) continue;
       if (valor && typeof valor === 'object' && !Array.isArray(valor)) {
@@ -126,7 +139,7 @@ export const updateAppConfig = async (req, res) => {
       } else updateData[bloco] = valor;
     }
 
-    // Google Play e anúncios: só os campos conhecidos e válidos.
+    // Google Play, anúncios e meio de cobrança: só os campos conhecidos e válidos.
     const loja = validarBlocosLoja(entrada);
     if (loja.erro) return res.status(400).json({ success: false, codigo: 'CONFIG_INVALIDA', message: loja.erro });
     Object.assign(updateData, loja.salvar);

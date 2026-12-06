@@ -86,6 +86,15 @@ export const lerPlay = async () => {
     throw e;
   }
 };
+/** Situação do Stripe no servidor (chave de teste ou real, avisos ligados); null no servidor antigo. Nunca traz a chave. */
+export const lerStripe = async () => {
+  try {
+    return dados(await api.get('/v2/admin/stripe'));
+  } catch (e) {
+    if ((e as ErroApi).status === 404) return null;
+    throw e;
+  }
+};
 export const enviarPrecosPlay = () => api.post('/v2/admin/google-play/sincronizar', {}, { tempo: 40000 }).then(dados);
 export const listarExclusoes = () => api.get('/v2/admin/pedidos-exclusao').then(lista);
 export const concluirExclusao = (id: string, apagarDados: boolean) => api.post(`/v2/admin/pedidos-exclusao/${encodeURIComponent(id)}/concluir`, { apagarDados }).then(dados);

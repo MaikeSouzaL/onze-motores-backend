@@ -1,11 +1,12 @@
 /**
- * Planos e limites (ADM-02 e ADM-02b do app): preços, Google Play, limite do plano gratuito, teste grátis, motores de
- * outras contas e a oferta para quem não assina, com o que muda e quem é afetado antes de salvar.
- * O preço salvo vai sozinho para a Google Play (o servidor troca lá).
+ * Planos e limites (ADM-02 e ADM-02b do app): preços, meio de cobrança (Google Play ou Stripe), Google Play, limite do
+ * plano gratuito, teste grátis, motores de outras contas e a oferta para quem não assina, com o que muda e quem é
+ * afetado antes de salvar. O preço salvo vai sozinho para a Google Play (o servidor troca lá); no Stripe ele vale
+ * direto em cada pagamento novo.
  */
 import * as React from 'react';
 import { RefreshCw, Send } from 'lucide-react';
-import { lerConfig, salvarConfig, listarUsuarios, lerPlay, enviarPrecosPlay, lerMe } from '@/lib/api';
+import { lerConfig, salvarConfig, listarUsuarios, lerPlay, enviarPrecosPlay, lerMe, lerStripe } from '@/lib/api';
 import { dataBR, dinheiro, lerFimDoDiaBR, lerNumero, mascararDataBR, mensagemDeErro, numeroParaCampo, plural, quando, situacaoDoUsuario, type UsuarioLista } from '@/lib/util';
 import { useMudancasNaoSalvas, useRoteador } from '@/roteador';
 import { Botao } from '@/components/ui/botao';
@@ -22,6 +23,8 @@ import { abrirDialogo, avisar, confirmar } from '@/components/dialogos';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Config = any;
 type Play = any;
+type Stripe = any;
+type Meio = 'google_play' | 'stripe';
 
 const OFERTA_VAZIA = { enabled: false, title: '', text: '', endsAt: null, everyDays: 0 };
 const TITULO_MAX = 60;
@@ -49,8 +52,13 @@ function doConfig(c: Config) {
     ofertaAte: o.endsAt ? dataBR(o.endsAt) : '',
     frequencia: (dias >= 1 ? 'dias' : 'sempre') as 'dias' | 'sempre',
     ofertaDias: dias >= 1 ? String(dias) : '3',
+    meio: (c.billing?.method === 'stripe' ? 'stripe' : 'google_play') as Meio,
+    pix: c.billing?.stripePix === true,
   };
 }
+
+const NOME_MEIO: Record<Meio, string> = { google_play: 'Google Play', stripe: 'Stripe' };
+const nomeDoMeio = (meio: Meio, pix: boolean) => (meio === 'stripe' ? (pix ? 'Stripe (cartão e Pix)' : 'Stripe (só cartão)') : NOME_MEIO.google_play);
 
 const textoFrequencia = (dias: number) => (dias >= 1 ? `A cada ${plural(dias, 'dia', 'dias')}` : 'Sempre que abrir o app');
 
@@ -124,7 +132,7 @@ function motivosDasFalhas(play: Play) {
   return lista;
 }
 
-function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play) {
+function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play, stripe: Stripe) {
   const ate = lerFimDoDiaBR(r.ofertaAte);
   const c = {
     mensal: lerNumero(r.mensal),
@@ -150,6 +158,12 @@ function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play)
   if (c.ofertaAte === 'invalida') erros.ofertaAte = 'Digite a data como dd/mm/aaaa, ou deixe vazio para não ter prazo.';
   else if (r.ofertaLigada && c.ofertaAte && c.ofertaAte.getTime() < Date.now()) erros.ofertaAte = 'Essa data já passou: a oferta não apareceria. Escolha uma data futura ou deixe vazio.';
   if (r.frequencia === 'dias' && (c.ofertaCada === null || c.ofertaCada < 1 || c.ofertaCada > 30 || !Number.isInteger(c.ofertaCada))) erros.ofertaDias = 'Digite de 1 a 30 dias.';
+  const temCobranca = !!config.billing;
+  const meioAntes: Meio = config.billing?.method === 'stripe' ? 'stripe' : 'google_play';
+  if (temCobranca && r.meio === 'stripe' && meioAntes !== 'stripe' && stripe && !stripe.configurado)
+    erros.meio = 'O servidor ainda não tem a chave do Stripe. Sem ela ninguém consegue pagar: continue na Google Play até a chave ser colocada.';
+  if (temCobranca && r.meio === 'stripe' && r.pix && !(config.billing?.stripePix === true) && stripe?.conta && !stripe.conta.pix)
+    erros.pix = 'O Pix ainda não está liberado na conta do Stripe. Ligue o Pix no painel do Stripe (Configurações › Formas de pagamento) e volte aqui.';
 
   const mudancas: Array<{ rotulo: string; antes: string; depois: string }> = [];
   const afetados: string[] = [];
@@ -163,16 +177,34 @@ function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play)
   if (r.testeLigado !== !!config.freeTrial.enabled) mudancas.push({ rotulo: 'Teste grátis', antes: ligado(config.freeTrial.enabled), depois: ligado(r.testeLigado) });
   if (r.testeLigado && c.dias !== null && c.dias !== config.freeTrial.days) mudancas.push({ rotulo: 'Dias de teste', antes: String(config.freeTrial.days), depois: String(c.dias) });
 
+  const pixAntes = config.billing?.stripePix === true;
+  const mudouMeio = temCobranca && (r.meio !== meioAntes || (r.meio === 'stripe' && r.pix !== pixAntes));
+  if (mudouMeio) mudancas.push({ rotulo: 'Meio de cobrança', antes: nomeDoMeio(meioAntes, pixAntes), depois: nomeDoMeio(r.meio, r.pix) });
+
   const us = usuarios;
   const pagantes = us.filter((u) => situacaoDoUsuario(u) === 'pago').length;
   const gratuitos = us.filter((u) => situacaoDoUsuario(u) === 'gratis').length;
   const mudouPreco = mudancas.some((m) => m.rotulo.startsWith('Preço'));
   if (mudouPreco)
     afetados.push(
-      play === null
-        ? 'O servidor em uso ainda não leva o preço para a Google Play: troque também na Play Console, porque quem cobra é a Google Play.'
-        : 'O servidor troca o preço na Google Play ao salvar. Vale para quem assinar dali em diante; quem já assina continua com o preço de quando assinou.',
+      r.meio === 'stripe'
+        ? 'No Stripe o preço novo vale para quem pagar dali em diante; quem já assina no cartão continua com o preço de quando assinou. O servidor também leva o preço para a Google Play.'
+        : play === null
+          ? 'O servidor em uso ainda não leva o preço para a Google Play: troque também na Play Console, porque quem cobra é a Google Play.'
+          : 'O servidor troca o preço na Google Play ao salvar. Vale para quem assinar dali em diante; quem já assina continua com o preço de quando assinou.',
     );
+  if (mudouMeio && r.meio !== meioAntes) {
+    if (r.meio === 'stripe') {
+      afetados.push(
+        `Quem for assinar passa a pagar numa página segura do Stripe, por cima do app: ${r.pix ? 'cartão (renova sozinho) ou Pix (vale 1 mês ou 1 ano e não renova sozinho)' : 'cartão, que renova sozinho'}.`,
+      );
+      afetados.push('Quem já assina pela Google Play continua lá até cancelar.');
+      afetados.push('Se o app estiver na Play Store, a Google pode tirar da loja um app que cobra a assinatura fora da Google Play.');
+    } else {
+      afetados.push('Quem for assinar passa a pagar pela Google Play.');
+      afetados.push('Quem já assina no cartão pelo Stripe continua sendo cobrado no cartão até cancelar; quem pagou por Pix usa até vencer.');
+    }
+  } else if (mudouMeio) afetados.push(r.pix ? 'O Pix volta a aparecer na tela de assinar.' : 'O Pix some da tela de assinar; quem já pagou por Pix usa até vencer.');
   if (mudouPreco && pagantes > 0) afetados.push(`${plural(pagantes, 'assinante pagante', 'assinantes pagantes')} hoje.`);
   if (c.limite !== null && c.limite !== config.freeTier.maxMotors) {
     afetados.push(`${plural(gratuitos, 'usuário no plano gratuito', 'usuários no plano gratuito')} passa${gratuitos === 1 ? '' : 'm'} a valer o novo limite.`);
@@ -203,11 +235,11 @@ function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play)
     if (mudancas.length > n) {
       const naoPagam = us.filter((u) => !['pago', 'admin', 'cancelada'].includes(situacaoDoUsuario(u))).length;
       afetados.push(`${plural(naoPagam, 'usuário que ainda não assina passa', 'usuários que ainda não assinam passam')} a ver a oferta nova na próxima vez que ela aparecer.`);
-      afetados.push('O texto da oferta não muda o preço cobrado: quem cobra é a Google Play, com os preços acima.');
+      afetados.push(`O texto da oferta não muda o preço cobrado: quem cobra é ${r.meio === 'stripe' ? 'o Stripe' : 'a Google Play'}, com os preços acima.`);
     }
   }
   const sujo = JSON.stringify(r) !== JSON.stringify(doConfig(config));
-  return { c, erros, valido: Object.keys(erros).length === 0, mudancas, afetados, ofertaNova, temOferta, sujo };
+  return { c, erros, valido: Object.keys(erros).length === 0, mudancas, afetados, ofertaNova, temOferta, temCobranca, sujo };
 }
 
 type Conta = ReturnType<typeof calcular>;
@@ -224,6 +256,8 @@ export default function Planos() {
   const [play, setPlay] = React.useState<Play | undefined>(undefined);
   const [erroPlay, setErroPlay] = React.useState<string | null>(null);
   const [enviando, setEnviando] = React.useState(false);
+  const [stripe, setStripe] = React.useState<Stripe | undefined>(undefined);
+  const [erroStripe, setErroStripe] = React.useState<string | null>(null);
   const releitura = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const carregar = React.useCallback(async () => {
@@ -252,15 +286,25 @@ export default function Planos() {
     }
   }, []);
 
+  const carregarStripe = React.useCallback(async () => {
+    setErroStripe(null);
+    try {
+      setStripe(await lerStripe());
+    } catch (e) {
+      setErroStripe(mensagemDeErro(e, 'Não foi possível conferir o Stripe no servidor.'));
+    }
+  }, []);
+
   React.useEffect(() => {
     carregarPlay();
+    carregarStripe();
     carregar();
     return () => {
       if (releitura.current) clearTimeout(releitura.current);
     };
-  }, [carregar, carregarPlay]);
+  }, [carregar, carregarPlay, carregarStripe]);
 
-  const k: Conta | null = r && config ? calcular(r, config, usuarios, play) : null;
+  const k: Conta | null = r && config ? calcular(r, config, usuarios, play, stripe) : null;
   const ref = React.useRef({ k, salvando });
   ref.current = { k, salvando };
   useMudancasNaoSalvas(() => !!ref.current.k?.sujo && !ref.current.salvando);
@@ -291,6 +335,7 @@ export default function Planos() {
         paidTier: parcial ? { canOnlySeeOwnMotors: !r.catalogoPago } : { ...config.paidTier, canOnlySeeOwnMotors: !r.catalogoPago },
         freeTrial: { enabled: r.testeLigado, days: r.testeLigado ? k.c.dias : config.freeTrial.days },
         ...(k.temOferta && k.ofertaNova ? { offer: k.ofertaNova } : {}),
+        ...(k.temCobranca ? { billing: { method: r.meio, stripePix: r.pix } } : {}),
       });
       const novo = resp?.data;
       if (!novo) throw new Error('O servidor não confirmou o salvamento.');
@@ -333,7 +378,7 @@ export default function Planos() {
   const topo = (
     <Cabecalho
       titulo="Planos e limites"
-      texto="Preços, o que o plano gratuito tem, teste grátis e a oferta para quem ainda não assina. Antes de salvar você vê o que muda e quem é afetado. Os limites valem no servidor."
+      texto="Preços, por onde o app cobra, o que o plano gratuito tem, teste grátis e a oferta para quem ainda não assina. Antes de salvar você vê o que muda e quem é afetado. Os limites valem no servidor."
       acoes={
         <Botao
           icone={<RefreshCw />}
@@ -342,6 +387,7 @@ export default function Planos() {
             if (k?.sujo && !(await confirmar({ titulo: 'Descartar as mudanças?', texto: 'Atualizar lê de novo o que está salvo no servidor.', ok: 'Descartar', perigo: true }))) return;
             carregar();
             carregarPlay();
+            carregarStripe();
           }}
         >
           Atualizar
@@ -425,7 +471,8 @@ export default function Planos() {
             </div>
           </Cartao>
         </Coluna>
-        <div className="min-w-0">
+        <div className="grid min-w-0 content-start gap-4">
+          {k.temCobranca ? <BlocoCobranca r={r} erro={erros.meio} erroPix={erros.pix} stripe={stripe} erroStripe={erroStripe} tentar={carregarStripe} mudar={mudarR} /> : null}
           <BlocoPlay config={config} play={play} erroPlay={erroPlay} enviando={enviando} enviar={enviarPlay} tentar={carregarPlay} />
         </div>
       </Grade>
@@ -517,7 +564,8 @@ export default function Planos() {
               </CartaoCorpo>
             ) : null}
             <p className="m-0 border-t border-borda px-5 py-3.5 text-[13px] leading-5 text-mudo">
-              O texto da oferta não muda o preço cobrado. Para dar desconto de verdade, baixe o preço acima: o servidor leva o preço novo para a Google Play.
+              O texto da oferta não muda o preço cobrado. Para dar desconto de verdade, baixe o preço acima:{' '}
+              {r.meio === 'stripe' ? 'ele vale no próximo pagamento pelo Stripe.' : 'o servidor leva o preço novo para a Google Play.'}
             </p>
           </Cartao>
           <Bloco titulo="Prévia" sub="Como aparece no celular">
@@ -544,6 +592,119 @@ export default function Planos() {
         </BarraSalvar>
       ) : null}
     </div>
+  );
+}
+
+function linhasDoStripe(st: Stripe): Array<[string, string]> {
+  const linhas: Array<[string, string]> = [
+    ['Chave no servidor', !st.configurado ? 'Falta colocar' : st.modo === 'real' ? 'Real (cobra de verdade)' : 'Teste (ninguém é cobrado)'],
+    ['Avisos do Stripe', st.avisos ? 'Ligados' : 'Faltam ligar'],
+  ];
+  const c = st.conta;
+  if (c) {
+    if (c.nome) linhas.push(['Conta', c.nome]);
+    linhas.push(['Cobrar no cartão', c.cobra && c.cartao ? 'Liberado' : 'Bloqueado']);
+    linhas.push(['Pix', c.pix ? 'Liberado' : 'Não ligado na conta']);
+    linhas.push(['Repasse ao banco', c.repassa ? 'Liberado' : 'Parado']);
+  }
+  return linhas;
+}
+
+/** Por onde o app cobra: Google Play ou Stripe (cartão e, se ligado, Pix). */
+function BlocoCobranca({
+  r,
+  erro,
+  erroPix,
+  stripe,
+  erroStripe,
+  tentar,
+  mudar,
+}: {
+  r: Form;
+  erro?: string;
+  erroPix?: string;
+  stripe: Stripe;
+  erroStripe: string | null;
+  tentar: () => void;
+  mudar: (p: Partial<Form>) => void;
+}) {
+  return (
+    <Cartao>
+      <CartaoTopo titulo="Meio de cobrança" sub="Por onde o app cobra a assinatura" />
+      <CartaoCorpo className="grid gap-3">
+        <Segmentado
+          rotulo="Meio de cobrança"
+          opcoes={[
+            { valor: 'google_play', texto: 'Google Play' },
+            { valor: 'stripe', texto: 'Stripe' },
+          ]}
+          valor={r.meio}
+          aoMudar={(v) => mudar({ meio: v as Meio })}
+        />
+        <p className="m-0 text-[13px] leading-5 text-mudo">
+          {r.meio === 'stripe'
+            ? 'A pessoa paga numa página segura do Stripe que abre por cima do app e volta sozinha quando o pagamento cai.'
+            : 'A janela de pagamento da Google Play abre por cima do app. A Google fica com parte de cada pagamento.'}
+        </p>
+        {erro ? <Aviso tipo="erro">{erro}</Aviso> : null}
+        {r.meio === 'stripe' ? <Aviso tipo="alerta">Com o app na Play Store, a Google pode tirar da loja um app que cobra a assinatura fora da Google Play.</Aviso> : null}
+      </CartaoCorpo>
+      {r.meio === 'stripe' ? (
+        <>
+          <div className="border-t border-borda">
+            <LinhaInterruptor id="pix" titulo="Aceitar Pix" texto="Vale 1 mês ou 1 ano e não renova sozinho. O cartão renova sozinho." ligado={r.pix} aoMudar={(v) => mudar({ pix: v })} />
+            {erroPix ? (
+              <CartaoCorpo className="pt-0">
+                <Aviso tipo="erro">{erroPix}</Aviso>
+              </CartaoCorpo>
+            ) : null}
+          </div>
+          <div className="border-t border-borda">
+            {erroStripe ? (
+              <CartaoCorpo>
+                <Aviso tipo="erro">{erroStripe}</Aviso>
+                <div className="mt-3">
+                  <Botao icone={<RefreshCw />} onClick={tentar}>
+                    Tentar de novo
+                  </Botao>
+                </div>
+              </CartaoCorpo>
+            ) : stripe === undefined ? (
+              <CartaoCorpo className="text-sm text-texto2">Conferindo o Stripe no servidor…</CartaoCorpo>
+            ) : stripe === null ? (
+              <CartaoCorpo>
+                <Aviso>O servidor em uso ainda não cobra pelo Stripe. Publique a versão nova do servidor antes de escolher o Stripe.</Aviso>
+              </CartaoCorpo>
+            ) : (
+              <>
+                <Dados className="py-1" linhas={linhasDoStripe(stripe)} />
+                {stripe.configurado && stripe.modo !== 'real' ? (
+                  <CartaoCorpo className="border-t border-borda">
+                    <Aviso>Modo de teste: ninguém é cobrado de verdade. Para testar, pague com o cartão 4242 4242 4242 4242, qualquer validade futura e qualquer código.</Aviso>
+                  </CartaoCorpo>
+                ) : null}
+                {stripe.conta && stripe.conta.pendencias > 0 ? (
+                  <CartaoCorpo className="border-t border-borda">
+                    <Aviso tipo="alerta">
+                      O Stripe pede dados que faltam no cadastro da conta. Enquanto isso o dinheiro fica parado no Stripe e a conta pode parar de cobrar. Entre no painel do Stripe e complete o que ele
+                      pedir.
+                    </Aviso>
+                  </CartaoCorpo>
+                ) : null}
+                {stripe.configurado && !stripe.avisos ? (
+                  <CartaoCorpo className="border-t border-borda">
+                    <Aviso tipo="alerta">
+                      Sem os avisos do Stripe o plano liga quando a pessoa volta ao app, mas renovação, cancelamento e Pix pago depois não chegam. Ligue um aviso no Stripe para {stripe.enderecoAvisos}
+                      .
+                    </Aviso>
+                  </CartaoCorpo>
+                ) : null}
+              </>
+            )}
+          </div>
+        </>
+      ) : null}
+    </Cartao>
   );
 }
 

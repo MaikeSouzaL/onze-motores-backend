@@ -8,6 +8,19 @@ import {
 } from "./subscription.service.js";
 import { sendPushNotificationToUser } from "./pushNotification.service.js";
 import Subscription from "../models/Subscription.js";
+import { aplicarSessaoStripe, reciboDaRenovacao } from "./stripeCobranca.service.js";
+
+/**
+ * O aviso é de uma assinatura no cartão que não vale mais para quem passou a pagar por Pix? Então não mexe no plano
+ * (sem isto, a cobrança recusada de um cartão antigo derrubaria o plano pago por Pix). Só vale para quem já pagou
+ * por Pix: quem só usa cartão segue como antes.
+ */
+function avisoDeOutraAssinatura(userDoc, subscriptionId) {
+  if (!userDoc?.stripePix?.ultimoPagamento || !subscriptionId) return false;
+  const ignorar = userDoc.stripeSubscriptionId !== subscriptionId;
+  if (ignorar) console.log("[STRIPE] aviso de uma assinatura no cartão que não vale mais para a conta: plano mantido");
+  return ignorar;
+}
 
 /**
  * Processar evento do webhook do Stripe
@@ -26,6 +39,11 @@ export async function processStripeWebhook(event) {
   switch (normalizedType) {
     case "checkout.session.completed":
       await handleCheckoutCompleted(event.data.object);
+      break;
+
+    // Pix: o pagamento pode cair depois da sessão concluída.
+    case "checkout.session.async_payment_succeeded":
+      await aplicarSessaoStripe(event.data.object);
       break;
 
     case "customer.subscription.created":
@@ -60,6 +78,7 @@ function normalizeEventType(type) {
   // Se já for um tipo clássico, retorna como está
   const classic = [
     "checkout.session.completed",
+    "checkout.session.async_payment_succeeded",
     "customer.subscription.created",
     "customer.subscription.updated",
     "customer.subscription.deleted",
@@ -98,6 +117,13 @@ function normalizeEventType(type) {
  */
 async function handleCheckoutCompleted(session) {
   try {
+    // Pagamento criado pelo app 2.0 (cartão ou Pix, ver stripeCobranca.service.js): regras de lá.
+    if (session?.metadata?.forma) {
+      const r = await aplicarSessaoStripe(session);
+      console.log("[STRIPE] checkout concluído:", { forma: r.forma, ativo: r.ativo, pendente: r.pendente });
+      return;
+    }
+
     console.log("📥 ==========================================");
     console.log("📥 CHECKOUT CONCLUÍDO - PROCESSANDO WEBHOOK");
     console.log("📥 ==========================================");
@@ -236,6 +262,7 @@ async function handleSubscriptionUpdated(subscription) {
 
     userId = userDoc.uid; // Garantir que temos o userId correto
     console.log(`✅ Usuário identificado: ${userId}`);
+    if (avisoDeOutraAssinatura(userDoc, subscriptionId)) return;
 
     // Validação de segurança básica
     if (userDoc.stripeSubscriptionId && userDoc.stripeSubscriptionId !== subscriptionId) {
@@ -316,6 +343,8 @@ async function handleSubscriptionDeleted(subscription) {
       return;
     }
 
+    if (avisoDeOutraAssinatura(await Subscription.findOne({ uid: targetUserId }).lean(), subscription.id)) return;
+
     console.log(`❌ Assinatura cancelada para usuário: ${targetUserId}`);
 
     await cancelSubscription({ userId: targetUserId });
@@ -358,6 +387,7 @@ async function handlePaymentSucceeded(invoice) {
 
     const userId = userDoc.uid;
     console.log(`✅ Pagamento para usuário: ${userId}`);
+    if (avisoDeOutraAssinatura(userDoc, subscriptionId)) return;
 
     // Buscar data de expiração atualizada
     let newEndDate = null;
@@ -384,6 +414,11 @@ async function handlePaymentSucceeded(invoice) {
     await Subscription.findOneAndUpdate({ uid: userId }, updateData);
 
     console.log(`✅ Data de expiração atualizada para: ${newEndDate}`);
+
+    // Renovação do cartão: o recibo da cobrança nova (a 1ª cobrança tem o recibo da sessão de pagamento).
+    if (invoice.billing_reason === "subscription_cycle") {
+      await reciboDaRenovacao({ uid: userId, plano: userDoc.plan, invoice });
+    }
 
     await sendPushNotificationToUser(userId, {
       title: "Pagamento confirmado ✅",
@@ -420,6 +455,7 @@ async function handlePaymentFailed(invoice) {
 
     const userId = userDoc.uid;
     console.log(`⚠️ Pagamento falhou para usuário: ${userId}`);
+    if (avisoDeOutraAssinatura(userDoc, subscriptionId)) return;
 
     await Subscription.findOneAndUpdate({ uid: userId }, {
       status: "expired",

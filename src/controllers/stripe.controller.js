@@ -8,6 +8,7 @@ import { STRIPE_PRODUCTS } from "../constants/stripeProducts.js";
 import Subscription from "../models/Subscription.js";
 import AppConfig from "../models/AppConfig.js";
 import { activateSubscription } from "../services/subscription.service.js";
+import { aplicarSessaoStripe } from "../services/stripeCobranca.service.js";
 
 /**
  * Criar sessão de checkout no Stripe
@@ -367,6 +368,17 @@ export async function confirmSession(req, res, next) {
       return res
         .status(404)
         .json({ success: false, error: "Sessão não encontrada no Stripe" });
+    }
+
+    // Pagamento criado pelo app 2.0 (cartão ou Pix): mesmas regras da conferência nova (Pix soma o período uma vez só).
+    if (session.metadata?.forma) {
+      const dono = session.metadata?.userId || session.client_reference_id;
+      if (!req.user || (req.user.role !== "admin" && dono !== req.user.uid)) {
+        return res.status(403).json({ success: false, error: "Permissão negada" });
+      }
+      const r = await aplicarSessaoStripe(session);
+      if (!r.ativo) return res.status(409).json({ success: false, error: "Sessão ainda não concluída/paga" });
+      return res.json({ success: true, message: "Assinatura ativada via confirmação de sessão", data: { userId: dono } });
     }
 
     const paid =

@@ -75,6 +75,7 @@ export async function activateSubscription({
     }
     if (subscriptionId) {
       updateData.stripeSubscriptionId = subscriptionId;
+      updateData.provider = "stripe"; // assinatura no cartão (Stripe)
     }
 
     // Preservar createdAt se não existir
