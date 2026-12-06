@@ -1,5 +1,5 @@
 /**
- * Cadastro de motor pela foto da anotação (IA do DeepSeek, 06/12/2026), com a IA falsa.
+ * Cadastro de motor pela foto da anotação (IA do opencode.ai ou do DeepSeek, 06/12/2026), com a IA falsa.
  * Banco próprio (onze-motores-test-leitura).
  */
 import "./_suporte/ambiente-leitura.js";
@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import mongoose from "mongoose";
 import { buildApp } from "../src/app.js";
 import { definirFonteCertificados } from "../src/services/firebaseAuth.service.js";
-import { ErroLeituraIA, definirChamadaIA, extrairJson } from "../src/services/leituraIA.service.js";
+import { ErroLeituraIA, configDaIA, definirChamadaIA, extrairJson, lerImagemComIA, provedorIA } from "../src/services/leituraIA.service.js";
 import { motorDaLeitura } from "../src/utils/leituraMotor.js";
 import User from "../src/models/User.js";
 import Motor from "../src/models/Motor.js";
@@ -121,6 +121,64 @@ test("resposta da IA vira os campos do motor: tira o JSON do texto, ajusta a fas
 
   assert.deepEqual(motorDaLeitura({ naoEMotor: true }), { naoEMotor: true });
   assert.deepEqual(motorDaLeitura({}).motor, {});
+});
+
+test("provedor da IA: vale o escolhido quando tem chave; senão o opencode, depois o DeepSeek; a chamada vai para o endereço dele", async () => {
+  const guardar = ["IA_PROVEDOR", "OPENCODE_API_KEY", "OPENCODE_MODEL", "OPENCODE_BASE_URL", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "DEEPSEEK_BASE_URL"];
+  const antes = Object.fromEntries(guardar.map((k) => [k, process.env[k]]));
+  const fetchDeVerdade = globalThis.fetch;
+  try {
+    for (const k of guardar) delete process.env[k];
+    assert.equal(provedorIA(), null);
+    assert.equal(configDaIA(), null);
+
+    process.env.DEEPSEEK_API_KEY = "sk-deepseek";
+    assert.equal(provedorIA(), "deepseek");
+    process.env.OPENCODE_API_KEY = "  oc-chave  ";
+    assert.equal(provedorIA(), "opencode");
+    assert.deepEqual(configDaIA(), { provedor: "opencode", nome: "opencode.ai", base: "https://opencode.ai/inference/openai/v1", modelo: "deepseek-v4.1-flash", chave: "oc-chave" });
+
+    // IA_PROVEDOR escolhe; sem a chave dele, vale a ordem.
+    process.env.IA_PROVEDOR = " DeepSeek ";
+    assert.equal(provedorIA(), "deepseek");
+    assert.deepEqual(configDaIA(), { provedor: "deepseek", nome: "DeepSeek", base: "https://api.deepseek.com", modelo: "deepseek-flash", chave: "sk-deepseek" });
+    delete process.env.DEEPSEEK_API_KEY;
+    assert.equal(provedorIA(), "opencode");
+    process.env.IA_PROVEDOR = "outro";
+    assert.equal(provedorIA(), "opencode");
+
+    process.env.OPENCODE_MODEL = "deepseek-v4.1-flash-free";
+    process.env.OPENCODE_BASE_URL = "https://exemplo.test/v1///";
+    assert.deepEqual([configDaIA().modelo, configDaIA().base], ["deepseek-v4.1-flash-free", "https://exemplo.test/v1"]);
+
+    // A chamada de verdade (com o fetch falso): endereço, modelo e chave do provedor; 402 vira "sem saldo".
+    const chamadas = [];
+    let status = 200;
+    globalThis.fetch = async (url, op) => {
+      chamadas.push({ url, op });
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ marca: "WEG" }), reasoning_content: "pensando" } }] }), { status });
+    };
+    definirChamadaIA();
+    assert.deepEqual(await lerImagemComIA({ sistema: "s", texto: "t", imagemDataUrl: "data:image/png;base64,AA" }), { marca: "WEG" });
+    assert.equal(chamadas[0].url, "https://exemplo.test/v1/chat/completions");
+    assert.equal(chamadas[0].op.headers.Authorization, "Bearer oc-chave");
+    const corpo = JSON.parse(chamadas[0].op.body);
+    assert.equal(corpo.model, "deepseek-v4.1-flash-free");
+    assert.equal(corpo.messages[1].content[1].image_url.url, "data:image/png;base64,AA");
+
+    status = 402;
+    await assert.rejects(lerImagemComIA({ sistema: "s", texto: "t", imagemDataUrl: "data:image/png;base64,AA" }), (e) => e.codigo === "ia-desligada" && /sem saldo/.test(e.message));
+  } finally {
+    globalThis.fetch = fetchDeVerdade;
+    for (const k of guardar) {
+      if (antes[k] === undefined) delete process.env[k];
+      else process.env[k] = antes[k];
+    }
+    definirChamadaIA(async (p) => {
+      pedidos.push(p);
+      return resposta(p);
+    });
+  }
 });
 
 test("ler a foto: precisa de login, de poder cadastrar e da função liberada; sem chave da IA avisa", async () => {

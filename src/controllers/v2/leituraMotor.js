@@ -1,7 +1,7 @@
 /**
  * POST /api/v2/motores/ler-anotacao  { base64, mime }
- * Cadastro de motor pela foto (pedido do dono em 06/12/2026): o usuário tira a foto da anotação do caderno, a IA do
- * DeepSeek lê e devolve os campos do motor. Não grava nada: o app abre o cadastro já preenchido para a pessoa conferir
+ * Cadastro de motor pela foto (pedido do dono em 06/12/2026): o usuário tira a foto da anotação do caderno, a IA
+ * (opencode.ai ou DeepSeek, ver leituraIA.service.js) lê e devolve os campos do motor. Não grava nada: o app abre o cadastro já preenchido para a pessoa conferir
  * e salvar (os motores aparecem para todo mundo, então um número lido errado não pode entrar sem ninguém ver).
  *
  * Regras: precisa poder cadastrar motores e ter espaço no plano; a função "Cadastrar motor por foto" (motorPorFoto)

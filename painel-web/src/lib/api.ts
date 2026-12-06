@@ -115,6 +115,8 @@ export const lerFichaAcervo = (id: string) => api.get(`/v2/admin/painel/acervo/$
 /** Só os campos que mudaram; null apaga o valor. Devolve a ficha gravada. */
 export const salvarFichaAcervo = (id: string, corpo: Record<string, unknown>) => api.put(`/v2/admin/painel/acervo/${encodeURIComponent(id)}`, corpo).then((r: any) => r?.data?.ficha ?? null);
 export const criarMotor = (corpo: unknown) => api.post('/v2/motores', corpo);
+/** Cadastro pela foto da anotação (IA): devolve os campos lidos ({ motor, duvidas, maisDeUmMotor }); não grava nada. A IA pode levar até um minuto e meio. */
+export const lerAnotacao = (base64: string) => api.post('/v2/motores/ler-anotacao', { base64, mime: 'image/jpeg' }, { tempo: 120000 });
 export const atualizarMotor = (id: string, corpo: unknown) => api.put(`/v2/motores/${encodeURIComponent(id)}`, corpo);
 export const excluirMotor = (id: string) => api.del(`/v2/motores/${encodeURIComponent(id)}`);
 export const enviarArquivo = (corpo: unknown) => api.post('/v2/arquivos', corpo, { tempo: 60000 });

@@ -26,7 +26,7 @@ export const RECURSOS = {
   editarMotores: { porDia: true, legado: "canEditMotors", padrao: "livre" },
   excluirMotores: { porDia: true, legado: null, padrao: "livre", segue: "editarMotores" },
   duplicarMotor: { porDia: true, legado: null, padrao: "livre", segue: "cadastrarMotores" },
-  // Cadastrar motor pela foto da anotação (IA do DeepSeek, 06/12/2026). Começa só para quem assina: cada leitura custa.
+  // Cadastrar motor pela foto da anotação (IA do opencode.ai ou do DeepSeek, 06/12/2026). Começa só para quem assina: cada leitura custa.
   motorPorFoto: { porDia: true, legado: null, padrao: "pago" },
   fotosMotor: { porDia: true, legado: null, padrao: "livre", segue: "editarMotores" },
   historicoMotor: { porDia: true, legado: null, padrao: "livre" },

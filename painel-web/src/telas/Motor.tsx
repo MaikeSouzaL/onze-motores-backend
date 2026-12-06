@@ -5,8 +5,8 @@
  * texto e o painel mostra sem mexer.
  */
 import * as React from 'react';
-import { Check, Copy, FileText, ImagePlus, Plus, Trash2, X } from 'lucide-react';
-import { criarMotor, atualizarMotor, excluirMotor, enviarArquivo, lerMotor } from '@/lib/api';
+import { Check, Copy, FileText, ImagePlus, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { criarMotor, atualizarMotor, excluirMotor, enviarArquivo, lerAnotacao, lerMotor } from '@/lib/api';
 import { dataBR, fotoReduzida, mensagemDeErro, plural } from '@/lib/util';
 import {
   CAMADAS,
@@ -109,6 +109,64 @@ function arquivoEmBase64(arquivo: File): Promise<string> {
 }
 
 const nomeDoArquivo = (arquivo: File, padrao: string) => (arquivo.name || padrao).replace(/[\\/]/g, '-').slice(0, 120);
+
+/* ---------- cadastro pela foto da anotação (IA, pedido do dono em 06/12/2026) ---------- */
+
+/** Nome de cada campo do servidor como aparece no cadastro (o mesmo do app, cadastro/leituraFoto.ts). */
+const NOME_DO_CAMPO_LIDO: Record<string, string> = {
+  marca: 'marca',
+  modelo: 'modelo',
+  potencia: 'potência',
+  rotacao: 'rotação',
+  voltagem: 'tensão',
+  frequencia: 'frequência',
+  fase: 'fases',
+  amperagem: 'corrente',
+  ip: 'IP',
+  pacote: 'pacote',
+  diametro: 'diâmetro',
+  canal: 'ranhuras',
+  area: 'área da ranhura',
+  condutorPorRanhura: 'condutores por ranhura',
+  gruposPorFase: 'grupos por fase',
+  bobinasPorGrupo: 'bobinas por grupo',
+  passe: 'passo',
+  espiras: 'espiras',
+  bitolaFio: 'fio',
+  ligacao: 'ligação',
+  possuiAuxiliar: 'bobina auxiliar',
+  auxiliar: 'bobina auxiliar',
+  observacoes: 'observações',
+  bobinagem: 'enrolamento',
+};
+
+/** "espiras e passo", ou null quando a IA não teve dúvida. */
+function listaDeDuvidas(duvidas: readonly string[]): string | null {
+  const nomes = [...new Set(duvidas.map((d) => NOME_DO_CAMPO_LIDO[d]).filter((n): n is string => !!n))];
+  if (!nomes.length) return null;
+  return nomes.length === 1 ? nomes[0] : `${nomes.slice(0, -1).join(', ')} e ${nomes[nomes.length - 1]}`;
+}
+
+/** Erro da leitura com o motivo de verdade (o admin precisa saber se falta ligar a IA ou pôr créditos). */
+function mensagemDaLeitura(e: any): string {
+  if (e?.semRede) return mensagemDeErro(e);
+  const msg = typeof e?.message === 'string' ? e.message : '';
+  switch (e?.codigo) {
+    case 'IA_DESLIGADA':
+      return /saldo|crédito/i.test(msg)
+        ? `${msg} Coloque créditos na conta do opencode.ai e tente de novo.`
+        : /chave/i.test(msg)
+          ? `${msg} Grave a chave de novo no servidor com bash scripts/ligar-opencode.sh.`
+          : 'A IA ainda não foi ligada no servidor. Para ligar, rode bash scripts/ligar-opencode.sh no servidor.';
+    case 'IA_FALHOU':
+    case 'FOTO_SEM_MOTOR':
+    case 'FOTO_NAO_ENTENDIDA':
+    case 'ARQUIVO_GRANDE':
+      return msg || 'Não foi possível ler a foto agora. Tente de novo.';
+    default:
+      return mensagemDeErro(e, 'Não foi possível ler a foto agora. Tente de novo.');
+  }
+}
 
 /** Linha de campos lado a lado que vira coluna no celular. */
 function Linha({ children, className }: { children: React.ReactNode; className?: string }) {
@@ -734,6 +792,9 @@ export default function Motor() {
   const novo = rota.param === 'novo';
   const id = novo ? '' : (rota.param ?? '');
   const de = novo ? rota.query.get('de') : null;
+  // Motor novo do zero: dá para preencher pela foto da anotação (IA). "?ia=1" vem do botão da lista.
+  const comIA = novo && !de;
+  const pedidoIA = comIA && rota.query.get('ia') === '1';
 
   const [carregando, setCarregando] = React.useState(!novo || !!de);
   const [erro, setErro] = React.useState<string | null>(null);
@@ -747,6 +808,8 @@ export default function Motor() {
   const [excluindo, setExcluindo] = React.useState(false);
   const [enviando, setEnviando] = React.useState<Record<string, string>>({});
   const [irParaErro, setIrParaErro] = React.useState(0);
+  const [lendo, setLendo] = React.useState(false);
+  const [leitura, setLeitura] = React.useState<{ duvidas: string[]; maisDeUmMotor: boolean } | null>(null);
   const salvo = React.useRef(false);
   const vivo = React.useRef(true);
   React.useEffect(
@@ -928,6 +991,39 @@ export default function Motor() {
     }
   }
 
+  /** A IA lê a foto da anotação e preenche o formulário; nada é gravado até tocar em "Cadastrar motor". */
+  async function lerFoto() {
+    if (sujo) {
+      const ok = await confirmar({
+        titulo: 'Trocar o que já foi preenchido?',
+        texto: 'Os campos passam a ter o que a IA ler na foto. As fotos e o PDF que você já enviou continuam.',
+        ok: 'Escolher a foto',
+        cancelar: 'Voltar',
+      });
+      if (!ok) return;
+    }
+    const arquivo = await escolherArquivo('image/jpeg,image/png,image/webp,image/heic,image/heif');
+    if (!arquivo || !vivo.current) return;
+    setLendo(true);
+    try {
+      const base64 = await fotoEmBase64(arquivo);
+      const r: any = await lerAnotacao(base64);
+      if (!vivo.current) return;
+      const lido = formDeMotor(r?.motor ?? {});
+      // Sem o enrolamento completo, polos e ranhuras lidos ainda valem para o núcleo.
+      if (!lido.polos && Number(r?.motor?.polos) > 0) lido.polos = String(r.motor.polos);
+      if (!lido.ranhuras && Number(r?.motor?.ranhuras) > 0) lido.ranhuras = String(r.motor.ranhuras);
+      setFEstado((a) => ({ ...lido, fotoPlaca: a.fotoPlaca, fotos: a.fotos, pdfUrl: a.pdfUrl, pdfNome: a.pdfNome, pdfId: a.pdfId, acervoId: '' }));
+      setTentou(false);
+      setLeitura({ duvidas: Array.isArray(r?.duvidas) ? r.duvidas : [], maisDeUmMotor: r?.maisDeUmMotor === true });
+      avisar('A IA preencheu o cadastro. Confira os dados antes de cadastrar.');
+    } catch (e) {
+      if (vivo.current) avisar(e instanceof Error && !(e as any).codigo && !(e as any).status ? e.message : mensagemDaLeitura(e), { erro: true });
+    } finally {
+      if (vivo.current) setLendo(false);
+    }
+  }
+
   const m = motor;
   const titulo = novo ? (de ? 'Duplicar motor' : 'Novo motor') : m ? nomeDoMotor(m) : 'Motor';
   const deOutro = !novo && !!m && m.uid !== eu?.uid;
@@ -944,7 +1040,11 @@ export default function Motor() {
             : undefined
       }
       acoes={
-        !novo && m ? (
+        comIA && leitura ? (
+          <Botao icone={<Sparkles />} carregando={lendo} onClick={lerFoto}>
+            {lendo ? 'A IA está lendo…' : 'Ler outra foto'}
+          </Botao>
+        ) : !novo && m ? (
           <>
             <Botao icone={<Copy />} href={`#/motor/novo?de=${encodeURIComponent(m.id)}`}>
               Duplicar
@@ -993,6 +1093,28 @@ export default function Motor() {
       </Aviso>,
     );
   if (temDesenhoAntigo) avisos.push(<Aviso key="desenho">Este motor tem o desenho de ligação feito à mão no app antigo. O painel não mostra nem muda esse desenho; ele continua guardado.</Aviso>);
+  if (comIA && !leitura)
+    avisos.push(
+      <div key="ia-pedir" className="flex flex-col gap-3 rounded-xl border border-borda bg-superficie px-4 py-3 sm:flex-row sm:items-center">
+        <Sparkles className="hidden size-5 shrink-0 text-mudo sm:block" aria-hidden />
+        <div className="min-w-0 flex-1 text-sm leading-6">
+          <p className="m-0 font-medium text-texto">Preencher pela foto da anotação</p>
+          <p className="m-0 text-texto2">Envie a foto do caderno onde o motor foi anotado. A IA preenche os campos e você confere antes de cadastrar. A foto não fica guardada no motor.</p>
+        </div>
+        <Botao tipo={pedidoIA ? 'primario' : 'secundario'} icone={<Sparkles />} carregando={lendo} onClick={lerFoto}>
+          {lendo ? 'A IA está lendo…' : 'Escolher a foto'}
+        </Botao>
+      </div>,
+    );
+  if (leitura) {
+    const duvidas = listaDeDuvidas(leitura.duvidas);
+    avisos.push(
+      <Aviso key="ia-lido" tipo="alerta" icone={<Sparkles className="size-[18px]" aria-hidden />}>
+        <p>Dados lidos da foto pela IA. Confira os números antes de cadastrar.{duvidas ? ` A IA leu com dúvida: ${duvidas}.` : ''}</p>
+        {leitura.maisDeUmMotor ? <p>A foto tinha mais de um motor: a IA leu só o primeiro. Para os outros, envie uma foto de cada.</p> : null}
+      </Aviso>,
+    );
+  }
 
   const nMudancas = novo ? 0 : Object.keys(mudancas ?? {}).length;
   const nErros = Object.keys(erros).length;
@@ -1058,7 +1180,7 @@ export default function Motor() {
               Descartar
             </Botao>
           )}
-          <Botao tipo="primario" carregando={salvando} disabled={nEnviando > 0} onClick={salvar}>
+          <Botao tipo="primario" carregando={salvando} disabled={nEnviando > 0 || lendo} onClick={salvar}>
             {novo ? 'Cadastrar motor' : 'Salvar'}
           </Botao>
         </BarraSalvar>

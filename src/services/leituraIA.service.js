@@ -1,14 +1,29 @@
 /**
  * Leitura de anotações por IA (pedido do dono em 06/12/2026): o usuário tira a foto do caderno onde anotou o motor
- * e a IA do DeepSeek (modelo com visão, API no formato da OpenAI) devolve os dados do motor.
+ * e a IA (modelo com visão, API no formato da OpenAI) devolve os dados do motor.
  *
- * A chave fica SÓ no .env do servidor (DEEPSEEK_API_KEY), gravada pelo scripts/ligar-deepseek.sh; nunca vai para o
- * banco, o log ou a resposta. Sem chave, a função fica desligada e o app avisa.
+ * Dois provedores, os dois no formato da OpenAI: o opencode.ai (que revende o DeepSeek e outros modelos) e o DeepSeek
+ * direto. Vale o de IA_PROVEDOR ("opencode" ou "deepseek") quando ele tem chave; senão, o primeiro com chave, nesta
+ * ordem. As chaves ficam SÓ no .env do servidor, gravadas pelos scripts/ligar-opencode.sh e scripts/ligar-deepseek.sh;
+ * nunca vão para o banco, o log ou a resposta. Sem chave, a função fica desligada e o app avisa.
  */
 
-const BASE_PADRAO = "https://api.deepseek.com";
-const MODELO_PADRAO = "deepseek-flash";
+const PROVEDORES = {
+  opencode: {
+    nome: "opencode.ai",
+    chave: "OPENCODE_API_KEY",
+    base: "OPENCODE_BASE_URL",
+    modelo: "OPENCODE_MODEL",
+    basePadrao: "https://opencode.ai/inference/openai/v1",
+    // DeepSeek V4.1 Flash, pago: lê imagem e não usa os dados para treinar (os modelos grátis podem usar).
+    modeloPadrao: "deepseek-v4.1-flash",
+  },
+  deepseek: { nome: "DeepSeek", chave: "DEEPSEEK_API_KEY", base: "DEEPSEEK_BASE_URL", modelo: "DEEPSEEK_MODEL", basePadrao: "https://api.deepseek.com", modeloPadrao: "deepseek-flash" },
+};
+const ORDEM = ["opencode", "deepseek"];
 const TEMPO_MAXIMO_MS = 90_000;
+// Folga para os modelos que pensam antes de responder (o raciocínio também conta na saída).
+const MAXIMO_DE_SAIDA = 6000;
 
 export class ErroLeituraIA extends Error {
   /** @param {"ia-desligada"|"ia-falhou"|"nao-entendi"} codigo */
@@ -19,16 +34,37 @@ export class ErroLeituraIA extends Error {
   }
 }
 
-export function iaLigada() {
-  return Boolean((process.env.DEEPSEEK_API_KEY || "").trim());
+const temChave = (p) => Boolean((process.env[PROVEDORES[p].chave] || "").trim());
+
+/** Qual provedor atende agora ("opencode" ou "deepseek"), ou null quando nenhum tem chave. */
+export function provedorIA() {
+  const escolhido = (process.env.IA_PROVEDOR || "").trim().toLowerCase();
+  if (escolhido in PROVEDORES && temChave(escolhido)) return escolhido;
+  return ORDEM.find(temChave) ?? null;
 }
 
-/** Chamada de verdade ao DeepSeek: devolve o texto da resposta da IA. */
-async function chamarDeepSeek({ sistema, texto, imagemDataUrl }) {
-  const chave = (process.env.DEEPSEEK_API_KEY || "").trim();
-  if (!chave) throw new ErroLeituraIA("ia-desligada", "A leitura por foto ainda não foi ligada no servidor.", 503);
-  const base = (process.env.DEEPSEEK_BASE_URL || BASE_PADRAO).trim().replace(/\/+$/, "");
-  const modelo = (process.env.DEEPSEEK_MODEL || MODELO_PADRAO).trim();
+export function iaLigada() {
+  return provedorIA() !== null;
+}
+
+/** Endereço, modelo e chave do provedor que atende agora (a chave não sai do servidor). */
+export function configDaIA(p = provedorIA()) {
+  if (!p) return null;
+  const d = PROVEDORES[p];
+  return {
+    provedor: p,
+    nome: d.nome,
+    base: (process.env[d.base] || d.basePadrao).trim().replace(/\/+$/, ""),
+    modelo: (process.env[d.modelo] || d.modeloPadrao).trim(),
+    chave: (process.env[d.chave] || "").trim(),
+  };
+}
+
+/** Chamada de verdade à IA: devolve o texto da resposta. */
+async function chamarIA({ sistema, texto, imagemDataUrl }) {
+  const cfg = configDaIA();
+  if (!cfg) throw new ErroLeituraIA("ia-desligada", "A leitura por foto ainda não foi ligada no servidor.", 503);
+  const { base, modelo, chave, nome } = cfg;
   let r;
   try {
     r = await fetch(`${base}/chat/completions`, {
@@ -37,7 +73,7 @@ async function chamarDeepSeek({ sistema, texto, imagemDataUrl }) {
       body: JSON.stringify({
         model: modelo,
         temperature: 0,
-        max_tokens: 3000,
+        max_tokens: MAXIMO_DE_SAIDA,
         messages: [
           { role: "system", content: sistema },
           {
@@ -57,12 +93,12 @@ async function chamarDeepSeek({ sistema, texto, imagemDataUrl }) {
   }
   if (!r.ok) {
     // Só o código HTTP vai para o log: o corpo pode repetir dados da conta.
-    console.warn(`[leituraIA] DeepSeek respondeu HTTP ${r.status}`);
+    console.warn(`[leituraIA] ${nome} respondeu HTTP ${r.status}`);
     const msg =
       r.status === 401 || r.status === 403
         ? "A chave da IA no servidor não foi aceita."
         : r.status === 402
-          ? "A conta da IA está sem saldo."
+          ? "A conta da IA está sem saldo (sem créditos)."
           : r.status === 429
             ? "A IA está ocupada agora. Tente de novo em instantes."
             : "A IA não conseguiu ler a foto agora. Tente de novo.";
@@ -74,11 +110,11 @@ async function chamarDeepSeek({ sistema, texto, imagemDataUrl }) {
   return conteudo;
 }
 
-let chamada = chamarDeepSeek;
+let chamada = chamarIA;
 
-/** Testes: troca a chamada à IA (sem argumento, volta para o DeepSeek de verdade). */
+/** Testes: troca a chamada à IA (sem argumento, volta para a IA de verdade). */
 export function definirChamadaIA(fn) {
-  chamada = typeof fn === "function" ? fn : chamarDeepSeek;
+  chamada = typeof fn === "function" ? fn : chamarIA;
 }
 
 /**

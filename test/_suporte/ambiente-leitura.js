@@ -1,6 +1,6 @@
 /**
  * Ambiente do teste do cadastro de motor pela foto (IA): o mesmo de ambiente.js, num banco só dele.
- * A IA é sempre falsa (definirChamadaIA); nenhuma chamada sai para o DeepSeek.
+ * A IA é sempre falsa (definirChamadaIA); nenhuma chamada sai para o opencode.ai nem para o DeepSeek.
  */
 import "./ambiente.js";
 
