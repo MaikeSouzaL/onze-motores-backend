@@ -23,6 +23,8 @@ import UsoDiario from "../../models/UsoDiario.js";
 import AppConfig from "../../models/AppConfig.js";
 import { diaDeHoje } from "../../constants/recursos.js";
 import { regexContem, inteiroLimitado } from "../../utils/seguranca.js";
+import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
+import { lerFiltros as lerFiltrosAcervo, montarFiltroAcervo, ordenacaoAcervo } from "./acervo.js";
 import { admobConfigurado, concluirAutorizacao, desconectarAdmob, lerState, resumoAdmob, urlDeAutorizacao } from "../../services/admob.service.js";
 
 const FUSO = "America/Sao_Paulo";
@@ -172,13 +174,21 @@ export async function resumoPainel(req, res) {
 
 const idValido = (id) => typeof id === "string" && /^[0-9a-fA-F]{24}$/.test(id) && mongoose.isValidObjectId(id);
 
-/** GET /api/v2/admin/painel/motores?q=&dono=todos|admin&uid=&pagina=&limite= */
+/**
+ * GET /api/v2/admin/painel/motores?origem=todos|contas|acervo&q=&dono=todos|admin&uid=&pagina=&limite=
+ *   (só para o acervo: &marca=&fase=&polos=&ranhuras=)
+ * Uma lista só: primeiro os motores das contas (mais recentes primeiro), depois as fichas do acervo de fábrica
+ * (por marca), paginadas juntas. "Da minha conta" e "de uma pessoa" são só das contas: o acervo fica de fora.
+ */
 export async function listarMotoresPainel(req, res) {
   const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 80) : "";
   const soAdmin = req.query.dono === "admin";
   const doUid = typeof req.query.uid === "string" && req.query.uid.length <= 128 ? req.query.uid : "";
+  const origem = ["contas", "acervo"].includes(req.query.origem) ? req.query.origem : "todos";
   const pagina = inteiroLimitado(req.query.pagina, 1, 1, 100000);
   const limite = inteiroLimitado(req.query.limite, 50, 1, 200);
+  const comContas = origem !== "acervo";
+  const comAcervo = origem === "acervo" || (origem === "todos" && !soAdmin && !doUid);
   const filtro = {};
   if (soAdmin) filtro.uid = req.user.uid;
   else if (doUid) filtro.uid = doUid;
@@ -186,15 +196,33 @@ export async function listarMotoresPainel(req, res) {
     const re = regexContem(q);
     filtro.$or = [{ marca: re }, { modelo: re }, { potencia: re }, { voltagem: re }, { rotacao: re }, { observacoes: re }, { tags: re }];
   }
-  const [total, docs] = await Promise.all([
-    Motor.countDocuments(filtro),
-    Motor.find(filtro)
-      .select("uid marca modelo potencia rotacao voltagem fase frequencia totalFotos fotoPlacaUrl fotosMotorUrls bobinagem.fases bobinagem.polos bobinagem.ranhuras createdAt updatedAt")
-      .sort({ updatedAt: -1 })
-      .skip((pagina - 1) * limite)
-      .limit(limite)
-      .lean(),
+  const filtroAcervo = montarFiltroAcervo({ ...lerFiltrosAcervo(req.query), q });
+  const [totalContas, totalAcervo] = await Promise.all([
+    comContas ? Motor.countDocuments(filtro) : 0,
+    comAcervo ? AcervoMotor.countDocuments(filtroAcervo) : 0,
   ]);
+  const pular = (pagina - 1) * limite;
+  const docs =
+    comContas && pular < totalContas
+      ? await Motor.find(filtro)
+          .select("uid marca modelo potencia rotacao voltagem fase frequencia totalFotos fotoPlacaUrl fotosMotorUrls bobinagem.fases bobinagem.polos bobinagem.ranhuras createdAt updatedAt")
+          .sort({ updatedAt: -1 })
+          .skip(pular)
+          .limit(limite)
+          .lean()
+      : [];
+  // O resto da página vem do acervo, logo depois do último motor das contas.
+  const falta = limite - docs.length;
+  const fichas =
+    comAcervo && falta > 0
+      ? await AcervoMotor.find(filtroAcervo)
+          .select("-busca -textoOcr")
+          .sort(ordenacaoAcervo("marca"))
+          .skip(Math.max(0, pular - totalContas))
+          .limit(falta)
+          .lean()
+      : [];
+  const total = totalContas + totalAcervo;
   const donos = await User.find({ uid: { $in: [...new Set(docs.map((d) => d.uid))] } })
     .select("uid name email role")
     .lean();
@@ -203,6 +231,7 @@ export async function listarMotoresPainel(req, res) {
     const dono = porUid.get(d.uid);
     return {
       id: String(d._id),
+      origem: "conta",
       marca: d.marca ?? "",
       modelo: d.modelo ?? "",
       potencia: d.potencia ?? "",
@@ -219,7 +248,8 @@ export async function listarMotoresPainel(req, res) {
       dono: { uid: d.uid, nome: dono?.name ?? null, email: dono?.email ?? null, admin: dono?.role === "admin", eu: d.uid === req.user.uid },
     };
   });
-  return res.status(200).json({ success: true, data: { total, pagina, limite, itens } });
+  for (const d of fichas) itens.push({ ...docParaItemAcervo(d), origem: "acervo", editadoNoPainel: d.editadoNoPainel === true, atualizadoEm: d.editadoEm ?? null });
+  return res.status(200).json({ success: true, data: { total, totalContas, totalAcervo, pagina, limite, itens } });
 }
 
 /** GET /api/v2/admin/painel/motores/:id  (sem o desenho antigo, que o painel não edita) */

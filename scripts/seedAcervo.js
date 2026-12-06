@@ -4,6 +4,8 @@
  *   npm run seed:acervo            -> upsert (cria/atualiza por chave estável)
  *   npm run seed:acervo -- --limpar -> além do upsert, remove do acervo o que não está mais no arquivo
  *
+ * Fichas corrigidas pelo admin no painel (editadoNoPainel) não são sobrescritas nem removidas.
+ *
  * Só mexe na coleção "acervomotors". Usa MONGODB_URI (mesmo env do servidor).
  */
 import fs from "node:fs";
@@ -12,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import mongoose from "mongoose";
 import { config } from "../src/config/index.js";
 import AcervoMotor from "../src/models/AcervoMotor.js";
-import { gerarChaves, registroParaDoc } from "../src/utils/acervoNormalizacao.js";
+import { semearAcervo } from "../src/utils/acervoSeed.js";
 
 const aqui = path.dirname(fileURLToPath(import.meta.url));
 const arquivo = path.join(aqui, "..", "data", "acervo-motores.json");
@@ -22,7 +24,6 @@ async function main() {
   const bruto = JSON.parse(fs.readFileSync(arquivo, "utf-8"));
   const registros = bruto.m;
   const versao = String(bruto.gerado);
-  const chaves = gerarChaves(registros);
 
   const destino = config.mongoUri.replace(/\/\/[^@/]*@/, "//<credenciais>@");
   console.log(`[seed:acervo] ${registros.length} registros (gerado ${versao}) -> ${destino}`);
@@ -30,33 +31,11 @@ async function main() {
   await mongoose.connect(config.mongoUri);
   await AcervoMotor.createIndexes();
 
-  const LOTE = 500;
-  let criados = 0;
-  let atualizados = 0;
-  for (let i = 0; i < registros.length; i += LOTE) {
-    const ops = [];
-    for (let j = i; j < Math.min(i + LOTE, registros.length); j++) {
-      const doc = registroParaDoc(registros[j], chaves[j], versao);
-      ops.push({
-        updateOne: {
-          filter: { chave: doc.chave },
-          update: { $set: doc, $setOnInsert: { createdAt: new Date() }, $currentDate: { updatedAt: true } },
-          upsert: true,
-        },
-      });
-    }
-    const r = await AcervoMotor.bulkWrite(ops, { ordered: false });
-    criados += r.upsertedCount;
-    atualizados += r.modifiedCount;
-  }
-
-  let removidos = 0;
-  if (limpar) {
-    const r = await AcervoMotor.deleteMany({ chave: { $nin: chaves } });
-    removidos = r.deletedCount;
-  }
+  const { criados, atualizados, removidos, preservados } = await semearAcervo(registros, versao, { limpar });
   const total = await AcervoMotor.countDocuments();
-  console.log(`[seed:acervo] criados=${criados} atualizados=${atualizados} removidos=${removidos} total_na_colecao=${total}`);
+  console.log(
+    `[seed:acervo] criados=${criados} atualizados=${atualizados} removidos=${removidos} corrigidas_no_painel_preservadas=${preservados} total_na_colecao=${total}`
+  );
   await mongoose.disconnect();
 }
 

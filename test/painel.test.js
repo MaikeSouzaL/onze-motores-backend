@@ -23,6 +23,8 @@ import AcervoMotor from "../src/models/AcervoMotor.js";
 import UsoDiario from "../src/models/UsoDiario.js";
 import { criarEmissor } from "./_suporte/firebase.js";
 import { formVazio, formDeMotor, mudancasDoMotor, payloadDeForm } from "../painel-web/src/lib/motorForm.js";
+import { semearAcervo } from "../src/utils/acervoSeed.js";
+import { gerarChaves } from "../src/utils/acervoNormalizacao.js";
 
 const BANCO = "onze-motores-test-painel";
 let servidor;
@@ -106,12 +108,14 @@ test("rotas do painel: só admin", async () => {
     ["GET", "/api/v2/admin/painel/resumo"],
     ["GET", "/api/v2/admin/painel/motores"],
     ["GET", "/api/v2/admin/painel/usuarios/ana"],
+    ["GET", "/api/v2/admin/painel/acervo/a_1111111111111111"],
+    ["PUT", "/api/v2/admin/painel/acervo/a_1111111111111111"],
     ["GET", "/api/v2/admin/admob"],
     ["POST", "/api/v2/admin/admob/conectar"],
     ["POST", "/api/v2/admin/admob/desconectar"],
   ]) {
     assert.equal((await api(metodo, caminho)).status, 401, caminho);
-    assert.equal((await api(metodo, caminho, { token: fb("ana"), corpo: metodo === "POST" ? {} : undefined })).status, 403, caminho);
+    assert.equal((await api(metodo, caminho, { token: fb("ana"), corpo: metodo === "POST" || metodo === "PUT" ? {} : undefined })).status, 403, caminho);
   }
 });
 
@@ -197,6 +201,161 @@ test("acervo pelo painel: admin lista e abre fichas sem plano e sem gastar acess
     assert.equal(await UsoDiario.countDocuments({}), usosAntes, "ver pelo painel não conta acesso de ninguém");
   } finally {
     await AcervoMotor.deleteMany({ chave: { $in: ["a_1111111111111111", "a_2222222222222222"] } });
+  }
+});
+
+const FICHAS_TESTE = [
+  { chave: "a_aaaaaaaaaaaaaaa1", seedVersao: "s1", marca: "Zztestmarca", tipo: "t", fase: 3, polos: 4, ranhuras: 36, potenciaCv: 5, potenciaCvTexto: "B112M4 5 ZZTESTMARCA", busca: "zztestmarca b112m4 5 4p", enrolamentos: [{ n: "trif", f: [[1, 18]], es: [24], ps: [8, 10], pt: "1:8:10", r: 2.4 }] },
+  { chave: "a_aaaaaaaaaaaaaaa2", seedVersao: "s1", marca: "Zztestmarca", tipo: "m", fase: 1, polos: 2, ranhuras: 24, busca: "zztestmarca 2p" },
+  { chave: "a_aaaaaaaaaaaaaaa3", seedVersao: "s1", marca: "Outra", tipo: "t", fase: 3, polos: 4, ranhuras: 48, busca: "outra zztestmarca 4p" },
+];
+
+test("motores com o acervo: uma lista só (contas primeiro, depois o acervo), origem, filtros e páginas juntas", async () => {
+  const adm = fb("adm");
+  const [conta] = await Motor.create([{ uid: "ana", marca: "Zztestmarca", modelo: "da conta" }]);
+  await AcervoMotor.create(FICHAS_TESTE);
+  try {
+    const lista = (qs) => api("GET", `/api/v2/admin/painel/motores?${qs}`, { token: adm }).then((r) => r.json.data);
+    const todos = await lista("q=zztestmarca");
+    assert.deepEqual([todos.total, todos.totalContas, todos.totalAcervo], [4, 1, 3]);
+    assert.deepEqual(
+      todos.itens.map((m) => [m.origem, m.id]),
+      [["conta", String(conta._id)], ["acervo", "a_aaaaaaaaaaaaaaa3"], ["acervo", "a_aaaaaaaaaaaaaaa2"], ["acervo", "a_aaaaaaaaaaaaaaa1"]],
+      "contas primeiro; o acervo por marca e potência (sem potência antes)",
+    );
+    const ficha = todos.itens.find((m) => m.id === "a_aaaaaaaaaaaaaaa1");
+    assert.deepEqual([ficha.polos, ficha.ranhuras, ficha.enrolamentos.length, ficha.editadoNoPainel], [4, 36, 1, false]);
+    // Páginas juntas: a página 2 de 2 em 2 começa no acervo, sem repetir nem pular.
+    const p1 = await lista("q=zztestmarca&limite=2&pagina=1");
+    const p2 = await lista("q=zztestmarca&limite=2&pagina=2");
+    assert.deepEqual([...p1.itens, ...p2.itens].map((m) => m.id), todos.itens.map((m) => m.id));
+    assert.deepEqual((await lista("q=zztestmarca&limite=2&pagina=3")).itens, []);
+    // Origem e dono.
+    assert.deepEqual([(await lista("q=zztestmarca&origem=contas")).total, (await lista("q=zztestmarca&origem=acervo")).total], [1, 3]);
+    const daConta = await lista("q=zztestmarca&uid=ana");
+    assert.deepEqual([daConta.total, daConta.totalAcervo], [1, 0], "de uma pessoa: o acervo fica de fora");
+    assert.equal((await lista("q=zztestmarca&dono=admin")).totalAcervo, 0, "da minha conta: o acervo fica de fora");
+    // Filtros do acervo.
+    assert.deepEqual((await lista("q=zztestmarca&origem=acervo&fase=1")).itens.map((m) => m.id), ["a_aaaaaaaaaaaaaaa2"]);
+    assert.deepEqual((await lista("q=zztestmarca&origem=acervo&ranhuras=48")).itens.map((m) => m.id), ["a_aaaaaaaaaaaaaaa3"]);
+    assert.deepEqual((await lista("origem=acervo&marca=outra")).itens.map((m) => m.id), ["a_aaaaaaaaaaaaaaa3"]);
+  } finally {
+    await Motor.deleteOne({ _id: conta._id });
+    await AcervoMotor.deleteMany({ chave: { $in: FICHAS_TESTE.map((x) => x.chave) } });
+  }
+});
+
+test("ficha do acervo pelo painel: abre e corrige só o permitido, marca a correção e recalcula a busca", async () => {
+  const adm = fb("adm");
+  await AcervoMotor.create(FICHAS_TESTE[0]);
+  const id = FICHAS_TESTE[0].chave;
+  const caminho = `/api/v2/admin/painel/acervo/${id}`;
+  try {
+    assert.equal((await api("GET", "/api/v2/admin/painel/acervo/nao-e-id", { token: adm })).status, 400);
+    assert.equal((await api("GET", "/api/v2/admin/painel/acervo/a_bbbbbbbbbbbbbbbb", { token: adm })).status, 404);
+    const aberta = await api("GET", caminho, { token: adm });
+    assert.equal(aberta.status, 200);
+    assert.deepEqual([aberta.json.data.ficha.id, aberta.json.data.ficha.marca, aberta.json.data.ficha.editadoNoPainel], [id, "Zztestmarca", false]);
+
+    const usosAntes = await UsoDiario.countDocuments({});
+    const put = (corpo) => api("PUT", caminho, { token: adm, corpo });
+    // Recusas: nada é gravado.
+    for (const [corpo, campo] of [
+      [{ polos: 5 }, "polos"],
+      [{ ranhuras: 0 }, "ranhuras"],
+      [{ potenciaCv: "5" }, "potenciaCv"],
+      [{ chave: "a_cccccccccccccccc" }, "chave"],
+      [{ seedVersao: "x" }, "seedVersao"],
+      [{ foto: "0123456789abcdef" }, "foto"],
+      [{ fase: 2 }, "fase"],
+      [{ cabos: { "T1/U1": "" } }, "cabos"],
+      [{ enrolamentos: [{ n: "trif", f: [[0, 18]] }] }, "enrolamentos"],
+      [{ enrolamentos: [{ n: "trif", ps: [8], extra: 1 }] }, "enrolamentos"],
+    ]) {
+      const r = await put(corpo);
+      assert.equal(r.status, 400, JSON.stringify(corpo));
+      assert.ok(r.json.erros?.[campo], `erro em ${campo}`);
+    }
+    assert.equal((await put({})).json.codigo, "SEM_MUDANCAS");
+    assert.equal((await AcervoMotor.findOne({ chave: id }).lean()).editadoNoPainel, undefined, "recusa não marca a ficha");
+
+    const enrolamentos = [{ n: "trif", f: [[1, 18], [1, 19, 0.9, 1]], es: [28], ps: [8, 10], pt: "1:8:10", r: 2.4 }];
+    const r = await put({ marca: "Kolbach Nova", potenciaCvTexto: null, potenciaCv: 6, fase: 1, capacitor: "", cabos: { "T1/U1": "AZ" }, enrolamentos });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    const doc = await AcervoMotor.findOne({ chave: id }).lean();
+    assert.equal(doc.chave, id);
+    assert.equal(doc.seedVersao, "s1", "a versão do seed não muda");
+    assert.deepEqual([doc.marca, doc.potenciaCv, doc.fase, doc.tipo, doc.potenciaCvTexto], ["Kolbach Nova", 6, 1, "m", undefined]);
+    assert.deepEqual(doc.cabos, { "T1/U1": "AZ" });
+    assert.deepEqual(doc.enrolamentos, enrolamentos);
+    assert.equal(doc.editadoNoPainel, true);
+    assert.equal(doc.editadoPor, "adm");
+    assert.ok(doc.editadoEm instanceof Date);
+    assert.equal(doc.busca, "kolbach nova 6 4p", "busca recalculada");
+    assert.equal(r.json.data.ficha.editadoPor.nome, "Admin");
+    assert.equal((await api("GET", "/api/v2/admin/painel/motores?origem=acervo&q=kolbach", { token: adm })).json.data.itens[0]?.editadoNoPainel, true);
+    assert.equal(await UsoDiario.countDocuments({}), usosAntes, "o painel não gasta acesso do dia");
+  } finally {
+    await AcervoMotor.deleteMany({ chave: id });
+  }
+});
+
+test("a correção feita no painel chega ao app: a versão do pacote muda e o pacote traz o valor novo", async () => {
+  const adm = fb("adm");
+  await AcervoMotor.create(FICHAS_TESTE.slice(0, 2));
+  const id = FICHAS_TESTE[1].chave;
+  try {
+    const v1 = (await api("GET", "/api/v2/acervo/pacote/versao", { token: adm })).json.versao;
+    const antes = await api("GET", "/api/v2/acervo/pacote", { token: adm });
+    assert.equal(antes.status, 200);
+    assert.equal(antes.headers.get("etag"), `"${v1}"`);
+    assert.equal(JSON.parse(antes.texto).motores.find((m) => m.id === id).ranhuras, 24);
+
+    assert.equal((await api("PUT", `/api/v2/admin/painel/acervo/${id}`, { token: adm, corpo: { ranhuras: 36 } })).status, 200);
+    const v2 = (await api("GET", "/api/v2/acervo/pacote/versao", { token: adm })).json.versao;
+    assert.notEqual(v2, v1, "a versão muda com a correção");
+
+    // O app manda a versão que tem: não pode receber 304, e o pacote (guardado em memória) vem refeito.
+    const resp = await fetch(base + "/api/v2/acervo/pacote", { headers: { Authorization: `Bearer ${adm}`, "If-None-Match": `"${v1}"` } });
+    assert.equal(resp.status, 200);
+    assert.equal(resp.headers.get("etag"), `"${v2}"`);
+    const pacote = await resp.json();
+    assert.equal(pacote.versao, v2);
+    assert.equal(pacote.motores.find((m) => m.id === id).ranhuras, 36);
+    const r304 = await fetch(base + "/api/v2/acervo/pacote", { headers: { Authorization: `Bearer ${adm}`, "If-None-Match": `"${v2}"` } });
+    assert.equal(r304.status, 304, "com a versão nova, o app fica em dia");
+  } finally {
+    await AcervoMotor.deleteMany({ chave: { $in: FICHAS_TESTE.slice(0, 2).map((x) => x.chave) } });
+  }
+});
+
+test("seed do acervo: não sobrescreve nem apaga (--limpar) a ficha corrigida no painel", async () => {
+  const adm = fb("adm");
+  const registros = [
+    { m: "Zzseed", t: "t", cv: 3, p: 4, z: 36, e: [{ n: "trif", f: [[1, 19]], es: [30], ps: [8, 10] }] },
+    { m: "Zzseed", t: "m", cv: 1, p: 2, z: 24 },
+    { m: "Zzseed", t: "t", cv: 7.5, p: 4, z: 48 },
+  ];
+  const [k1, k2, k3] = gerarChaves(registros);
+  await AcervoMotor.deleteMany({});
+  try {
+    assert.deepEqual(await semearAcervo(registros, "v1"), { criados: 3, atualizados: 0, removidos: 0, preservados: 0 });
+    assert.equal((await api("PUT", `/api/v2/admin/painel/acervo/${k1}`, { token: adm, corpo: { marca: "Corrigida", ranhuras: 48 } })).status, 200);
+
+    // Rodado de novo (arquivo novo), o seed atualiza as outras e deixa a corrigida como o admin deixou.
+    const r2 = await semearAcervo(registros, "v2");
+    assert.deepEqual([r2.criados, r2.atualizados, r2.preservados], [0, 2, 1]);
+    const corrigida = await AcervoMotor.findOne({ chave: k1 }).lean();
+    assert.deepEqual([corrigida.marca, corrigida.ranhuras, corrigida.seedVersao, corrigida.editadoNoPainel], ["Corrigida", 48, "v1", true]);
+    assert.equal((await AcervoMotor.findOne({ chave: k2 }).lean()).seedVersao, "v2");
+
+    // Com --limpar e um arquivo sem as fichas 1 e 3: some a 3; a corrigida fica.
+    const r3 = await semearAcervo([registros[1]], "v3", { limpar: true });
+    assert.deepEqual([r3.removidos, r3.preservados], [1, 1]);
+    assert.deepEqual((await AcervoMotor.find({}).select("chave").lean()).map((d) => d.chave).sort(), [k1, k2].sort());
+    assert.equal(await AcervoMotor.countDocuments({ chave: k3 }), 0);
+  } finally {
+    await AcervoMotor.deleteMany({ chave: { $in: [k1, k2, k3] } });
   }
 });
 

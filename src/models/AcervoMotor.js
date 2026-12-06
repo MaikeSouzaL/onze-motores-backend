@@ -3,7 +3,9 @@ import mongoose from "mongoose";
 /**
  * Acervo de referência (motores de catálogo/fichas de fábrica) — coleção própria "acervomotors".
  * Populado por `npm run seed:acervo` a partir de data/acervo-motores.json.
- * Somente leitura para a API; nenhum documento de usuário é tocado.
+ * O app só lê. O admin pode corrigir uma ficha pelo painel (PUT /api/v2/admin/painel/acervo/:id): ela fica marcada
+ * com `editadoNoPainel`, o seed não a sobrescreve nem apaga, e `editadoEm` entra na versão do pacote offline
+ * para o app baixar a correção. Nenhum documento de usuário é tocado.
  */
 const acervoSchema = new mongoose.Schema(
   {
@@ -48,6 +50,11 @@ const acervoSchema = new mongoose.Schema(
     fotoVersao: String, // versão do lote de fotos: entra na versão do pacote offline
 
     busca: String, // texto normalizado (sem acento, minúsculo) para busca "contém"
+
+    // Correção feita pelo admin no painel (o seed pula estas fichas).
+    editadoNoPainel: Boolean,
+    editadoEm: Date,
+    editadoPor: String, // uid de quem salvou
   },
   { timestamps: true, collection: "acervomotors" }
 );

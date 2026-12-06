@@ -27,7 +27,7 @@ export function ordenacaoAcervo(ordem) {
   return { marca: 1, potenciaCv: 1, chave: 1 }; // "marca" e "recentes" (acervo não tem recência)
 }
 
-function lerFiltros(qs) {
+export function lerFiltros(qs) {
   const inteiro = (v) => (Number.isInteger(Number(v)) && Number(v) > 0 ? Number(v) : null);
   return {
     q: typeof qs.q === "string" ? qs.q.slice(0, 80) : "",
@@ -89,13 +89,18 @@ export async function obterAcervo(req, res) {
 // ---- pacote offline ----
 let cachePacote = { versao: null, json: null, gzip: null };
 
-async function versaoAtual() {
+export async function versaoAtual() {
   const [r] = await AcervoMotor.aggregate([
-    { $group: { _id: null, total: { $sum: 1 }, seed: { $max: "$seedVersao" }, fotos: { $max: "$fotoVersao" } } },
+    {
+      $group: { _id: null, total: { $sum: 1 }, seed: { $max: "$seedVersao" }, fotos: { $max: "$fotoVersao" }, edicao: { $max: "$editadoEm" } },
+    },
   ]);
   const total = r?.total || 0;
   // Com fotos, a versão do lote entra na versão: o app que já tem o pacote baixa de novo e recebe o campo `foto`.
-  return { total, versao: `${r?.seed || "vazio"}:${total}${r?.fotos ? `:f${r.fotos}` : ""}` };
+  // Com fichas corrigidas no painel, a última correção também entra: o app baixa de novo e o cachePacote (abaixo,
+  // que é guardado pela versão) se refaz sozinho.
+  const edicao = r?.edicao ? `:e${new Date(r.edicao).getTime()}` : "";
+  return { total, versao: `${r?.seed || "vazio"}:${total}${r?.fotos ? `:f${r.fotos}` : ""}${edicao}` };
 }
 
 /** GET /api/v2/acervo/pacote/versao -> { versao, total } (consulta barata) */

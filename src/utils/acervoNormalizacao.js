@@ -58,13 +58,18 @@ export function registroParaDoc(r, chave, seedVersao) {
     hashOrigem: txt(r.th),
     enrolamentos: Array.isArray(r.e) ? r.e : [],
   };
-  doc.busca = normalizarTexto(
+  doc.busca = textoDeBuscaAcervo(doc);
+  for (const k of Object.keys(doc)) if (doc[k] === undefined) delete doc[k];
+  return doc;
+}
+
+/** Texto normalizado da busca "contém" (o mesmo no seed e na edição pelo painel). */
+export function textoDeBuscaAcervo(doc) {
+  return normalizarTexto(
     [doc.marca, doc.aplicacao, doc.carcaca, doc.codigo, doc.esquemaCodigo, doc.tensao, doc.potenciaCvTexto, doc.potenciaCv, doc.polos && `${doc.polos}p`]
       .filter((x) => x !== undefined && x !== null)
       .join(" ")
   );
-  for (const k of Object.keys(doc)) if (doc[k] === undefined) delete doc[k];
-  return doc;
 }
 
 /** Item público do acervo (API v2). */

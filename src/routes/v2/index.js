@@ -18,6 +18,7 @@ import {
   excluirMotor,
 } from "../../controllers/v2/motores.js";
 import { listarAcervo, obterAcervo, pacoteAcervo, versaoDoPacote } from "../../controllers/v2/acervo.js";
+import { editarAcervoPainel, obterAcervoPainel } from "../../controllers/v2/painelAcervo.js";
 import {
   listarFavoritos,
   adicionarFavorito,
@@ -120,6 +121,9 @@ router.post("/admin/pedidos-exclusao/:id/concluir", exigirAdmin, assinc(concluir
 router.get("/admin/painel/resumo", exigirAdmin, assinc(resumoPainel));
 router.get("/admin/painel/motores", exigirAdmin, assinc(listarMotoresPainel));
 router.get("/admin/painel/motores/:id", exigirAdmin, assinc(obterMotorPainel));
+// Fichas do acervo no painel: abrir e corrigir (só admin, sem as regras de plano do app).
+router.get("/admin/painel/acervo/:id", exigirAdmin, assinc(obterAcervoPainel));
+router.put("/admin/painel/acervo/:id", exigirAdmin, assinc(editarAcervoPainel));
 router.get("/admin/painel/usuarios/:uid", exigirAdmin, assinc(usuarioPainel));
 router.get("/admin/admob", exigirAdmin, assinc(verAdmob));
 router.post("/admin/admob/conectar", exigirAdmin, limitarTaxa({ nome: "admobconectar", max: 10 }), assinc(conectarAdmob));

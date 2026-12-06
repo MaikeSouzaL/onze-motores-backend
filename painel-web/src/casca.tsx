@@ -1,7 +1,7 @@
 /** Casca do painel: menu lateral (gaveta no celular), quem entrou, tema e sair. */
 import * as React from 'react';
 import { Dialog } from 'radix-ui';
-import { BadgeDollarSign, ClipboardList, Cog, LayoutDashboard, Library, LogOut, Menu, Moon, Settings2, ShieldCheck, Sparkles, Sun, UserX, Users, Wallet, X } from 'lucide-react';
+import { BadgeDollarSign, ClipboardList, Cog, LayoutDashboard, LogOut, Menu, Moon, Settings2, ShieldCheck, Sparkles, Sun, UserX, Users, Wallet, X } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { Avatar } from '@/components/ui/diversos';
 import { usePainel } from './contexto';
@@ -28,10 +28,7 @@ export const NAV: Array<{ grupo: string | null; itens: Item[] }> = [
   },
   {
     grupo: 'Conteúdo',
-    itens: [
-      { rota: 'motores', texto: 'Motores', icone: <Cog /> },
-      { rota: 'acervo', texto: 'Acervo', icone: <Library /> },
-    ],
+    itens: [{ rota: 'motores', texto: 'Motores', icone: <Cog /> }],
   },
   {
     grupo: 'Configurar o app',
@@ -45,7 +42,7 @@ export const NAV: Array<{ grupo: string | null; itens: Item[] }> = [
 ];
 
 /** Tela de detalhe acende o item da lista dela no menu. */
-const MENU_DE: Record<string, string> = { usuario: 'usuarios', pedido: 'pedidos', motor: 'motores', ficha: 'acervo' };
+const MENU_DE: Record<string, string> = { usuario: 'usuarios', pedido: 'pedidos', motor: 'motores', ficha: 'motores' };
 
 function useTema(): [Tema, () => void] {
   const [t, setT] = React.useState<Tema>(temaAtual());

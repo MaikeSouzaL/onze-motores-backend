@@ -23,7 +23,6 @@ const TELAS: Record<string, React.LazyExoticComponent<React.ComponentType>> = {
   exclusoes: React.lazy(() => import('./telas/Exclusoes')),
   motores: React.lazy(() => import('./telas/Motores')),
   motor: React.lazy(() => import('./telas/Motor')),
-  acervo: React.lazy(() => import('./telas/Acervo')),
   ficha: React.lazy(() => import('./telas/FichaAcervo')),
   planos: React.lazy(() => import('./telas/Planos')),
   funcoes: React.lazy(() => import('./telas/Funcoes')),

@@ -115,7 +115,7 @@ function AvisoSupostos({ lista }: { lista: NonNullable<Extract<AnaliseForm, { es
 const TEXTO_FALTAM: Record<Onde, [string, string]> = {
   form: ['Faltam dados para desenhar', 'Complete o que está na lista e o desenho aparece sozinho.'],
   salvo: ['Faltam dados para desenhar', 'O cadastro antigo não tem tudo o que o desenho precisa. Para completar, abra o motor no app e toque em Editar.'],
-  acervo: ['Esta ficha está incompleta', 'A ficha não tem tudo o que o desenho precisa.'],
+  acervo: ['Esta ficha está incompleta', 'A ficha não tem tudo o que o desenho precisa. Complete os campos da ficha e o desenho aparece sozinho.'],
 };
 
 function SemDesenho({ a, onde }: { a: Exclude<AnaliseForm, { estado: 'pronto' }>; onde: Onde }) {

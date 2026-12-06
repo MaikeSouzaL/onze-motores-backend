@@ -99,9 +99,10 @@ export const definirAssinatura = (uid: string, corpo: Record<string, unknown>) =
 export const lerResumo = () => api.get('/v2/admin/painel/resumo').then(dados);
 export const listarMotores = (params: Record<string, unknown>) => api.get('/v2/admin/painel/motores', params).then(dados);
 export const lerMotor = (id: string) => api.get(`/v2/admin/painel/motores/${encodeURIComponent(id)}`).then(dados);
-/** Acervo de fábrica, as mesmas rotas do app (admin não tem limite de plano nem gasta acesso do dia). */
-export const listarAcervo = (params: Record<string, unknown>) => api.get('/v2/acervo', params);
-export const lerFichaAcervo = (id: string) => api.get(`/v2/acervo/${encodeURIComponent(id)}`).then((r: any) => r?.motor ?? null);
+/** Ficha do acervo de fábrica: abrir e corrigir (rotas só do admin; nada de plano nem de acesso do dia). */
+export const lerFichaAcervo = (id: string) => api.get(`/v2/admin/painel/acervo/${encodeURIComponent(id)}`).then((r: any) => r?.data?.ficha ?? null);
+/** Só os campos que mudaram; null apaga o valor. Devolve a ficha gravada. */
+export const salvarFichaAcervo = (id: string, corpo: Record<string, unknown>) => api.put(`/v2/admin/painel/acervo/${encodeURIComponent(id)}`, corpo).then((r: any) => r?.data?.ficha ?? null);
 export const criarMotor = (corpo: unknown) => api.post('/v2/motores', corpo);
 export const atualizarMotor = (id: string, corpo: unknown) => api.put(`/v2/motores/${encodeURIComponent(id)}`, corpo);
 export const excluirMotor = (id: string) => api.del(`/v2/motores/${encodeURIComponent(id)}`);
