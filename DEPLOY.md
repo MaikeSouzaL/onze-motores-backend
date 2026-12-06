@@ -162,7 +162,8 @@ Para ligar em produção (ações do dono):
 1. **Dono do painel.** `PAINEL_DONO_EMAIL=<e-mail Google do dono>` no `.env` do servidor (antes de publicar esta versão:
    em produção, sem ele, ninguém é admin).
 2. **Login no painel.** No console do Firebase do app (projeto de `FIREBASE_PROJECT_ID`):
-   - Authentication > Configurações > Domínios autorizados: adicionar `api.onzemotores.com.br`.
+   - Authentication > Configurações > Domínios autorizados: adicionar `api.onzemotores.com.br` e `www.onzemotores.com.br`
+     (o painel também abre em `https://www.onzemotores.com.br/painel-admin/`; sem o domínio aqui, o login com Google falha).
    - Configurações do projeto > Geral: copiar a "Chave de API da Web" para `FIREBASE_WEB_API_KEY` no `.env` do servidor
      (se houver um app da Web registrado, o id dele pode ir em `FIREBASE_WEB_APP_ID`).
    - O provedor Google já está ligado (é o login do app).
@@ -171,7 +172,9 @@ Para ligar em produção (ações do dono):
    - APIs e serviços > Credenciais: criar um "ID do cliente OAuth" do tipo **Aplicativo da Web**, com o URI de
      redirecionamento autorizado `https://api.onzemotores.com.br/api/admob/oauth`. Se a tela de consentimento estiver
      em "Teste", incluir a conta Google dona do AdMob como usuário de teste.
-   - Pôr o id e a chave em `ADMOB_OAUTH_CLIENT_ID` e `ADMOB_OAUTH_CLIENT_SECRET`.
+   - Pôr o id e a chave em `ADMOB_OAUTH_CLIENT_ID` e `ADMOB_OAUTH_CLIENT_SECRET` com `bash scripts/ligar-admob.sh` (como root, no
+     servidor): ele pede os dois sem mostrar na tela, guarda uma cópia do `.env`, troca só essas duas linhas e reinicia a API.
+     O dono usa o arquivo `ligar-admob-onze-motores.ps1` da Área de Trabalho, que manda os dois para esse script.
    - Reiniciar a API, abrir o painel > Receita > **Conectar o AdMob** e autorizar com a conta dona do AdMob (escopo só de
      leitura de relatórios). O refresh token fica cifrado na coleção nova `integracoes`, com chave derivada do
      `JWT_SECRET`: se o `JWT_SECRET` mudar, basta conectar de novo. "Desconectar" apaga o token.
