@@ -938,7 +938,7 @@ export default function Motor() {
       titulo={titulo}
       texto={
         novo
-          ? 'O motor fica na sua conta. Quem tiver “Motores de outras contas” ligado em Planos e limites também vê.'
+          ? 'O motor fica na sua conta. Quem tiver “Motores de outras contas” ligado em Funções do plano pago também vê.'
           : m
             ? `${deOutro ? `Da conta de ${nomeDono}` : 'Da sua conta'} · cadastrado em ${dataBR(m.createdAt)} · atualizado em ${dataBR(m.updatedAt)}`
             : undefined

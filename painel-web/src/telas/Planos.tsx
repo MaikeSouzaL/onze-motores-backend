@@ -1,8 +1,8 @@
 /**
  * Planos e limites (ADM-02 e ADM-02b do app): preços, meio de cobrança (Google Play ou Stripe), Google Play, limite do
- * plano gratuito, teste grátis, motores de outras contas e a oferta para quem não assina, com o que muda e quem é
+ * plano gratuito, teste grátis, promoção e a oferta para quem não assina, com o que muda e quem é
  * afetado antes de salvar. O preço salvo vai sozinho para a Google Play (o servidor troca lá); no Stripe ele vale
- * direto em cada pagamento novo.
+ * direto em cada pagamento novo. Motores de outras contas passou para Funções do plano pago (06/12/2026).
  */
 import * as React from 'react';
 import { RefreshCw, Send } from 'lucide-react';
@@ -48,8 +48,6 @@ function doConfig(c: Config) {
     mensal: numeroParaCampo(c.pricing.monthly),
     anual: numeroParaCampo(c.pricing.annual),
     limite: String(c.freeTier.maxMotors),
-    catalogoGratis: c.freeTier.canOnlySeeOwnMotors === false,
-    catalogoPago: c.paidTier?.canOnlySeeOwnMotors === false,
     testeLigado: !!c.freeTrial.enabled,
     testeDias: String(c.freeTrial.days),
     ofertaLigada: !!o.enabled,
@@ -222,10 +220,7 @@ function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play,
   if (c.mensal !== null && c.mensal !== config.pricing.monthly) mudancas.push({ rotulo: 'Preço mensal', antes: dinheiro(config.pricing.monthly), depois: dinheiro(c.mensal) });
   if (c.anual !== null && c.anual !== config.pricing.annual) mudancas.push({ rotulo: 'Preço anual', antes: dinheiro(config.pricing.annual), depois: dinheiro(c.anual) });
   if (c.limite !== null && c.limite !== config.freeTier.maxMotors) mudancas.push({ rotulo: 'Motores no plano gratuito', antes: String(config.freeTier.maxMotors), depois: String(c.limite) });
-  const antes = doConfig(config);
   const ligado = (v: boolean) => (v ? 'Ligado' : 'Desligado');
-  if (r.catalogoGratis !== antes.catalogoGratis) mudancas.push({ rotulo: 'Motores de outras contas (gratuito)', antes: ligado(antes.catalogoGratis), depois: ligado(r.catalogoGratis) });
-  if (r.catalogoPago !== antes.catalogoPago) mudancas.push({ rotulo: 'Motores de outras contas (assinantes e teste)', antes: ligado(antes.catalogoPago), depois: ligado(r.catalogoPago) });
   if (r.testeLigado !== !!config.freeTrial.enabled) mudancas.push({ rotulo: 'Teste grátis', antes: ligado(config.freeTrial.enabled), depois: ligado(r.testeLigado) });
   if (r.testeLigado && c.dias !== null && c.dias !== config.freeTrial.days) mudancas.push({ rotulo: 'Dias de teste', antes: String(config.freeTrial.days), depois: String(c.dias) });
 
@@ -262,14 +257,6 @@ function calcular(r: Form, config: Config, usuarios: UsuarioLista[], play: Play,
     afetados.push(`${plural(gratuitos, 'usuário no plano gratuito', 'usuários no plano gratuito')} passa${gratuitos === 1 ? '' : 'm'} a valer o novo limite.`);
     if (c.limite < config.freeTier.maxMotors) afetados.push('Quem já tem mais motores que o novo limite continua vendo os motores, mas não consegue cadastrar outros.');
   }
-  if (r.catalogoGratis !== antes.catalogoGratis)
-    afetados.push(
-      `${plural(gratuitos, 'usuário no plano gratuito', 'usuários no plano gratuito')} ${r.catalogoGratis ? 'passa' : 'deixa'}${gratuitos === 1 ? '' : 'm'} a ver os motores das outras contas.`,
-    );
-  if (r.catalogoPago !== antes.catalogoPago)
-    afetados.push(`${plural(pagantes, 'assinante', 'assinantes')} e quem está no teste ${r.catalogoPago ? 'passam' : 'deixam'} a ver os motores das outras contas.`);
-  if (r.catalogoGratis !== antes.catalogoGratis || r.catalogoPago !== antes.catalogoPago)
-    afetados.push('Quem vê o motor de outra conta não edita nem exclui: só quem cadastrou, ou o admin. O nome da conta dona não aparece.');
   if (r.testeLigado !== !!config.freeTrial.enabled || (r.testeLigado && c.dias !== config.freeTrial.days)) afetados.push('A mudança no teste vale para contas novas. Testes em andamento não mudam.');
 
   if (temPromocao && promocaoNova) {
@@ -402,10 +389,9 @@ export default function Planos() {
     try {
       const resp = await salvarConfig({
         pricing: { ...config.pricing, monthly: k.c.mensal, annual: k.c.anual },
-        // Servidor novo grava campo a campo: manda só o limite e o catálogo, para não desfazer o que foi escolhido em
-        // Funções do plano pago. O antigo troca o bloco inteiro.
-        freeTier: parcial ? { maxMotors: k.c.limite, canOnlySeeOwnMotors: !r.catalogoGratis } : { ...config.freeTier, maxMotors: k.c.limite, canOnlySeeOwnMotors: !r.catalogoGratis },
-        paidTier: parcial ? { canOnlySeeOwnMotors: !r.catalogoPago } : { ...config.paidTier, canOnlySeeOwnMotors: !r.catalogoPago },
+        // Servidor novo grava campo a campo: manda só o limite, para não desfazer o que foi escolhido em Funções do plano
+        // pago (funções e motores de outras contas). O antigo troca o bloco inteiro: vai com o que está salvo.
+        freeTier: parcial ? { maxMotors: k.c.limite } : { ...config.freeTier, maxMotors: k.c.limite },
         freeTrial: { enabled: r.testeLigado, days: r.testeLigado ? k.c.dias : config.freeTrial.days },
         ...(k.temOferta && k.ofertaNova ? { offer: k.ofertaNova } : {}),
         ...(k.temCobranca ? { billing: { method: r.meio, stripePix: r.pix } } : {}),
@@ -575,7 +561,7 @@ export default function Planos() {
               <ListaSimples>
                 <ItemLista aoAbrir={() => ir('funcoes')}>
                   <div className="text-texto">Funções do plano pago</div>
-                  <div className="text-[13px] text-mudo">O que é pago e os acessos por dia de quem não paga</div>
+                  <div className="text-[13px] text-mudo">O que é pago, os acessos por dia de quem não paga e os motores de outras contas</div>
                 </ItemLista>
               </ListaSimples>
             </div>
@@ -588,19 +574,6 @@ export default function Planos() {
                 <Campo id="testeDias" rotulo="Dias de teste" unidade="dias" modo="numeric" filtro={soDigitos(3)} valor={r.testeDias} erro={erros.dias} aoDigitar={(v) => mudarR({ testeDias: v })} />
               </div>
             ) : null}
-          </Cartao>
-          <Cartao>
-            <CartaoTopo titulo="Motores de outras contas" />
-            <LinhaInterruptor id="catGratis" titulo="Plano gratuito" texto="Vê os motores cadastrados por todas as contas" ligado={r.catalogoGratis} aoMudar={(v) => mudarR({ catalogoGratis: v })} />
-            <div className="border-t border-borda">
-              <LinhaInterruptor
-                id="catPago"
-                titulo="Assinantes e teste grátis"
-                texto="Vê os motores cadastrados por todas as contas"
-                ligado={r.catalogoPago}
-                aoMudar={(v) => mudarR({ catalogoPago: v })}
-              />
-            </div>
           </Cartao>
         </Coluna>
         <div className="grid min-w-0 content-start gap-4">
