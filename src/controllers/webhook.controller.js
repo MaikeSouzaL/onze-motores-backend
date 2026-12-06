@@ -3,8 +3,7 @@
  */
 
 import express from 'express';
-import { getStripeInstance } from '../config/stripe.js';
-import { config } from '../config/index.js';
+import { getStripeInstance, segredosDosAvisos } from '../config/stripe.js';
 import { processStripeWebhook } from '../services/webhook.service.js';
 
 // Middleware para capturar o raw body (necessário para validar webhook)
@@ -25,12 +24,8 @@ export async function handleWebhook(req, res) {
 
   const stripe = getStripeInstance();
   const signature = req.headers['stripe-signature'];
-  // Suporta múltiplos secrets separados por vírgula (para vários destinos/ambientes)
-  const webhookSecretRaw = config.stripe.webhookSecret;
-  const webhookSecrets = (webhookSecretRaw || '')
-    .split(',')
-    .map(s => s.trim())
-    .filter(Boolean);
+  // Segredo do aviso criado pelo painel (cofre) e os do STRIPE_WEBHOOK_SECRET (separados por vírgula).
+  const webhookSecrets = segredosDosAvisos();
 
   if (!webhookSecrets.length) {
     console.error('❌ STRIPE_WEBHOOK_SECRET não configurado!');

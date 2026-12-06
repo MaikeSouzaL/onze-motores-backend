@@ -5,6 +5,7 @@
 
 import { config } from "./config/index.js";
 import { connectDB } from "./config/database.js";
+import { carregarStripeDoCofre } from "./config/stripe.js";
 import { buildApp } from "./app.js";
 import { startMotorWatcher } from "./services/motorWatcher.service.js";
 import { iniciarReconferenciaPlay } from "./services/googlePlay.service.js";
@@ -19,6 +20,8 @@ async function createApp() {
   // Inicializar Serviços
   try {
     await connectDB(); // MongoDB (Banco de dados principal)
+    // Chave do Stripe colada pelo painel (cofre cifrado); sem ela vale o STRIPE_SECRET_KEY do .env.
+    await carregarStripeDoCofre().catch((e) => console.error("[STRIPE] não consegui ler o cofre:", e?.message || e));
     startMotorWatcher(); // Watcher de mudanças
     await iniciarReconferenciaPlay(); // Reconsulta as assinaturas da Google Play a cada 6 h (só com credencial)
     // Preço do admin que ainda não foi para a Play (credencial nova, ou falha no último envio): manda agora.

@@ -6,7 +6,7 @@
  */
 import * as React from 'react';
 import { RefreshCw, Send } from 'lucide-react';
-import { lerConfig, salvarConfig, listarUsuarios, lerPlay, enviarPrecosPlay, lerMe, lerStripe } from '@/lib/api';
+import { lerConfig, salvarConfig, listarUsuarios, lerPlay, enviarPrecosPlay, lerMe, lerStripe, salvarChaveStripe } from '@/lib/api';
 import { dataBR, dinheiro, lerFimDoDiaBR, lerNumero, mascararDataBR, mensagemDeErro, numeroParaCampo, plural, quando, situacaoDoUsuario, type UsuarioLista } from '@/lib/util';
 import { useMudancasNaoSalvas, useRoteador } from '@/roteador';
 import { Botao } from '@/components/ui/botao';
@@ -472,7 +472,9 @@ export default function Planos() {
           </Cartao>
         </Coluna>
         <div className="grid min-w-0 content-start gap-4">
-          {k.temCobranca ? <BlocoCobranca r={r} erro={erros.meio} erroPix={erros.pix} stripe={stripe} erroStripe={erroStripe} tentar={carregarStripe} mudar={mudarR} /> : null}
+          {k.temCobranca ? (
+            <BlocoCobranca r={r} erro={erros.meio} erroPix={erros.pix} stripe={stripe} erroStripe={erroStripe} tentar={carregarStripe} aoSalvarChave={setStripe} mudar={mudarR} />
+          ) : null}
           <BlocoPlay config={config} play={play} erroPlay={erroPlay} enviando={enviando} enviar={enviarPlay} tentar={carregarPlay} />
         </div>
       </Grade>
@@ -610,6 +612,96 @@ function linhasDoStripe(st: Stripe): Array<[string, string]> {
   return linhas;
 }
 
+/**
+ * Chave secreta do Stripe colada no painel (dá para fazer pelo celular). O servidor confere no Stripe, cria o aviso de
+ * pagamentos e guarda tudo cifrado; a chave não volta para a tela.
+ */
+function ChaveStripe({ stripe, aoSalvar }: { stripe: Stripe; aoSalvar: (s: Stripe) => void }) {
+  const precisa = !stripe.configurado || stripe.modo !== 'real';
+  const [aberto, setAberto] = React.useState(precisa);
+  const [chave, setChave] = React.useState('');
+  const [erro, setErro] = React.useState<string | null>(null);
+  const [salvando, setSalvando] = React.useState(false);
+  React.useEffect(() => {
+    if (precisa) setAberto(true);
+  }, [precisa]);
+
+  async function salvar() {
+    const limpa = chave.replace(/\s+/g, '');
+    if (!limpa) return setErro('Cole a chave secreta do Stripe.');
+    if (!/^(sk|rk)_(live|test)_/.test(limpa))
+      return setErro(/^pk_/.test(limpa) ? 'Essa é a chave publicável. Cole a chave secreta, que começa com sk_live_.' : 'A chave secreta do Stripe começa com sk_live_.');
+    setSalvando(true);
+    setErro(null);
+    try {
+      const s = await salvarChaveStripe(limpa);
+      setChave('');
+      setAberto(false);
+      aoSalvar(s);
+      avisar(s?.modo === 'real' ? 'Chave salva. O servidor já cobra de verdade pelo Stripe.' : 'Chave de teste salva: ninguém é cobrado de verdade.');
+    } catch (e) {
+      setErro(mensagemDeErro(e, 'Não foi possível salvar a chave agora. Tente de novo.'));
+    } finally {
+      setSalvando(false);
+    }
+  }
+
+  if (!aberto)
+    return (
+      <CartaoCorpo className="border-t border-borda">
+        <Botao onClick={() => setAberto(true)}>Trocar a chave do Stripe</Botao>
+      </CartaoCorpo>
+    );
+  return (
+    <CartaoCorpo className="grid gap-3 border-t border-borda">
+      <p className="m-0 text-[13px] leading-5 text-texto2">
+        No site do Stripe: Desenvolvedores › Chaves de API › Chave secreta (começa com sk_live_). Copie e cole aqui. Ela fica guardada cifrada no servidor e não aparece de novo.
+      </p>
+      <form
+        noValidate
+        className="grid gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          salvar();
+        }}
+      >
+        <Campo
+          id="chave-stripe"
+          rotulo="Chave secreta do Stripe"
+          tipo="password"
+          valor={chave}
+          placeholder="sk_live_..."
+          erro={erro}
+          desabilitado={salvando}
+          autoComplete="off"
+          aoDigitar={(v) => {
+            setChave(v);
+            if (erro) setErro(null);
+          }}
+        />
+        <div className="flex flex-wrap gap-2">
+          <Botao type="submit" tipo="primario" carregando={salvando}>
+            Salvar chave
+          </Botao>
+          {!precisa ? (
+            <Botao
+              tipo="texto"
+              disabled={salvando}
+              onClick={() => {
+                setChave('');
+                setErro(null);
+                setAberto(false);
+              }}
+            >
+              Cancelar
+            </Botao>
+          ) : null}
+        </div>
+      </form>
+    </CartaoCorpo>
+  );
+}
+
 /** Por onde o app cobra: Google Play ou Stripe (cartão e, se ligado, Pix). */
 function BlocoCobranca({
   r,
@@ -618,6 +710,7 @@ function BlocoCobranca({
   stripe,
   erroStripe,
   tentar,
+  aoSalvarChave,
   mudar,
 }: {
   r: Form;
@@ -626,6 +719,7 @@ function BlocoCobranca({
   stripe: Stripe;
   erroStripe: string | null;
   tentar: () => void;
+  aoSalvarChave: (s: Stripe) => void;
   mudar: (p: Partial<Form>) => void;
 }) {
   return (
@@ -678,6 +772,7 @@ function BlocoCobranca({
             ) : (
               <>
                 <Dados className="py-1" linhas={linhasDoStripe(stripe)} />
+                <ChaveStripe stripe={stripe} aoSalvar={aoSalvarChave} />
                 {stripe.configurado && stripe.modo !== 'real' ? (
                   <CartaoCorpo className="border-t border-borda">
                     <Aviso>Modo de teste: ninguém é cobrado de verdade. Para testar, pague com o cartão 4242 4242 4242 4242, qualquer validade futura e qualquer código.</Aviso>

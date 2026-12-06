@@ -8,7 +8,9 @@ import assert from "node:assert/strict";
 import mongoose from "mongoose";
 import { buildApp } from "../src/app.js";
 import { definirFonteCertificados } from "../src/services/firebaseAuth.service.js";
-import { definirStripeParaTeste, esquecerContaStripe } from "../src/config/stripe.js";
+import Stripe from "stripe";
+import { definirFabricaStripeParaTeste, definirStripeDoCofre, definirStripeParaTeste, esquecerContaStripe } from "../src/config/stripe.js";
+import { lerSegredo } from "../src/services/cofre.service.js";
 import { urlPublica } from "../src/controllers/v2/stripe.js";
 import { processStripeWebhook } from "../src/services/webhook.service.js";
 import { assinaturasAtivasDoUsuario } from "../src/services/exclusaoConta.service.js";
@@ -93,6 +95,8 @@ const stripeFalso = {
     },
   },
 };
+// Assinatura dos avisos com a biblioteca de verdade (só calcula, não chama o Stripe).
+stripeFalso.webhooks = new Stripe("sk_test_nao_usado").webhooks;
 const ultima = () => criadas[criadas.length - 1];
 const pagar = (id, extra = {}) => Object.assign(sessoes.get(id), { status: "complete", payment_status: "paid", customer: "cus_teste", ...extra });
 
@@ -443,5 +447,79 @@ test("endereço público: https fora da máquina local; PUBLIC_URL manda quando 
   } finally {
     if (antes === undefined) delete process.env.PUBLIC_URL;
     else process.env.PUBLIC_URL = antes;
+  }
+});
+
+// ---------------------------------------------------------------- chave colada no painel
+
+test("chave pelo painel: só admin; recusa formato errado e chave que o Stripe não aceita; nunca devolve a chave", async () => {
+  const avisos = [{ id: "we_antigo", url: `${base}/api/stripe/webhook` }, { id: "we_outro", url: "https://outro.exemplo.com/api/stripe/webhook" }];
+  const criados = [];
+  const apagados = [];
+  definirFabricaStripeParaTeste((chave) => ({
+    accounts: {
+      async retrieve() {
+        if (chave.includes("Recusada")) throw Object.assign(new Error("Invalid API Key"), { type: "StripeAuthenticationError", code: "api_key_invalid" });
+        return { id: "acct_teste", country: "BR" };
+      },
+    },
+    webhookEndpoints: {
+      list() {
+        return (async function* () {
+          for (const w of avisos) yield w;
+        })();
+      },
+      async create(p) {
+        criados.push(p);
+        return { id: "we_novo", url: p.url, secret: "whsec_doPainelParaTeste123" };
+      },
+      async del(id) {
+        apagados.push(id);
+        return { id, deleted: true };
+      },
+    },
+  }));
+  try {
+    const salvar = (uid, chave) => api("POST", "/api/v2/admin/stripe/chave", { token: fb(uid), corpo: { chave } });
+    assert.equal((await salvar("ana", "sk_live_abcdefghijklmnop")).status, 403);
+    assert.equal((await salvar("adm", "pk_live_abcdefghijklmnop")).json.codigo, "CHAVE_PUBLICAVEL");
+    assert.equal((await salvar("adm", "minha chave")).json.codigo, "CHAVE_INVALIDA");
+    const recusada = await salvar("adm", "sk_live_RecusadaPeloStripe1");
+    assert.equal(recusada.status, 400);
+    assert.equal(recusada.json.codigo, "CHAVE_RECUSADA");
+    assert.equal(criados.length, 0);
+
+    const ok = await salvar("adm", " sk_live_ChaveRealDoPainel123 " + String.fromCharCode(10));
+    assert.equal(ok.status, 200, ok.texto);
+    assert.equal(ok.json.data.modo, "real");
+    assert.equal(ok.json.data.origem, "painel");
+    assert.equal(ok.json.data.avisos, true);
+    assert.ok(!ok.texto.includes("ChaveRealDoPainel") && !ok.texto.includes("whsec_doPainel"));
+
+    // O aviso aponta para este servidor, na versão de API que o código lê, e o antigo do mesmo endereço sai.
+    assert.equal(criados.length, 1);
+    assert.equal(criados[0].url, `${base}/api/stripe/webhook`);
+    assert.equal(criados[0].api_version, "2024-11-20.acacia");
+    assert.ok(criados[0].enabled_events.includes("checkout.session.async_payment_succeeded"));
+    assert.ok(criados[0].enabled_events.includes("invoice.payment_succeeded"));
+    assert.deepEqual(apagados, ["we_antigo"]);
+
+    // No banco fica só o texto cifrado; o cofre abre com a chave do servidor.
+    const doc = await mongoose.connection.collection("cofre").findOne({ nome: "stripe" });
+    assert.ok(doc && !doc.cifrado.includes("ChaveRealDoPainel") && !doc.cifrado.includes("whsec_"));
+    assert.equal(doc.atualizadoPor, "adm");
+    const guardado = await lerSegredo("stripe");
+    assert.equal(guardado.chave, "sk_live_ChaveRealDoPainel123");
+    assert.equal(guardado.avisoSecret, "whsec_doPainelParaTeste123");
+
+    // O aviso assinado com o segredo do cofre passa; com outro segredo, não.
+    const payload = JSON.stringify({ id: "evt_teste", object: "event", type: "customer.created", data: { object: { id: "cus_x" } } });
+    const assinar = (secret) => stripeFalso.webhooks.generateTestHeaderString({ payload, secret });
+    const enviar = (secret) => fetch(`${base}/api/stripe/webhook`, { method: "POST", headers: { "Content-Type": "application/json", "Stripe-Signature": assinar(secret) }, body: payload });
+    assert.equal((await enviar("whsec_doPainelParaTeste123")).status, 200);
+    assert.equal((await enviar("whsec_qualquerOutro")).status, 400);
+  } finally {
+    definirFabricaStripeParaTeste();
+    definirStripeDoCofre(null);
   }
 });

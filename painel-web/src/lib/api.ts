@@ -95,6 +95,8 @@ export const lerStripe = async () => {
     throw e;
   }
 };
+/** Guarda a chave secreta do Stripe colada no painel (o servidor cria o aviso no Stripe). Responde como lerStripe, sem a chave. */
+export const salvarChaveStripe = (chave: string) => api.post('/v2/admin/stripe/chave', { chave }, { tempo: 40000 }).then(dados);
 export const enviarPrecosPlay = () => api.post('/v2/admin/google-play/sincronizar', {}, { tempo: 40000 }).then(dados);
 export const listarExclusoes = () => api.get('/v2/admin/pedidos-exclusao').then(lista);
 export const concluirExclusao = (id: string, apagarDados: boolean) => api.post(`/v2/admin/pedidos-exclusao/${encodeURIComponent(id)}/concluir`, { apagarDados }).then(dados);

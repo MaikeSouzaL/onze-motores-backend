@@ -8,7 +8,7 @@ import { exigirLogin, exigirAdmin } from "../../middleware/auth.js";
 import { limiteUpload, limitarTaxa } from "../../middleware/hardening.js";
 import { ativarCompraPlay, sincronizarPlayAdmin, verPlayAdmin } from "../../controllers/googlePlay.controller.js";
 import { excluirMinhaConta, listarPedidos, concluirPedido } from "../../controllers/v2/conta.js";
-import { criarPagamento, conferirPagamento, verStripeAdmin } from "../../controllers/v2/stripe.js";
+import { criarPagamento, conferirPagamento, salvarChaveStripe, verStripeAdmin } from "../../controllers/v2/stripe.js";
 import { obterContexto } from "../../services/plano.service.js";
 import { me, appPublico, registrarAceiteTermos } from "../../controllers/v2/me.js";
 import {
@@ -122,6 +122,7 @@ router.post("/admin/google-play/sincronizar", exigirAdmin, limitarTaxa({ nome: "
 router.post("/admin/pedidos-exclusao/:id/concluir", exigirAdmin, assinc(concluirPedido));
 // Situação do Stripe no servidor (teste ou real, avisos ligados), sem mostrar a chave
 router.get("/admin/stripe", exigirAdmin, assinc(verStripeAdmin));
+router.post("/admin/stripe/chave", exigirAdmin, limitarTaxa({ nome: "stripechave", max: 10 }), assinc(salvarChaveStripe));
 
 // Painel admin na web: números, motores de todas as contas, um usuário e o ganho com anúncios (AdMob)
 router.get("/admin/painel/resumo", exigirAdmin, assinc(resumoPainel));
