@@ -1,7 +1,7 @@
 /** Casca do painel: menu lateral (gaveta no celular), quem entrou, tema e sair. */
 import * as React from 'react';
 import { Dialog } from 'radix-ui';
-import { BadgeDollarSign, ClipboardList, Cog, LayoutDashboard, LogOut, Menu, Moon, Settings2, ShieldCheck, Sparkles, Sun, UserX, Users, Wallet, X } from 'lucide-react';
+import { BadgeDollarSign, ClipboardList, Cog, LayoutDashboard, Library, LogOut, Menu, Moon, Settings2, ShieldCheck, Sparkles, Sun, UserX, Users, Wallet, X } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { Avatar } from '@/components/ui/diversos';
 import { usePainel } from './contexto';
@@ -26,7 +26,13 @@ export const NAV: Array<{ grupo: string | null; itens: Item[] }> = [
       { rota: 'exclusoes', texto: 'Pedidos de exclusão', icone: <UserX />, contador: 'exclusoes' },
     ],
   },
-  { grupo: 'Conteúdo', itens: [{ rota: 'motores', texto: 'Motores', icone: <Cog /> }] },
+  {
+    grupo: 'Conteúdo',
+    itens: [
+      { rota: 'motores', texto: 'Motores', icone: <Cog /> },
+      { rota: 'acervo', texto: 'Acervo', icone: <Library /> },
+    ],
+  },
   {
     grupo: 'Configurar o app',
     itens: [
@@ -39,7 +45,7 @@ export const NAV: Array<{ grupo: string | null; itens: Item[] }> = [
 ];
 
 /** Tela de detalhe acende o item da lista dela no menu. */
-const MENU_DE: Record<string, string> = { usuario: 'usuarios', pedido: 'pedidos', motor: 'motores' };
+const MENU_DE: Record<string, string> = { usuario: 'usuarios', pedido: 'pedidos', motor: 'motores', ficha: 'acervo' };
 
 function useTema(): [Tema, () => void] {
   const [t, setT] = React.useState<Tema>(temaAtual());

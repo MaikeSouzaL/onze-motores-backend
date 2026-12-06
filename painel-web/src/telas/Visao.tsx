@@ -109,7 +109,7 @@ export default function Visao() {
           extra={<Faisca serie={series.motoresNovos} />}
         />
         <Kpi rotulo="Motores da sua conta" icone={<Cog />} valor={numero(motores.daContaAdmin)} pe="Aparecem para quem vê outras contas" href="#/motores?dono=admin" />
-        <Kpi rotulo="Fichas no acervo" icone={<Library />} valor={numero(motores.acervo)} pe="Acervo de fábrica" />
+        <Kpi rotulo="Fichas no acervo" icone={<Library />} valor={numero(motores.acervo)} pe="Acervo de fábrica" href="#/acervo" />
         <Kpi rotulo="Pedidos de ficha" icone={<ClipboardList />} valor={numero(pedidosFicha.pendentes)} pe={`pendentes de ${numero(pedidosFicha.total)}`} href="#/pedidos" />
         <Kpi rotulo="Pedidos de exclusão" icone={<UserX />} valor={numero(exclusoesPendentes)} pe="pendentes (responder em até 30 dias)" href="#/exclusoes" />
       </Grade>

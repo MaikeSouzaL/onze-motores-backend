@@ -8,10 +8,13 @@ import { geometria, ligacaoGrupos, sequenciaLigacao, tresD, type ResultadoFicha 
 import type { FormMotor } from '@/lib/motorForm';
 import { cn } from '@/lib/cn';
 import { Bloco } from '@/components/ui/cartao';
-import { Aviso } from '@/components/ui/diversos';
+import { Aviso, FalhaAoCarregar } from '@/components/ui/diversos';
+import { abrirDialogo } from '@/components/dialogos';
+import { lerDesenhoAntigo } from '@/lib/api';
+import { mensagemDeErro } from '@/lib/util';
 import { Botao } from '@/components/ui/botao';
 import { Filtros, Segmentado } from '@/components/ui/segmentado';
-import { analisarForm, fichaTextoDeForm, ferroDe, type AnaliseForm } from './ficha';
+import { analisarForm, analisarMotorSalvo, fichaTextoDeForm, ferroDe, type AnaliseForm } from './ficha';
 import { visaoDoFechamento, type Visao } from './fechamento';
 import { DesenhoSvg, LegendaFases, type FocoDesenho } from './DesenhoSvg';
 import { CAMERA_PADRAO, Vista3D, type CameraVista } from './Vista3D';
@@ -62,12 +65,63 @@ export function PreviaDesenhos({ form }: { form: FormMotor }) {
   const ferro = React.useMemo(() => (a.estado === 'pronto' ? ferroDe(a.F) : null), [a]);
   return (
     <Bloco titulo="Desenho do enrolamento" sub="Feito com o que está digitado, como no app. Muda sozinho enquanto você preenche; nada aqui é salvo.">
-      {a.estado === 'pronto' && ferro ? <Desenhos R={a.R} ferro={ferro} /> : a.estado !== 'pronto' ? <SemDesenho a={a} /> : null}
+      <PainelDesenhos a={a} ferro={ferro} onde="form" />
     </Bloco>
   );
 }
 
-function SemDesenho({ a }: { a: Exclude<AnaliseForm, { estado: 'pronto' }> }) {
+/**
+ * Motor do app antigo: os desenhos saem do enrolamento escrito em texto, como o app faz
+ * (com os valores que faltavam supostos e avisados). Só para ver.
+ */
+export function DesenhosDoMotorSalvo({ motor }: { motor: Record<string, unknown> }) {
+  const a = React.useMemo(() => analisarMotorSalvo(motor), [motor]);
+  const ferro = React.useMemo(() => (a.estado === 'pronto' ? ferroDe(a.F) : null), [a]);
+  return (
+    <Bloco titulo="Desenho do enrolamento" sub="Feito com o enrolamento escrito no cadastro antigo, como o app faz. Só para ver.">
+      <PainelDesenhos a={a} ferro={ferro} onde="salvo" />
+    </Bloco>
+  );
+}
+
+type Onde = 'form' | 'salvo' | 'acervo';
+type Ferro = ReturnType<typeof ferroDe>;
+
+/** Os desenhos de uma análise já feita (formulário, motor antigo ou ficha do acervo), ou o motivo de não haver desenho. */
+export function PainelDesenhos({ a, ferro, onde }: { a: AnaliseForm; ferro: Ferro | null; onde: Onde }) {
+  if (a.estado !== 'pronto' || !ferro) return a.estado !== 'pronto' ? <SemDesenho a={a} onde={onde} /> : null;
+  return (
+    <div className="grid gap-4">
+      {a.suposicoes?.length ? <AvisoSupostos lista={a.suposicoes} /> : null}
+      <Desenhos R={a.R} ferro={ferro} />
+    </div>
+  );
+}
+
+/** "N valores foram supostos para desenhar", com a lista ao abrir (o mesmo texto do app). */
+function AvisoSupostos({ lista }: { lista: NonNullable<Extract<AnaliseForm, { estado: 'pronto' }>['suposicoes']> }) {
+  return (
+    <Aviso>
+      <p className="m-0">{lista.length === 1 ? '1 valor foi suposto' : `${lista.length} valores foram supostos`} para desenhar. Confira no motor.</p>
+      <details className="mt-1.5">
+        <summary className="cursor-pointer text-[13px] font-medium text-texto select-none">Ver quais</summary>
+        <ul className="m-0 mt-2 grid list-disc gap-1 pl-5 text-[13px] leading-5 text-texto2">
+          {lista.map((x) => (
+            <li key={`${x.campo}${x.codigo}`}>{x.texto}</li>
+          ))}
+        </ul>
+      </details>
+    </Aviso>
+  );
+}
+
+const TEXTO_FALTAM: Record<Onde, [string, string]> = {
+  form: ['Faltam dados para desenhar', 'Complete o que está na lista e o desenho aparece sozinho.'],
+  salvo: ['Faltam dados para desenhar', 'O cadastro antigo não tem tudo o que o desenho precisa. Para completar, abra o motor no app e toque em Editar.'],
+  acervo: ['Esta ficha está incompleta', 'A ficha não tem tudo o que o desenho precisa.'],
+};
+
+function SemDesenho({ a, onde }: { a: Exclude<AnaliseForm, { estado: 'pronto' }>; onde: Onde }) {
   if (a.estado === 'sem-desenho') {
     return (
       <div>
@@ -78,14 +132,15 @@ function SemDesenho({ a }: { a: Exclude<AnaliseForm, { estado: 'pronto' }> }) {
   if (a.estado === 'inconsistente') {
     return (
       <div>
-        <Aviso tipo="erro">{a.erro || 'Os dados não fecham. Confira ranhuras, polos e passos.'}</Aviso>
+        <Aviso tipo="erro">{onde === 'acervo' ? `Os dados desta ficha não fecham um enrolamento: ${a.erro}` : a.erro || 'Os dados não fecham. Confira ranhuras, polos e passos.'}</Aviso>
       </div>
     );
   }
+  const [titulo, sub] = TEXTO_FALTAM[onde];
   return (
     <div>
-      <p className="m-0 text-sm font-medium text-texto">Faltam dados para desenhar</p>
-      <p className="m-0 mt-0.5 text-[13px] text-texto2">Complete o que está na lista e o desenho aparece sozinho.</p>
+      <p className="m-0 text-sm font-medium text-texto">{titulo}</p>
+      <p className="m-0 mt-0.5 text-[13px] text-texto2">{sub}</p>
       {a.faltas.length ? (
         <ul className="m-0 mt-3 grid list-none gap-2 p-0">
           {a.faltas.map((x) => (
@@ -105,7 +160,60 @@ function SemDesenho({ a }: { a: Exclude<AnaliseForm, { estado: 'pronto' }> }) {
   );
 }
 
-function Desenhos({ R, ferro }: { R: ResultadoFicha; ferro: ReturnType<typeof ferroDe> }) {
+/**
+ * O desenho de ligação feito à mão no app antigo (o mesmo SVG do PDF), em fundo branco como no papel.
+ * Fica numa imagem: o que estiver escrito nele nunca roda como código.
+ */
+export function DesenhoAMao({ id }: { id: string }) {
+  const [svg, setSvg] = React.useState<string | null | undefined>(undefined);
+  const [erro, setErro] = React.useState<string | null>(null);
+  const [recarga, setRecarga] = React.useState(0);
+  React.useEffect(() => {
+    let vivo = true;
+    setErro(null);
+    lerDesenhoAntigo(id)
+      .then((r) => vivo && setSvg(r?.svg ?? null))
+      .catch((e) => vivo && setErro(mensagemDeErro(e, 'Não foi possível abrir o desenho agora.')));
+    return () => {
+      vivo = false;
+    };
+  }, [id, recarga]);
+  const url = React.useMemo(() => (svg ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` : null), [svg]);
+  const alt = 'Desenho de ligação feito à mão no app antigo';
+  const ampliar = () =>
+    url &&
+    abrirDialogo({
+      titulo: 'Desenho feito à mão',
+      largo: true,
+      corpo: (
+        <div className="overflow-auto rounded-lg border border-borda bg-white p-2">
+          <img src={url} alt={alt} className="mx-auto block h-auto w-full min-w-[560px]" />
+        </div>
+      ),
+    });
+  return (
+    <Bloco titulo="Desenho feito à mão" sub="Desenhado no app antigo. Só para ver: o painel não muda este desenho.">
+      {erro ? (
+        <FalhaAoCarregar mensagem={erro} tentar={() => setRecarga((n) => n + 1)} />
+      ) : svg === undefined ? (
+        <div className="h-48 animate-pulse rounded-lg bg-superficie2" aria-label="Carregando o desenho" />
+      ) : url ? (
+        <button
+          type="button"
+          onClick={ampliar}
+          aria-label="Ampliar o desenho feito à mão"
+          className="block w-full cursor-zoom-in rounded-lg border border-borda bg-white p-2 transition-[border-color] hover:border-borda-forte"
+        >
+          <img src={url} alt={alt} className="mx-auto block h-auto max-h-[460px] w-full object-contain" />
+        </button>
+      ) : (
+        <p className="m-0 text-sm text-texto2">O motor está marcado com desenho, mas o desenho guardado está vazio.</p>
+      )}
+    </Bloco>
+  );
+}
+
+function Desenhos({ R, ferro }: { R: ResultadoFicha; ferro: Ferro }) {
   const [vista, setVista] = React.useState<VistaDesenho>('circular');
   const [fase, setFase] = React.useState<number | null>(null);
   const [grupo, setGrupo] = React.useState<number | null>(null);

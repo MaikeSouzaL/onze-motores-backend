@@ -2,7 +2,20 @@
  * Do formulário de motor do painel para a ficha de cálculo, igual ao cadastro do app
  * (features/motores/cadastro/formulario.ts): o desenho sai do que o admin digitou, sem salvar nada.
  */
-import { calcularFicha, CODIGOS_DE_FALTA, conferirFaltas, fichaTextoParaEntrada, type Faltante, type FichaEntrada, type FichaTexto, type ResultadoFicha } from '@/rebobinagem';
+import {
+  calcularFicha,
+  CODIGOS_DE_FALTA,
+  conferirFaltas,
+  fichaTextoParaEntrada,
+  lerMotorSalvo,
+  type Faltante,
+  type FichaEntrada,
+  type FichaTexto,
+  type LeituraMotor,
+  type MotorSalvo,
+  type ResultadoFicha,
+  type Suposicao,
+} from '@/rebobinagem';
 import { numeroDe, potenciaEmCv, type FormMotor } from '@/lib/motorForm';
 
 /** Primeiro número de cada grupo separado por barra ("220/380" → [220, 380]). */
@@ -84,11 +97,14 @@ export function motivoSemDesenho(texto: string): string | null {
   return 'Motor de ventilador';
 }
 
+/** `suposicoes`: valores que a leitura do cadastro antigo ou da ficha do acervo completou para desenhar (como no app). */
 export type AnaliseForm =
-  | { estado: 'pronto'; R: ResultadoFicha; F: FichaEntrada }
+  | { estado: 'pronto'; R: ResultadoFicha; F: FichaEntrada; suposicoes?: Suposicao[] }
   | { estado: 'faltam'; faltas: Faltante[]; erro: string | null }
   | { estado: 'inconsistente'; erro: string }
   | { estado: 'sem-desenho'; motivo: string };
+
+const NAO_FECHA = 'Os dados não fecham. Confira ranhuras, polos e passos.';
 
 /** O que dá para desenhar com o formulário como está agora. Nunca lança exceção. */
 export function analisarForm(f: FormMotor): AnaliseForm {
@@ -105,7 +121,38 @@ export function analisarForm(f: FormMotor): AnaliseForm {
     }
     return { estado: 'pronto', R, F };
   } catch {
-    return { estado: 'inconsistente', erro: 'Os dados não fecham. Confira ranhuras, polos e passos.' };
+    return { estado: 'inconsistente', erro: NAO_FECHA };
+  }
+}
+
+/** De uma leitura (motor salvo ou ficha do acervo) para o desenho: o mesmo `calcularLeitura` do app. Nunca lança exceção. */
+export function analisarLeitura(L: LeituraMotor, motivo: string | null): AnaliseForm {
+  if (motivo) return { estado: 'sem-desenho', motivo };
+  if (!L.ficha) return { estado: 'faltam', faltas: L.faltando, erro: null };
+  try {
+    const R = calcularFicha(L.ficha);
+    if (R.ok === false) {
+      if (CODIGOS_DE_FALTA.includes(R.codigo)) return { estado: 'faltam', faltas: L.faltando, erro: R.erro };
+      return { estado: 'inconsistente', erro: R.erro };
+    }
+    return { estado: 'pronto', R, F: L.ficha, suposicoes: L.suposicoes };
+  } catch {
+    return { estado: 'inconsistente', erro: NAO_FECHA };
+  }
+}
+
+/**
+ * Motor do app antigo, como está gravado (o enrolamento só em texto: canal, passe "10-12", espiras "60-60", fio "1x20"...).
+ * Igual ao `analisarMotor` do app: lê os textos com `lerMotorSalvo`, completa o que der com valores supostos e avisa.
+ * Motor com `bobinagem` (cadastro novo) não passa por aqui: o formulário já tem o enrolamento.
+ */
+export function analisarMotorSalvo(m: MotorSalvo & { marca?: unknown; modelo?: unknown }): AnaliseForm {
+  const { bobinagem: _novo, ...resto } = m;
+  const motivo = motivoSemDesenho([m.marca, m.modelo, m.fase].filter(Boolean).map(String).join(' '));
+  try {
+    return analisarLeitura(lerMotorSalvo({ ...resto, fase: m.fase ?? '' }), motivo);
+  } catch {
+    return motivo ? { estado: 'sem-desenho', motivo } : { estado: 'inconsistente', erro: NAO_FECHA };
   }
 }
 

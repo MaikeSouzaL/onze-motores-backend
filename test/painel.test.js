@@ -19,6 +19,8 @@ import Subscription from "../src/models/Subscription.js";
 import Motor from "../src/models/Motor.js";
 import Integracao from "../src/models/Integracao.js";
 import AppConfig from "../src/models/AppConfig.js";
+import AcervoMotor from "../src/models/AcervoMotor.js";
+import UsoDiario from "../src/models/UsoDiario.js";
 import { criarEmissor } from "./_suporte/firebase.js";
 import { formVazio, formDeMotor, mudancasDoMotor, payloadDeForm } from "../painel-web/src/lib/motorForm.js";
 
@@ -175,6 +177,72 @@ test("motor: como está gravado, sem o desenho antigo; 400 e 404", async () => {
   assert.equal(r.json.data.motor.esquemaLigacao, undefined);
   assert.equal(r.json.data.temDesenhoAntigo, true);
   assert.equal(r.json.data.dono.uid, "ana");
+});
+
+test("desenho feito à mão no app antigo: SVG só para ver, null sem desenho; só admin; 400 e 404", async () => {
+  const adm = fb("adm");
+  const [comDesenho, soMarcado, semDesenho] = await Motor.create([
+    {
+      uid: "ana",
+      marca: "Arno",
+      modelo: "Desenho à mão",
+      temEsquema: true,
+      esquemaLigacao: {
+        paths: [{ path: "M 10 10 L 120 80", color: "#ff0000", strokeWidth: 3 }],
+        textos: [{ x: 40, y: 40, texto: "U1 <b> & V1", color: "#000000", fontSize: 14 }],
+        legendConfig: { visible: true, marca: "Arno <i>" },
+        symbols: [],
+        canvasSize: { width: 400, height: 300 },
+      },
+    },
+    { uid: "ana", marca: "Arno", modelo: "Marcado sem traço", temEsquema: true, esquemaLigacao: { paths: [], textos: [], symbols: [] } },
+    { uid: "ana", marca: "Arno", modelo: "Sem desenho" },
+  ]);
+  try {
+    const caminho = (m) => `/api/v2/admin/painel/motores/${m._id}/desenho-antigo`;
+    assert.equal((await api("GET", caminho(comDesenho))).status, 401);
+    assert.equal((await api("GET", caminho(comDesenho), { token: fb("ana") })).status, 403, "a dona do motor não é admin");
+    assert.equal((await api("GET", "/api/v2/admin/painel/motores/nao-e-id/desenho-antigo", { token: adm })).status, 400);
+    assert.equal((await api("GET", `/api/v2/admin/painel/motores/${new mongoose.Types.ObjectId()}/desenho-antigo`, { token: adm })).status, 404);
+
+    const r = await api("GET", caminho(comDesenho), { token: adm });
+    assert.equal(r.status, 200);
+    const svg = r.json.data.svg;
+    assert.match(svg, /^<svg /);
+    assert.match(svg, /<path d="M 10 10 L 120 80"/);
+    assert.ok(svg.includes("U1 &lt;b&gt; &amp; V1") && !svg.includes("<b>"), "texto do desenho escapado");
+    assert.ok(svg.includes("Marca: Arno &lt;i&gt;") && !svg.includes("<i>"), "legenda escapada");
+    assert.equal((await api("GET", caminho(soMarcado), { token: adm })).json.data.svg, null, "marcado mas vazio");
+    assert.equal((await api("GET", caminho(semDesenho), { token: adm })).json.data.svg, null);
+
+    // Ler o desenho não muda o motor.
+    const depois = await Motor.findById(comDesenho._id).lean();
+    assert.equal(depois.esquemaLigacao.paths.length, 1);
+    assert.equal(String(depois.updatedAt), String(comDesenho.updatedAt));
+  } finally {
+    await Motor.deleteMany({ _id: { $in: [comDesenho._id, soMarcado._id, semDesenho._id] } });
+  }
+});
+
+test("acervo pelo painel: admin lista e abre fichas sem plano e sem gastar acesso do dia", async () => {
+  const adm = fb("adm");
+  await AcervoMotor.create([
+    { chave: "a_1111111111111111", seedVersao: "s1", marca: "WEG", carcaca: "90S", fase: 3, polos: 4, ranhuras: 36, busca: "weg 90s" },
+    { chave: "a_2222222222222222", seedVersao: "s1", marca: "Voges", carcaca: "71", fase: 1, polos: 2, ranhuras: 24, busca: "voges 71" },
+  ]);
+  try {
+    const usosAntes = await UsoDiario.countDocuments({});
+    const l = await api("GET", "/api/v2/acervo?fase=3&limite=10", { token: adm });
+    assert.equal(l.status, 200);
+    assert.equal(l.json.total, 1);
+    assert.equal(l.json.itens[0].marca, "WEG");
+    const f = await api("GET", "/api/v2/acervo/a_2222222222222222", { token: adm });
+    assert.equal(f.status, 200);
+    assert.equal(f.json.motor.marca, "Voges");
+    assert.equal(await UsoDiario.countDocuments({}), usosAntes, "ver pelo painel não conta acesso de ninguém");
+  } finally {
+    await AcervoMotor.deleteMany({ chave: { $in: ["a_1111111111111111", "a_2222222222222222"] } });
+  }
 });
 
 test("cadastro pelo painel: o formulário passa no validador, vai para a conta do admin e a edição manda só o que mudou", async () => {
