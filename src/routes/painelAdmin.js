@@ -1,9 +1,10 @@
 /**
- * Painel admin na web, em /painel-admin (pedido do dono em 05/12/2026). Arquivos estáticos da pasta painel-admin/;
- * os dados vêm da API, que confere o papel de admin em cada chamada. Entrada com a conta Google (Firebase).
+ * Painel admin na web, em /painel-admin (pedido do dono em 05/12/2026). Feito em React na pasta painel-web/; o
+ * resultado do build fica em painel-web/pronto/, no repositório (o servidor não monta nada). Os dados vêm da API, que
+ * confere o papel de admin em cada chamada. Entrada com a conta Google (Firebase).
  *
- * O painel novo (React, pasta painel-web/; o resultado do build fica em painel-web/pronto/, no repositório) sai em
- * /painel-admin-novo com as mesmas regras, até o dono aprovar a troca.
+ * Em 06/12/2026 o dono aprovou o painel novo e mandou tirar o antigo (JS puro, pasta painel-admin/). O endereço de
+ * teste /painel-admin-novo agora só redireciona para /painel-admin.
  *
  * O CSP global da API é `default-src 'none'`: aqui libera o próprio painel, o SDK do Firebase (gstatic) e a janela
  * de login da Google. A chave web do Firebase vem do ambiente (FIREBASE_WEB_API_KEY), fora do repositório.
@@ -14,8 +15,7 @@ import { fileURLToPath } from "node:url";
 import { aceitaJwtLegado, getFirebaseProjectId } from "../config/auth.js";
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const PASTA = path.join(RAIZ, "painel-admin");
-const PASTA_NOVO = path.join(RAIZ, "painel-web", "pronto");
+const PASTA = path.join(RAIZ, "painel-web", "pronto");
 
 function dominioDeLogin() {
   return (process.env.FIREBASE_AUTH_DOMAIN || "").trim() || (getFirebaseProjectId() ? `${getFirebaseProjectId()}.firebaseapp.com` : "");
@@ -39,8 +39,8 @@ function csp() {
 }
 
 /**
- * Rota de um painel: CSP própria, config.json e os arquivos da pasta. `assets/` (nomes com hash, do build do painel
- * novo) pode ficar guardado no navegador; o resto é conferido a cada visita.
+ * Rota do painel: CSP própria, config.json e os arquivos da pasta. `assets/` (nomes com hash, do build) pode ficar
+ * guardado no navegador; o resto é conferido a cada visita.
  */
 export function criarRotaDoPainel(pasta, { assetsComHash = false } = {}) {
   const router = express.Router();
@@ -86,9 +86,13 @@ export function criarRotaDoPainel(pasta, { assetsComHash = false } = {}) {
   return router;
 }
 
-const router = criarRotaDoPainel(PASTA);
+const router = criarRotaDoPainel(PASTA, { assetsComHash: true });
 
-/** O painel novo, em React (painel-web/pronto). */
-export const painelAdminNovo = criarRotaDoPainel(PASTA_NOVO, { assetsComHash: true });
+/** O endereço de teste do painel novo (06/12/2026) leva ao painel de verdade, com o mesmo caminho e a mesma busca. */
+export const painelAdminNovo = express.Router();
+painelAdminNovo.use((req, res) => {
+  const resto = req.url === "/" ? "/" : req.url;
+  res.redirect(301, `/painel-admin${resto}`);
+});
 
 export default router;

@@ -85,7 +85,7 @@ export function buildApp() {
 
   // Painel admin na web (arquivos estáticos; os dados vêm da API, que confere o admin em cada chamada).
   app.use("/painel-admin", painelAdmin);
-  // O painel novo (React), ao lado do antigo até o dono aprovar a troca.
+  // Endereço de teste do painel novo (06/12/2026): agora só redireciona para /painel-admin.
   app.use("/painel-admin-novo", painelAdminNovo);
 
   app.use("/api", guardaEntrada, authContext, routes);

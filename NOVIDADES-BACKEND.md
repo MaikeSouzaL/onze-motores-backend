@@ -267,6 +267,9 @@ Usa as mesmas rotas da área admin do app (`/api/config`, `/api/admin/users`, `/
 `/api/v2/admin/pedidos-exclusao`, `/api/v2/admin/google-play`, `/api/v2/motores`, `/api/v2/arquivos`...) e acrescenta as de
 baixo. Tudo aditivo; o app não muda. Publicar e configurar: `DEPLOY.md`, seção 8.
 
+Desde 2026-12-06 o painel é o feito em React (`painel-web/`, build em `painel-web/pronto/`), com a prévia dos desenhos do
+motor no cadastro; o primeiro painel (pasta `painel-admin/`) saiu. `/painel-admin-novo` redireciona (301) para `/painel-admin`.
+
 ### Rotas novas
 - `GET /api/painel/eu` (admin): `{ uid, nome, email, foto, dono, controleDeAcesso }` de quem entrou. Fica fora do `/api/v2`
   para não criar conta no primeiro acesso; sem token 401. Sem acesso, 403 com `codigo`: `PAINEL_AGUARDANDO` (virou pedido

@@ -24,7 +24,7 @@ export default defineConfig({
     port: 5183,
     proxy: {
       '/api': API,
-      '/config.json': { target: API, rewrite: () => '/painel-admin-novo/config.json' },
+      '/config.json': { target: API, rewrite: () => '/painel-admin/config.json' },
     },
   },
   test: { include: ['testes/**/*.test.ts'] },

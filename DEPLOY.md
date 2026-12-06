@@ -135,9 +135,16 @@ Usa o banco local `onze-motores-test` (apagado no fim), sem Stripe, Drive, push 
 
 ## 8. Painel admin na web (`/painel-admin`)
 
-Página estática servida pela própria API em `https://api.onzemotores.com.br/painel-admin` (pasta `painel-admin/`, rota
-`src/routes/painelAdmin.js`). Não precisa de build, de mudança no nginx (o `api.onzemotores.com.br` já leva tudo para a
-porta da API) nem de `CORS_ORIGENS` (o painel chama a API no mesmo endereço).
+Página estática servida pela própria API em `https://api.onzemotores.com.br/painel-admin` (rota
+`src/routes/painelAdmin.js`). O painel é feito em React na pasta `painel-web/` e o resultado do build fica em
+`painel-web/pronto/`, dentro do repositório: o servidor não monta nada, só `git pull` + `pm2 restart`. Não precisa de
+mudança no nginx (o `api.onzemotores.com.br` já leva tudo para a porta da API) nem de `CORS_ORIGENS` (o painel chama a
+API no mesmo endereço).
+
+- **Mudou o painel (fontes em `painel-web/src`)?** No computador: `cd painel-web && npm ci && npm test && npm run build`
+  e commitar `painel-web/pronto/` junto com as fontes.
+- **Painel antigo:** o primeiro painel (JS puro, pasta `painel-admin/`) saiu em 2026-12-06, quando o dono aprovou o novo.
+  O endereço de teste do novo, `/painel-admin-novo`, só redireciona (301) para `/painel-admin`.
 
 - **Quem entra:** o dono (`PAINEL_DONO_EMAIL`) e os e-mails que ele liberou na tela **Acessos** (coleção `acessospainel`).
   A entrada é com a conta Google (Firebase), a mesma do app, e o e-mail só vale confirmado (`email_verified`). Quem entra

@@ -1,6 +1,6 @@
 /**
  * Painel admin na web (/painel-admin): só admin entra; números da visão geral; motores de todas as contas;
- * cadastro e edição de motor com o mesmo formulário do painel (painel-admin/js/motorForm.js) passando pelo
+ * cadastro e edição de motor com o mesmo formulário do painel (painel-web/src/lib/motorForm.js) passando pelo
  * validador real; um usuário; ganho do AdMob (OAuth e relatório com a Google trocada por um dublê).
  * Banco próprio (onze-motores-test-painel).
  */
@@ -20,7 +20,7 @@ import Motor from "../src/models/Motor.js";
 import Integracao from "../src/models/Integracao.js";
 import AppConfig from "../src/models/AppConfig.js";
 import { criarEmissor } from "./_suporte/firebase.js";
-import { formVazio, formDeMotor, mudancasDoMotor, payloadDeForm } from "../painel-admin/js/motorForm.js";
+import { formVazio, formDeMotor, mudancasDoMotor, payloadDeForm } from "../painel-web/src/lib/motorForm.js";
 
 const BANCO = "onze-motores-test-painel";
 let servidor;
@@ -385,15 +385,18 @@ test("AdMob: sem cliente OAuth mostra o que falta; conectar, voltar da Google, l
   assert.equal(r.json.data.conectado, false);
 });
 
-test("arquivos do painel: página com CSP própria, config sem chave e nada fora da pasta", async () => {
+test("arquivos do painel (React, painel-web/pronto): CSP própria, config sem chave, assets com cache longo e nada fora da pasta", async () => {
   const pagina = await api("GET", "/painel-admin/");
   assert.equal(pagina.status, 200);
   assert.match(pagina.headers.get("content-type"), /text\/html/);
   assert.match(pagina.texto, /Painel/);
+  assert.equal(pagina.headers.get("cache-control"), "no-cache", "a página é conferida a cada visita");
   const csp = pagina.headers.get("content-security-policy");
   assert.match(csp, /frame-ancestors 'none'/);
   assert.match(csp, /script-src 'self' https:\/\/www\.gstatic\.com/);
   assert.equal(pagina.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.doesNotMatch(pagina.texto, /<script(?![^>]*\ssrc=)[^>]*>/i, "sem script embutido (a CSP não deixa)");
+  assert.doesNotMatch(pagina.texto, /(src|href)="https?:\/\//i, "nada de CDN: tudo vem do próprio painel");
 
   const sem = await api("GET", "/painel-admin");
   assert.equal(sem.status, 200, "redireciona para a barra e abre");
@@ -406,42 +409,32 @@ test("arquivos do painel: página com CSP própria, config sem chave e nada fora
   assert.deepEqual(cfg2.json.firebase, { apiKey: "chave-web-teste", authDomain: "projeto-teste.firebaseapp.com", projectId: "projeto-teste" });
   delete process.env.FIREBASE_WEB_API_KEY;
 
-  for (const caminho of ["/painel-admin/js/app.js", "/painel-admin/js/motorForm.js", "/painel-admin/painel.css"]) assert.equal((await api("GET", caminho)).status, 200, caminho);
-  for (const caminho of ["/painel-admin/../package.json", "/painel-admin/%2e%2e/package.json", "/painel-admin/.env", "/painel-admin/nao-existe.js"]) {
-    const x = await api("GET", caminho);
-    assert.ok(x.status === 404 || x.status === 400, `${caminho} → ${x.status}`);
-    assert.ok(!x.texto.includes('"dependencies"'), caminho);
-  }
-});
-
-test("painel novo (React) em /painel-admin-novo: mesma CSP e config, assets com cache longo e nada fora da pasta", async () => {
-  const pagina = await api("GET", "/painel-admin-novo/");
-  assert.equal(pagina.status, 200);
-  assert.match(pagina.headers.get("content-type"), /text\/html/);
-  assert.equal(pagina.headers.get("cache-control"), "no-cache", "a página é conferida a cada visita");
-  assert.equal(pagina.headers.get("content-security-policy"), (await api("GET", "/painel-admin/")).headers.get("content-security-policy"));
-  assert.equal(pagina.headers.get("x-robots-tag"), "noindex, nofollow");
-  assert.doesNotMatch(pagina.texto, /<script(?![^>]*\ssrc=)[^>]*>/i, "sem script embutido (a CSP não deixa)");
-  assert.doesNotMatch(pagina.texto, /(src|href)="https?:\/\//i, "nada de CDN: tudo vem do próprio painel");
-
-  assert.equal((await api("GET", "/painel-admin-novo")).status, 200, "redireciona para a barra e abre");
-  assert.deepEqual((await api("GET", "/painel-admin-novo/config.json")).json, { firebase: null, tokenDeTeste: true });
-
   const js = readdirSync(new URL("../painel-web/pronto/assets/", import.meta.url)).find((n) => /^index-.*\.js$/.test(n));
   assert.ok(js, "o build do painel está no repositório");
-  const arquivo = await api("GET", `/painel-admin-novo/assets/${js}`);
+  const arquivo = await api("GET", `/painel-admin/assets/${js}`);
   assert.equal(arquivo.status, 200);
   assert.match(arquivo.headers.get("cache-control"), /immutable/);
-  assert.equal((await api("GET", "/painel-admin/js/app.js")).headers.get("cache-control"), "no-cache", "o painel antigo não ganha cache longo");
+  assert.equal((await api("GET", "/painel-admin/icone.svg")).headers.get("cache-control"), "no-cache", "fora de assets/ não ganha cache longo");
 
-  for (const caminho of ["/painel-admin-novo/../package.json", "/painel-admin-novo/%2e%2e/package.json", "/painel-admin-novo/%2e%2e/src/main.tsx", "/painel-admin-novo/.env", "/painel-admin-novo/nao-existe.js"]) {
+  for (const caminho of ["/painel-admin/../package.json", "/painel-admin/%2e%2e/package.json", "/painel-admin/%2e%2e/src/main.tsx", "/painel-admin/.env", "/painel-admin/nao-existe.js"]) {
     const x = await api("GET", caminho);
     assert.ok(x.status === 404 || x.status === 400, `${caminho} → ${x.status}`);
     assert.ok(!x.texto.includes('"dependencies"') && !x.texto.includes("createRoot"), caminho);
   }
+  // O painel antigo (JS puro) saiu em 06/12/2026: os arquivos dele não existem mais.
+  for (const caminho of ["/painel-admin/js/app.js", "/painel-admin/js/motorForm.js", "/painel-admin/painel.css"]) assert.equal((await api("GET", caminho)).status, 404, caminho);
 });
 
-test("o formulário de motor do painel novo é o mesmo arquivo do antigo (o que estes testes conferem)", () => {
-  const ler = (c) => readFileSync(new URL(c, import.meta.url), "utf8").split("\r\n").join("\n");
-  assert.equal(ler("../painel-web/src/lib/motorForm.js"), ler("../painel-admin/js/motorForm.js"));
+test("o endereço de teste /painel-admin-novo leva ao painel, com o mesmo caminho e a mesma busca", async () => {
+  const ir = async (c) => {
+    const r = await fetch(`${base}${c}`, { redirect: "manual" });
+    return { status: r.status, destino: r.headers.get("location") };
+  };
+  assert.deepEqual(await ir("/painel-admin-novo"), { status: 301, destino: "/painel-admin/" });
+  assert.deepEqual(await ir("/painel-admin-novo/"), { status: 301, destino: "/painel-admin/" });
+  assert.deepEqual(await ir("/painel-admin-novo/config.json"), { status: 301, destino: "/painel-admin/config.json" });
+  assert.deepEqual(await ir("/painel-admin-novo/?x=1"), { status: 301, destino: "/painel-admin/?x=1" });
+  const fim = await fetch(`${base}/painel-admin-novo/`);
+  assert.equal(fim.status, 200);
+  assert.match(fim.url, /\/painel-admin\/$/);
 });
