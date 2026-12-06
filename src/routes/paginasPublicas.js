@@ -5,7 +5,7 @@
 import crypto from "node:crypto";
 import express from "express";
 import { limitarTaxa } from "../middleware/hardening.js";
-import { paginaPrivacidade, paginaTermos, paginaExcluirConta, paginaPedidoRecebido, paginaVoltaPagamento } from "../legal/paginas.js";
+import { paginaPrivacidade, paginaTermos, paginaExcluirConta, paginaPedidoRecebido, paginaVoltaPagamento, paginaNaoEncontrada } from "../legal/paginas.js";
 import { CANCELA_APP, ID_SESSAO, VOLTA_APP } from "../services/stripeCobranca.service.js";
 import { registrarPedidoExclusao, validarPedidoExclusao } from "../controllers/exclusaoPublica.controller.js";
 
@@ -77,5 +77,19 @@ router.get("/app-ads.txt", (_req, res) => {
   res.set("Cache-Control", "public, max-age=300");
   return res.status(200).type("text/plain; charset=utf-8").send(`${txt}\n`);
 });
+
+/**
+ * Endereço que não existe (06/12/2026: "qualquer outra rota fora do painel-admin deve mostrar página não encontrada"),
+ * a raiz do site inclusive. Navegador vê a página com o desenho; programas (o app, curl) recebem JSON curto. Sempre 404.
+ */
+export function naoEncontrada(req, res) {
+  const navegador = (req.method === "GET" || req.method === "HEAD") && req.accepts(["json", "html"]) === "html";
+  res.set("Cache-Control", "no-store");
+  if (!navegador) return res.status(404).json({ success: false, codigo: "NAO_ENCONTRADO", message: "Endereço não encontrado." });
+  const nonce = crypto.randomBytes(16).toString("base64");
+  res.set("Content-Security-Policy", `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
+  res.set("Content-Type", "text/html; charset=utf-8");
+  return res.status(404).send(paginaNaoEncontrada({ nonce }));
+}
 
 export default router;

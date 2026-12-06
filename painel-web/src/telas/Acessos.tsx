@@ -102,7 +102,7 @@ export default function Acessos() {
     if (!dados) return;
     const e = email.trim().toLowerCase();
     if (!EMAIL.test(e)) return setErroEmail('Digite um e-mail válido.');
-    if (dados.donos.includes(e)) return setErroEmail('Este é o e-mail do dono: já tem acesso.');
+    if (dados.donos.includes(e)) return setErroEmail('Este é o e-mail do administrador principal: já tem acesso.');
     if (dados.lista.find((x) => x.email === e)?.estado === 'liberado') return setErroEmail('Este e-mail já tem acesso.');
     const ok = await confirmar({
       titulo: 'Dar acesso ao painel?',
@@ -163,14 +163,14 @@ export default function Acessos() {
     <div className="animate-subir">
       {topo}
       <Grade>
-        <Bloco titulo="Dono do painel" sub="Definido no servidor. Sempre entra e é o único que cuida desta lista.">
+        <Bloco titulo="Administrador principal" sub="Definido no servidor. Sempre entra e é o único que cuida desta lista.">
           <div className="grid gap-3">
             {dados.donos.map((e) => (
               <Celula
                 key={e}
                 antes={<Avatar nome={e} foto={eu.email === e ? eu.foto : null} />}
                 titulo={<span className="break-all whitespace-normal">{e}</span>}
-                sub={eu.email === e ? 'Você' : 'Dono'}
+                sub={eu.email === e ? 'Você' : 'Principal'}
               />
             ))}
           </div>

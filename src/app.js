@@ -12,7 +12,7 @@ import { rawBodyMiddleware, handleWebhook } from "./controllers/webhook.controll
 import { securityHeaders, respostasDeErroSeguras } from "./middleware/hardening.js";
 import { guardaEntrada, authContext } from "./middleware/auth.js";
 import { avisarSeSemProjetoFirebase, getAuthModo } from "./config/auth.js";
-import paginasPublicas from "./routes/paginasPublicas.js";
+import paginasPublicas, { naoEncontrada } from "./routes/paginasPublicas.js";
 import { receberAvisoAdmob } from "./controllers/anuncioPremiado.controller.js";
 import { retornoOauthAdmob } from "./controllers/v2/painel.js";
 import painelAdmin, { painelAdminNovo } from "./routes/painelAdmin.js";
@@ -90,19 +90,8 @@ export function buildApp() {
 
   app.use("/api", guardaEntrada, authContext, routes);
 
-  app.get("/", (req, res) => {
-    res.json({
-      success: true,
-      message: "API Onze Motores - Backend",
-      version: "1.0.0",
-      endpoints: {
-        health: "/api/health",
-        createCheckout: "/api/stripe/create-checkout-session",
-        cancelSubscription: "/api/stripe/cancel-subscription",
-        webhook: "/api/stripe/webhook",
-      },
-    });
-  });
+  // Qualquer outro endereço (a raiz do site inclusive): "esta página não existe". Antes mostrava o JSON da API.
+  app.use(naoEncontrada);
 
   app.use(errorHandler);
   return app;

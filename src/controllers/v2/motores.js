@@ -181,7 +181,7 @@ async function carregarMotorDoDono(req, res, { leitura = false } = {}) {
     return null;
   }
   if (motor.uid !== req.user.uid && req.user.role !== "admin" && !(leitura && veMotoresDeTodos(req))) {
-    erro(res, 403, "SEM_PERMISSAO", "Você não é o dono deste motor.");
+    erro(res, 403, "SEM_PERMISSAO", "Este motor é de outra conta.");
     return null;
   }
   return motor;

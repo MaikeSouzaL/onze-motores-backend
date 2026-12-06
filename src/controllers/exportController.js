@@ -79,7 +79,7 @@ export const exportMotorsToCSV = async (req, res) => {
     const motors = await Motor.find(query).sort({ createdAt: -1 }).lean();
 
     // O admin exporta os motores de todos: a coluna do dono só faz sentido para ele.
-    const colunas = isAdmin ? [...COLUNAS_CSV, ['Dono (uid)', (m) => m.uid]] : COLUNAS_CSV;
+    const colunas = isAdmin ? [...COLUNAS_CSV, ['Conta (uid)', (m) => m.uid]] : COLUNAS_CSV;
     const csvRows = [colunas.map(([titulo]) => escapeCSV(titulo)).join(SEPARADOR)];
     motors.forEach((motor) => {
       csvRows.push(colunas.map(([, valor]) => escapeCSV(valor(motor))).join(SEPARADOR));

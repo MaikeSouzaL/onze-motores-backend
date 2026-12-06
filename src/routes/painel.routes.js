@@ -41,8 +41,8 @@ router.get(
       return negar(res, 403, "PAINEL_EMAIL_NAO_CONFIRMADO", "Entre com uma conta Google. Esta conta não tem o e-mail confirmado.");
     }
     const estado = await registrarPedido(req.user);
-    if (estado === "recusado") return negar(res, 403, "PAINEL_RECUSADO", "O dono do painel não liberou o acesso para esta conta.");
-    return negar(res, 403, "PAINEL_AGUARDANDO", "Pedido de acesso enviado. O dono do painel precisa aceitar antes de você entrar.");
+    if (estado === "recusado") return negar(res, 403, "PAINEL_RECUSADO", "O acesso ao painel não foi liberado para esta conta.");
+    return negar(res, 403, "PAINEL_AGUARDANDO", "Pedido de acesso enviado. Nós já recebemos o seu pedido; quando ele for aceito, é só entrar de novo.");
   }),
 );
 
@@ -50,7 +50,7 @@ router.get(
 function exigirDono(req, res, next) {
   const motivo = motivoSemAdmin(req);
   if (motivo) return negar(res, ...motivo);
-  if (!ehDono(req.user)) return negar(res, 403, "SO_DONO", "Só o dono do painel cuida de quem tem acesso.");
+  if (!ehDono(req.user)) return negar(res, 403, "SO_DONO", "Só o administrador principal cuida de quem tem acesso.");
   return next();
 }
 
@@ -71,7 +71,7 @@ router.post(
   assinc(async (req, res) => {
     const email = normalizarEmail(req.body?.email);
     if (!email) return negar(res, 400, "EMAIL_INVALIDO", "Digite um e-mail válido.");
-    if (donosDoPainel().includes(email)) return negar(res, 400, "JA_E_DONO", "Este e-mail é do dono e já tem acesso.");
+    if (donosDoPainel().includes(email)) return negar(res, 400, "JA_E_DONO", "Este e-mail é do administrador principal e já tem acesso.");
     res.json({ success: true, data: await liberarEmail(email, req.user.email) });
   }),
 );

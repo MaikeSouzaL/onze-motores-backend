@@ -132,11 +132,11 @@ export async function apagarArquivo(req, res) {
 
   if (arquivo) {
     if (arquivo.uid !== req.user.uid && !ehAdmin) {
-      return erro(res, 403, "SEM_PERMISSAO", "Você não é o dono deste arquivo.");
+      return erro(res, 403, "SEM_PERMISSAO", "Este arquivo é de outra conta.");
     }
   } else if (!ehAdmin && !(await referenciadoPeloUsuario(req.user.uid, driveId))) {
     // arquivo do app antigo (sem registro): só se algum documento do usuário o referencia
-    return erro(res, 403, "SEM_PERMISSAO", "Você não é o dono deste arquivo.");
+    return erro(res, 403, "SEM_PERMISSAO", "Este arquivo é de outra conta.");
   }
 
   const provedor = obterProvedorArmazenamento();

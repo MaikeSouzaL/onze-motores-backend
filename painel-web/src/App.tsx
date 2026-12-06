@@ -68,7 +68,7 @@ function Entrada({ modos, mensagem, erro: erroInicial }: { modos: Modos; mensage
   const [token, setToken] = React.useState('');
   return (
     <TelaCheia>
-      <Logo titulo="Painel admin" texto="Entre com a sua conta Google. Só o dono do painel e quem ele liberou entram." />
+      <Logo titulo="Painel admin" texto="Entre com a sua conta Google. Só contas liberadas entram." />
       <div className="grid gap-3">
         {mensagem ? <Aviso tipo="alerta">{mensagem}</Aviso> : null}
         {erro ? <Aviso tipo="erro">{erro}</Aviso> : null}
@@ -120,7 +120,7 @@ function Entrada({ modos, mensagem, erro: erroInicial }: { modos: Modos; mensage
           </details>
         ) : null}
       </div>
-      <p className="m-0 mt-6 border-t border-borda pt-4 text-[13px] leading-5 text-mudo">Outra conta vira um pedido de acesso para o dono aceitar. O servidor confere o acesso a cada ação.</p>
+      <p className="m-0 mt-6 border-t border-borda pt-4 text-[13px] leading-5 text-mudo">Outra conta vira um pedido de acesso para a nossa equipe avaliar. O acesso é conferido a cada ação.</p>
     </TelaCheia>
   );
 }
@@ -129,9 +129,9 @@ function SemAcesso({ sessao, codigo, aoTentar, aoSair }: { sessao: Sessao; codig
   const conta = sessao?.email ? `A conta ${sessao.email}` : 'Esta conta';
   const [titulo, texto] =
     codigo === 'PAINEL_AGUARDANDO'
-      ? ['Pedido de acesso enviado', `${conta} ainda não tem acesso ao painel. O dono já recebeu o seu pedido; quando ele aceitar, é só entrar de novo.`]
+      ? ['Pedido de acesso enviado', `${conta} ainda não tem acesso ao painel. Nós já recebemos o seu pedido; quando ele for aceito, é só entrar de novo.`]
       : codigo === 'PAINEL_RECUSADO'
-        ? ['Acesso não liberado', `${conta} não tem acesso ao painel. Fale com o dono do Onze Motores.`]
+        ? ['Acesso não liberado', `${conta} não tem acesso ao painel. Fale com a equipe do Onze Motores.`]
         : codigo === 'PAINEL_EMAIL_NAO_CONFIRMADO'
           ? ['Entre com a conta Google', `${conta} não tem o e-mail confirmado. Entre com uma conta Google.`]
           : ['Acesso só para administradores', `${conta} não é de administrador do Onze Motores.`];

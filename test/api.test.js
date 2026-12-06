@@ -390,7 +390,7 @@ test("export CSV: colunas com os dados de rebobinagem, ponto e vírgula e sem o 
   assert.equal(de("Potência"), "\"1,5\"");
   assert.equal(de("Observações"), "Cliente pediu urgência");
   assert.ok(de("Cadastrado em").match(/^\d{2}\/\d{2}\/\d{4}$/));
-  assert.equal(col.includes("Dono (uid)"), false);
+  assert.equal(col.includes("Conta (uid)"), false);
   await Motor.deleteMany({});
 });
 

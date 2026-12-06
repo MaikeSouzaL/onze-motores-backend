@@ -444,6 +444,33 @@ test("/app-ads.txt: 404 sem variável; com ela devolve text/plain", async () => 
   assert.equal(r.texto.trim(), "google.com, pub-1234, DIRECT, f08c47fec0942fa0");
 });
 
+test("endereço que não existe (a raiz inclusive): navegador vê a página com o desenho; o app recebe JSON; o resto continua", async () => {
+  const NAVEGADOR = { Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" };
+  for (const caminho of ["/", "/qualquer-coisa", "/wp-admin/", "/api/rota-que-nao-existe"]) {
+    const r = await api("GET", caminho, { headers: NAVEGADOR });
+    assert.equal(r.status, 404, caminho);
+    assert.match(r.headers.get("content-type"), /^text\/html/, caminho);
+    assert.match(r.texto, /Esta página não existe/, caminho);
+    assert.match(r.texto, /<svg[^>]+role="img"/, caminho);
+    assert.doesNotMatch(r.texto, /API Onze Motores|endpoints|webhook/, caminho);
+    const nonce = r.headers.get("content-security-policy").match(/'nonce-([^']+)'/)[1];
+    assert.ok(r.texto.includes(`<script nonce="${nonce}">`), caminho);
+    assert.equal(r.headers.get("cache-control"), "no-store");
+  }
+  // O app (axios) e programas recebem JSON curto, sem a lista de rotas.
+  for (const [metodo, caminho, accept] of [["GET", "/", "application/json, text/plain, */*"], ["GET", "/api/rota-que-nao-existe", "application/json, text/plain, */*"], ["GET", "/", "*/*"], ["POST", "/qualquer-coisa", "text/html"]]) {
+    const r = await api(metodo, caminho, { headers: { Accept: accept } });
+    assert.equal(r.status, 404, `${metodo} ${caminho}`);
+    assert.deepEqual(r.json, { success: false, codigo: "NAO_ENCONTRADO", message: "Endereço não encontrado." });
+  }
+  // O que precisa ficar no ar continua: API, páginas da Google Play e o painel.
+  assert.equal((await api("GET", "/api/health")).status, 200);
+  assert.equal((await api("GET", "/privacidade", { headers: NAVEGADOR })).status, 200);
+  assert.equal((await api("GET", "/termos", { headers: NAVEGADOR })).status, 200);
+  assert.equal((await api("GET", "/excluir-conta", { headers: NAVEGADOR })).status, 200);
+  assert.notEqual((await api("GET", "/painel-admin/", { headers: NAVEGADOR })).status, 404);
+});
+
 // ---------------------------------------------------------------- exclusão de conta
 
 test("POST /v2/conta/excluir: apaga tudo do uid, mantém e anonimiza o recibo, não toca outro uid nem o acervo", async () => {

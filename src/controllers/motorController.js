@@ -243,7 +243,7 @@ export const updateMotor = async (req, res) => {
         .status(403)
         .json({
           success: false,
-          message: "Permissão negada. Você não é o dono deste motor.",
+          message: "Permissão negada. Este motor é de outra conta.",
         });
     }
 
@@ -307,7 +307,7 @@ export const deleteMotor = async (req, res) => {
         .status(403)
         .json({
           success: false,
-          message: "Permissão negada. Você não é o dono deste motor.",
+          message: "Permissão negada. Este motor é de outra conta.",
         });
     }
 
