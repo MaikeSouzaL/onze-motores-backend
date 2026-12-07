@@ -9,6 +9,7 @@ import { buildApp } from "./app.js";
 import { startMotorWatcher } from "./services/motorWatcher.service.js";
 import { iniciarReconferenciaPlay } from "./services/googlePlay.service.js";
 import { enviarPrecosPendentes } from "./services/playPrecos.service.js";
+import { iniciarExclusoesAgendadas } from "./services/exclusaoAgendada.service.js";
 
 // Importar serviço de backup (CommonJS)
 import { createRequire } from "module";
@@ -31,6 +32,7 @@ async function createApp() {
       backupService.startScheduler();
       console.log("✅ Serviço de backup automático iniciado");
     }
+    await iniciarExclusoesAgendadas(); // Apaga de hora em hora as contas cujo prazo de 30 dias acabou
   } catch (error) {
     console.error("❌ Erro ao inicializar serviços:", error);
   }

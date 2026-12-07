@@ -42,6 +42,14 @@ const userSchema = new mongoose.Schema({
     versao: { type: String },
     em: { type: Date },
   },
+  /**
+   * Exclusão pedida no app e ainda dentro dos 30 dias para voltar atrás (ver ExclusaoConta). Enquanto existe, a conta
+   * fica escondida: o app só mostra "Bem-vindo de volta" e o servidor recusa o resto (CONTA_EM_EXCLUSAO).
+   */
+  exclusaoAgendada: {
+    type: new mongoose.Schema({ pedidaEm: Date, apagarEm: Date }, { _id: false }),
+    default: undefined,
+  },
 }, {
   timestamps: true,
 });

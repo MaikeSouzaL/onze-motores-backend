@@ -7,7 +7,7 @@ import User from "../../models/User.js";
 import { exigirLogin, exigirAdmin } from "../../middleware/auth.js";
 import { limiteUpload, limitarTaxa } from "../../middleware/hardening.js";
 import { ativarCompraPlay, sincronizarPlayAdmin, verPlayAdmin } from "../../controllers/googlePlay.controller.js";
-import { excluirMinhaConta, listarPedidos, concluirPedido } from "../../controllers/v2/conta.js";
+import { excluirMinhaConta, cancelarMinhaExclusao, listarPedidos, concluirPedido } from "../../controllers/v2/conta.js";
 import { criarCartao, criarPagamento, criarPix, conferirPagamento, atualizarAvisoStripe, verStripeAdmin, cancelarAssinatura, devolverPagamentoAdmin } from "../../controllers/v2/stripe.js";
 import { obterContexto } from "../../services/plano.service.js";
 import { me, appPublico, registrarAceiteTermos } from "../../controllers/v2/me.js";
@@ -59,6 +59,9 @@ router.get("/midia/arquivo", assinc(arquivoGuardado));
 
 router.use(exigirLogin);
 
+/** O que a conta com exclusão marcada ainda pode chamar: ler a conta, os termos e decidir (voltar ou manter). */
+const LIVRES_COM_EXCLUSAO = new Set(["GET /me", "POST /me/aceite-termos", "POST /conta/excluir", "POST /conta/excluir/cancelar"]);
+
 /** Garante o registro do usuário (1º acesso com ID token Firebase) e carrega o contexto de plano. */
 router.use(
   assinc(async (req, res, next) => {
@@ -79,6 +82,16 @@ router.use(
       return res.status(404).json({ success: false, codigo: "USUARIO_NAO_ENCONTRADO", message: "Usuário não encontrado." });
     }
     req.ctx = await obterContexto(req.user.uid, user);
+    // Exclusão pedida e ainda nos 30 dias: a conta fica escondida até a pessoa decidir no "Bem-vindo de volta".
+    req.ctx.exclusao = user.exclusaoAgendada?.apagarEm ? { pedidaEm: user.exclusaoAgendada.pedidaEm, apagarEm: user.exclusaoAgendada.apagarEm } : null;
+    if (req.ctx.exclusao && !LIVRES_COM_EXCLUSAO.has(`${req.method} ${req.path}`)) {
+      return res.status(403).json({
+        success: false,
+        codigo: "CONTA_EM_EXCLUSAO",
+        message: "Sua conta está marcada para ser apagada. Abra o app para voltar atrás.",
+        apagarEm: req.ctx.exclusao.apagarEm,
+      });
+    }
     next();
   })
 );
@@ -121,6 +134,7 @@ router.post("/assinatura/cancelar", limitarTaxa({ nome: "cancelarassinatura", ma
 
 // Exclusão da própria conta (exigência da Google Play)
 router.post("/conta/excluir", limitarTaxa({ nome: "excluirconta", max: 5 }), assinc(excluirMinhaConta));
+router.post("/conta/excluir/cancelar", limitarTaxa({ nome: "cancelarexclusao", max: 10 }), assinc(cancelarMinhaExclusao));
 
 // Pedidos de exclusão feitos pela página pública (só admin)
 router.get("/admin/pedidos-exclusao", exigirAdmin, assinc(listarPedidos));

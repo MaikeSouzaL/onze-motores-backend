@@ -24,7 +24,8 @@ export async function registrarAceiteTermos(req, res) {
 
 /** GET /api/v2/me */
 export async function me(req, res) {
-  return res.status(200).json(paraRespostaMe(req.ctx));
+  // exclusao: { pedidaEm, apagarEm } quando a pessoa pediu para apagar a conta e ainda pode voltar atrás.
+  return res.status(200).json({ ...paraRespostaMe(req.ctx), exclusao: req.ctx.exclusao ?? null });
 }
 
 /** GET /api/v2/app  (público: manutenção / atualização forçada antes do login) */

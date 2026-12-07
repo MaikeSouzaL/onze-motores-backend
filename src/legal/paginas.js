@@ -75,7 +75,7 @@ export function paginaExcluirConta({ erro = "", valores = {} } = {}) {
     "Excluir conta",
     `<h1>Excluir minha conta</h1>
 <h2>Pelo aplicativo (mais rápido)</h2>
-<p>Abra o Onze Motores e vá em <strong>Mais, Perfil, Excluir minha conta</strong>. Seus dados são apagados na hora. Se você assina pela Google Play, cancele a assinatura na Play antes, para não ser cobrado de novo.</p>
+<p>Abra o Onze Motores e vá em <strong>Mais, Perfil, Excluir minha conta</strong>. O pedido é confirmado com a sua assinatura e uma verificação do rosto. A conta deixa de aparecer na hora e é apagada de vez depois de 30 dias; até lá, é só entrar de novo no app para voltar atrás. Se você paga o plano no cartão, cancele antes em <strong>Mais, Meu plano</strong>, para não ser cobrado de novo.</p>
 <h2>Sem acesso ao aplicativo</h2>
 <p>Envie o pedido abaixo com o e-mail da sua conta. Atendemos em até 30 dias.</p>
 ${aviso}
@@ -98,7 +98,7 @@ export function paginaPedidoRecebido() {
     "Pedido recebido",
     `<h1>Pedido recebido</h1>
 <p>Recebemos o seu pedido de exclusão. Vamos apagar a conta e os dados em até 30 dias. Registros de pagamento e de acesso ficam guardados pelo prazo exigido em lei.</p>
-<p class="aviso">Se você assina pela Google Play, cancele a assinatura na Play para não ser cobrado de novo.</p>`
+<p class="aviso">Se você paga o plano no cartão, cancele no app, em Mais, Meu plano, para não ser cobrado de novo.</p>`
   );
 }
 

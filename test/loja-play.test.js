@@ -23,6 +23,9 @@ import Arquivo from "../src/models/Arquivo.js";
 import UsoDiario from "../src/models/UsoDiario.js";
 import Funcionario from "../src/models/Funcionario.js";
 import PedidoExclusao from "../src/models/PedidoExclusao.js";
+import ExclusaoConta from "../src/models/ExclusaoConta.js";
+import UserPushToken from "../src/models/UserPushToken.js";
+import { executarExclusoesVencidas } from "../src/services/exclusaoAgendada.service.js";
 import { gerarChaves, registroParaDoc } from "../src/utils/acervoNormalizacao.js";
 import { criarEmissor } from "./_suporte/firebase.js";
 
@@ -116,7 +119,7 @@ before(async () => {
   definirFonteCertificados(emissor.fonte);
   definirClientePlay(clienteFalso);
   await User.create(
-    ["alice", "bob", "carol", "dora", "del", "outro", "func", "adm"].map((uid) => ({
+    ["alice", "bob", "carol", "dora", "del", "outro", "func", "adm", "volta"].map((uid) => ({
       uid,
       email: `${uid}@t.com`,
       name: uid,
@@ -480,7 +483,20 @@ test("endereço que não existe (a raiz inclusive): navegador vê a página com 
 
 // ---------------------------------------------------------------- exclusão de conta
 
-test("POST /v2/conta/excluir: apaga tudo do uid, mantém e anonimiza o recibo, não toca outro uid nem o acervo", async () => {
+// Imagens mínimas que passam na conferência de tipo (os primeiros bytes de um PNG e de um JPEG).
+const png = () => `data:image/png;base64,${Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(200, 1)]).toString("base64")}`;
+const jpeg = () => `data:image/jpeg;base64,${Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(300, 2)]).toString("base64")}`;
+const prova = (extra = {}) => ({
+  confirmacao: "EXCLUIR",
+  assinatura: png(),
+  nomeAssinatura: "Fulano de Tal",
+  selfie: jpeg(),
+  provaDeVida: { gestos: ["center", "blink", "turnLeft"], concluidaEm: new Date().toISOString() },
+  app: { versao: "2.0.0", plataforma: "android" },
+  ...extra,
+});
+
+test("POST /v2/conta/excluir: pede assinatura e prova de vida; esconde a conta e só apaga depois de 30 dias", async () => {
   const apagados = [];
   definirProvedorArmazenamento({ disponivel: () => true, enviar: async () => ({ id: "x" }), apagar: async (id) => void apagados.push(id) });
   await Subscription.create({
@@ -499,6 +515,9 @@ test("POST /v2/conta/excluir: apaga tudo do uid, mantém e anonimiza o recibo, n
   await Client.create([{ uid: "del", nome: "Cliente", fotos: [url(compartilhada)] }, { uid: "outro", nome: "Outro" }]);
   await Arquivo.create({ uid: "del", driveId: "drive-del-1", url: "http://x", finalidade: "logo", mime: "image/png", tamanho: 1 });
   await UsoDiario.create({ uid: "del", dia: "2026-12-05", recurso: "gerarPdf", total: 1 });
+  await UserPushToken.create({ userId: "del", expoPushToken: "ExponentPushToken[del-1]" });
+  // Catálogo com os motores de todas as contas (como na produção), para ver o do "del" sumir.
+  await AppConfig.updateOne({ key: "settings" }, { $set: { "freeTier.canOnlySeeOwnMotors": false } });
   await PaymentReceipt.collection.insertOne({
     uid: "del",
     planType: "monthly",
@@ -513,26 +532,66 @@ test("POST /v2/conta/excluir: apaga tudo do uid, mantém e anonimiza o recibo, n
   });
   const acervoAntes = await AcervoMotor.countDocuments();
 
-  assert.equal((await api("POST", "/api/v2/conta/excluir", { corpo: { confirmacao: "EXCLUIR" } })).status, 401);
+  // Sem login, sem a palavra, admin e app antigo (só a palavra): nada muda.
+  assert.equal((await api("POST", "/api/v2/conta/excluir", { corpo: prova() })).status, 401);
   assert.equal((await api("POST", "/api/v2/conta/excluir", { token: fb("del"), corpo: {} })).status, 400);
-  assert.equal((await api("POST", "/api/v2/conta/excluir", { token: fb("del"), corpo: { confirmacao: "excluir" } })).status, 400);
-  assert.equal((await api("POST", "/api/v2/conta/excluir", { token: fb("adm"), corpo: { confirmacao: "EXCLUIR" } })).status, 400);
+  assert.equal((await api("POST", "/api/v2/conta/excluir", { token: fb("del"), corpo: prova({ confirmacao: "excluir" }) })).status, 400);
+  assert.equal((await api("POST", "/api/v2/conta/excluir", { token: fb("adm"), corpo: prova() })).status, 400);
   assert.ok(await User.exists({ uid: "adm" }));
+  const antigo = await api("POST", "/api/v2/conta/excluir", { token: fb("del"), corpo: { confirmacao: "EXCLUIR" } });
+  assert.equal(antigo.status, 400);
+  assert.equal(antigo.json.codigo, "PROVA_OBRIGATORIA");
+  // Imagens que não são o que dizem, prova de vida com um gesto só.
+  const falsa = await api("POST", "/api/v2/conta/excluir", { token: fb("del"), corpo: prova({ assinatura: `data:image/png;base64,${Buffer.alloc(300, 7).toString("base64")}` }) });
+  assert.equal(falsa.json.codigo, "ASSINATURA_INVALIDA");
+  assert.equal((await api("POST", "/api/v2/conta/excluir", { token: fb("del"), corpo: prova({ selfie: png() }) })).json.codigo, "FOTO_INVALIDA");
+  assert.equal((await api("POST", "/api/v2/conta/excluir", { token: fb("del"), corpo: prova({ provaDeVida: { gestos: ["center"], concluidaEm: new Date().toISOString() } }) })).status, 400);
+  assert.equal(await ExclusaoConta.countDocuments({ uid: "del" }), 0);
 
-  const r = await api("POST", "/api/v2/conta/excluir", { token: fb("del"), corpo: { confirmacao: "EXCLUIR" } });
+  // O catálogo de outra conta ainda mostra o motor do "del".
+  const catalogo = async () => (await api("GET", "/api/v2/motores?mostrar=todos&limite=100", { token: fb("outro") })).json;
+  const marcas = (j) => JSON.stringify(j);
+  assert.match(marcas(await catalogo()), /"marca":"A"/);
+
+  const r = await api("POST", "/api/v2/conta/excluir", { token: fb("del"), corpo: prova() });
   assert.equal(r.status, 200);
-  assert.equal(r.json.success, true);
+  assert.equal(r.json.agendada, true);
+  assert.equal(r.json.diasParaApagar, 30);
   assert.equal(r.json.assinaturaPlayAtiva, true);
-  assert.equal(r.json.resumo.motores, 2);
-  assert.equal(r.json.resumo.clientes, 1);
-  assert.equal(r.json.resumo.arquivos, 1);
-  assert.equal(r.json.resumo.assinaturas, 1);
-  assert.equal(r.json.resumo.usuarios, 1);
-  assert.equal(r.json.resumo.recibosAnonimizados, 1);
-  assert.deepEqual(apagados, ["drive-del-1", "a".repeat(32)]);
-  assert.equal(r.json.resumo.arquivosMantidosPorOutraConta, 1);
+  const apagarEm = new Date(r.json.apagarEm);
+  assert.ok(Math.abs(apagarEm - Date.now() - 30 * DIA) < 60_000);
+  // Repetir não cria outro pedido nem muda a data.
+  const r2 = await api("POST", "/api/v2/conta/excluir", { token: fb("del"), corpo: prova() });
+  assert.equal(r2.json.apagarEm, r.json.apagarEm);
+  assert.equal(await ExclusaoConta.countDocuments({ uid: "del" }), 1);
 
+  // Nada foi apagado ainda; a conta some: /me avisa, o resto recusa, o catálogo esconde, os avisos param.
+  for (const M of [Motor, Client, Arquivo, UsoDiario, Subscription, User]) assert.ok((await M.countDocuments({ uid: "del" })) > 0, M.modelName);
+  assert.equal(await UserPushToken.countDocuments({ userId: "del" }), 0);
+  const me = await api("GET", "/api/v2/me", { token: fb("del") });
+  assert.equal(me.status, 200);
+  assert.equal(me.json.exclusao.apagarEm, r.json.apagarEm);
+  const bloqueado = await api("GET", "/api/v2/motores", { token: fb("del") });
+  assert.equal(bloqueado.status, 403);
+  assert.equal(bloqueado.json.codigo, "CONTA_EM_EXCLUSAO");
+  assert.doesNotMatch(marcas(await catalogo()), /"marca":"A"/);
+  assert.match(marcas(await catalogo()), /"marca":"C"/);
+  const pedido = await ExclusaoConta.findOne({ uid: "del" }).lean();
+  assert.equal(pedido.situacao, "agendada");
+  assert.equal(pedido.email, "del@t.com");
+  assert.equal(pedido.nomeAssinatura, "Fulano de Tal");
+  assert.equal(pedido.assinatura.mime, "image/png");
+  assert.equal(pedido.selfie.mime, "image/jpeg");
+  assert.deepEqual(pedido.provaDeVida.gestos, ["center", "blink", "turnLeft"]);
+
+  // Antes do prazo, a tarefa não apaga nada.
+  assert.deepEqual(await executarExclusoesVencidas(new Date(Date.now() + 29 * DIA)), { apagadas: 0, falhas: 0 });
+  assert.ok(await User.exists({ uid: "del" }));
+
+  // Depois dos 30 dias: tudo do uid sai, o recibo fica sem nome, a prova fica por 5 anos.
+  assert.deepEqual(await executarExclusoesVencidas(new Date(Date.now() + 31 * DIA)), { apagadas: 1, falhas: 0 });
   for (const M of [Motor, Client, Arquivo, UsoDiario, Subscription, User]) assert.equal(await M.countDocuments({ uid: "del" }), 0, M.modelName);
+  assert.deepEqual(apagados, ["drive-del-1", "a".repeat(32)]);
   assert.equal(await Motor.countDocuments({ uid: "outro" }), 1);
   assert.equal(await Client.countDocuments({ uid: "outro" }), 1);
   assert.equal(await AcervoMotor.countDocuments(), acervoAntes);
@@ -543,10 +602,49 @@ test("POST /v2/conta/excluir: apaga tudo do uid, mantém e anonimiza o recibo, n
   assert.equal(recibo.email, undefined);
   assert.equal(recibo.nome, undefined);
   assert.equal(recibo.stripeCustomerId, undefined);
+  const feito = await ExclusaoConta.findOne({ uid: "del" }).lean();
+  assert.equal(feito.situacao, "apagada");
+  assert.equal(feito.resumo.motores, 2);
+  assert.equal(feito.resumo.usuarios, 1);
+  assert.equal(feito.resumo.arquivosMantidosPorOutraConta, 1);
+  assert.ok(feito.assinatura?.dados && feito.selfie?.dados, "a prova fica");
+  const anos = (new Date(feito.guardarAte) - new Date(feito.apagadaEm)) / (365 * DIA);
+  assert.ok(anos > 4.99 && anos < 5.01);
+  // Rodar de novo não apaga nada a mais.
+  assert.deepEqual(await executarExclusoesVencidas(new Date(Date.now() + 40 * DIA)), { apagadas: 0, falhas: 0 });
 
   const denovo = await apagarDadosDaConta("del"); // idempotente
   assert.ok(Object.values(denovo).every((v) => v === 0));
+  await AppConfig.updateOne({ key: "settings" }, { $unset: { "freeTier.canOnlySeeOwnMotors": "" } });
   definirProvedorArmazenamento();
+});
+
+test("POST /v2/conta/excluir/cancelar: dentro dos 30 dias tudo volta e a assinatura e a foto saem do registro", async () => {
+  await Motor.create({ uid: "volta", marca: "Volta" });
+  const r = await api("POST", "/api/v2/conta/excluir", { token: fb("volta"), corpo: prova() });
+  assert.equal(r.status, 200);
+  assert.equal((await api("GET", "/api/v2/motores", { token: fb("volta") })).status, 403);
+
+  const c = await api("POST", "/api/v2/conta/excluir/cancelar", { token: fb("volta"), corpo: {} });
+  assert.equal(c.status, 200);
+  assert.equal(c.json.cancelada, true);
+  const me = await api("GET", "/api/v2/me", { token: fb("volta") });
+  assert.equal(me.json.exclusao, null);
+  assert.equal((await api("GET", "/api/v2/motores", { token: fb("volta") })).status, 200);
+  const reg = await ExclusaoConta.findOne({ uid: "volta" }).lean();
+  assert.equal(reg.situacao, "cancelada");
+  assert.equal(reg.assinatura, undefined);
+  assert.equal(reg.selfie, undefined);
+  assert.ok(reg.guardarAte > new Date());
+  // Cancelar de novo não quebra; a tarefa não apaga quem voltou.
+  assert.equal((await api("POST", "/api/v2/conta/excluir/cancelar", { token: fb("volta"), corpo: {} })).json.cancelada, false);
+  assert.deepEqual(await executarExclusoesVencidas(new Date(Date.now() + 31 * DIA)), { apagadas: 0, falhas: 0 });
+  assert.ok(await User.exists({ uid: "volta" }));
+  assert.equal(await Motor.countDocuments({ uid: "volta" }), 1);
+  // Pode pedir de novo depois de voltar.
+  assert.equal((await api("POST", "/api/v2/conta/excluir", { token: fb("volta"), corpo: prova() })).status, 200);
+  assert.equal(await ExclusaoConta.countDocuments({ uid: "volta" }), 2);
+  await api("POST", "/api/v2/conta/excluir/cancelar", { token: fb("volta"), corpo: {} });
 });
 
 // ---------------------------------------------------------------- pedido de exclusão

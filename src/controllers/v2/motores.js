@@ -9,6 +9,7 @@ import { paraItemV2, EXPR_TEM_DESENHO_ANTIGO } from "../../utils/motorNormalizac
 import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
 import { regexContem, normalizarTexto, inteiroLimitado } from "../../utils/seguranca.js";
 import { montarFiltroAcervo, ordenacaoAcervo } from "./acervo.js";
+import { uidsEmExclusao } from "../../services/exclusaoAgendada.service.js";
 
 const MAX_MEUS_EM_MEMORIA = 5000;
 
@@ -41,7 +42,8 @@ function paraLeitor(item, uid) {
  */
 async function lerMotoresCadastrados(uid, deTodos) {
   const docs = await Motor.aggregate([
-    { $match: deTodos ? {} : { uid } },
+    // Conta com exclusão pedida some do catálogo na hora (os 30 dias para voltar atrás).
+    { $match: deTodos ? { uid: { $nin: await uidsEmExclusao() } } : { uid } },
     { $addFields: { temDesenhoAntigo: EXPR_TEM_DESENHO_ANTIGO } },
     { $project: { esquemaLigacao: 0, servicoImagem: 0 } },
     { $sort: { updatedAt: -1 } },
