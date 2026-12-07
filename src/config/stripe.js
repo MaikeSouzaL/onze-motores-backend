@@ -18,6 +18,12 @@ let stripeInjetado = null;
 let contaEmCache = null;
 let avisoEmCache = null;
 
+/**
+ * Endereço público onde o scripts/ligar-stripe.sh cria o aviso de pagamentos (o mesmo padrão do script). O servidor também
+ * atende pelo www (painel), então o aviso pode estar em qualquer um dos dois.
+ */
+export const ENDERECO_PUBLICO_PADRAO = 'https://api.onzemotores.com.br';
+
 /** Testes: troca o cliente do Stripe por um simulado (null volta ao real). */
 export function definirStripeParaTeste(cliente) {
   stripeInjetado = cliente || null;
@@ -125,22 +131,24 @@ export function esquecerContaStripe() {
 }
 
 /**
- * O aviso (webhook) deste servidor na conta do Stripe: existe, está ligado e quais eventos faltam. null sem chave ou se
- * o Stripe não responder. Guarda por 1 minuto.
+ * O aviso (webhook) deste servidor na conta do Stripe: existe, está ligado e quais eventos faltam. Recebe os endereços em
+ * que o aviso pode estar (o servidor atende por mais de um). null sem chave ou se o Stripe não responder. Guarda por 1 minuto.
  */
-export async function lerAvisoStripe(endereco) {
+export async function lerAvisoStripe(enderecos) {
   if (!stripeConfigurado()) return null;
-  if (avisoEmCache && avisoEmCache.endereco === endereco && Date.now() - avisoEmCache.em < 60_000) return avisoEmCache.dados;
+  const lista = [].concat(enderecos);
+  const chave = lista.join(' ');
+  if (avisoEmCache && avisoEmCache.endereco === chave && Date.now() - avisoEmCache.em < 60_000) return avisoEmCache.dados;
   try {
     let achado = null;
     for await (const w of getStripeInstance().webhookEndpoints.list({ limit: 100 })) {
-      if (w.url === endereco && (!achado || w.status === 'enabled')) achado = w;
+      if (lista.includes(w.url) && (!achado || w.status === 'enabled')) achado = w;
     }
     const eventos = achado?.enabled_events || [];
     const dados = achado
       ? { existe: true, ligado: achado.status === 'enabled', faltam: eventos.includes('*') ? [] : EVENTOS_AVISO.filter((e) => !eventos.includes(e)) }
       : { existe: false, ligado: false, faltam: [...EVENTOS_AVISO] };
-    avisoEmCache = { em: Date.now(), endereco, dados };
+    avisoEmCache = { em: Date.now(), endereco: chave, dados };
     return dados;
   } catch (e) {
     console.warn('[STRIPE] Não consegui ler os avisos da conta:', e?.code || e?.type || 'erro');
@@ -154,13 +162,14 @@ export function esquecerAvisoStripe() {
 }
 
 /**
- * Põe no aviso deste servidor (o que já existe na conta, no endereço dele) os eventos que esta versão trata. Atualizar
- * não troca o segredo do aviso, então nada muda no .env. Devolve quantos avisos foram atualizados (0: não existe).
+ * Põe no aviso deste servidor (o que já existe na conta, em um dos endereços dele) os eventos que esta versão trata.
+ * Atualizar não troca o segredo do aviso, então nada muda no .env. Devolve quantos avisos foram atualizados (0: não existe).
  */
-export async function atualizarEventosDoAviso(endereco) {
+export async function atualizarEventosDoAviso(enderecos) {
+  const lista = [].concat(enderecos);
   const cliente = getStripeInstance();
   const achados = [];
-  for await (const w of cliente.webhookEndpoints.list({ limit: 100 })) if (w.url === endereco) achados.push(w.id);
+  for await (const w of cliente.webhookEndpoints.list({ limit: 100 })) if (lista.includes(w.url)) achados.push(w.id);
   for (const id of achados) await cliente.webhookEndpoints.update(id, { enabled_events: EVENTOS_AVISO, disabled: false });
   avisoEmCache = null;
   return achados.length;

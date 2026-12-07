@@ -688,6 +688,14 @@ test("chaves só no .env: nenhuma rota recebe chave, nada no banco; a publicáve
   assert.deepEqual(avisosDaConta[1].enabled_events, ["checkout.session.completed"], "aviso de outro endereço fica como está");
   assert.ok(!ok.texto.includes("whsec_") && !ok.texto.includes("sk_test_"));
 
+  // Painel aberto por outro endereço do servidor (www): acha o aviso que o script criou no api., sem dizer que falta.
+  avisosDaConta.length = 0;
+  avisosDaConta.push({ id: "we_api", url: "https://api.onzemotores.com.br/api/stripe/webhook", status: "enabled", enabled_events: [...EVENTOS_AVISO] });
+  esquecerAvisoStripe();
+  const peloWww = await api("GET", "/api/v2/admin/stripe", { token: adm });
+  assert.deepEqual(peloWww.json.data.aviso, { existe: true, ligado: true, faltam: [] });
+  assert.equal(peloWww.json.data.enderecoAvisos, "https://api.onzemotores.com.br/api/stripe/webhook");
+
   // Nada de chave no banco.
   assert.equal(await mongoose.connection.db.listCollections({ name: "cofre" }).hasNext(), false);
   // O script do servidor assina os mesmos eventos que o código trata.

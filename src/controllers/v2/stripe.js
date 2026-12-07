@@ -12,6 +12,7 @@
  */
 import AppConfig from "../../models/AppConfig.js";
 import {
+  ENDERECO_PUBLICO_PADRAO,
   EVENTOS_AVISO,
   atualizarEventosDoAviso,
   chavePublicaStripe,
@@ -47,6 +48,17 @@ export function urlPublica(req) {
   const host = req.get("host") || "";
   const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host);
   return `${local ? req.protocol : "https"}://${host}`;
+}
+
+/**
+ * Endereços em que o aviso de pagamentos deste servidor pode estar no Stripe. O mesmo servidor atende pelo api. e pelo
+ * www. (painel), e o scripts/ligar-stripe.sh cria o aviso no ENDERECO_PUBLICO_PADRAO: o painel aberto pelo www não pode
+ * dizer que o aviso falta só porque ele está no api. O primeiro é onde o script cria o aviso.
+ */
+function enderecosDoAviso(req) {
+  const doPedido = urlPublica(req);
+  const doScript = String(process.env.PUBLIC_URL || "").trim() ? doPedido : ENDERECO_PUBLICO_PADRAO;
+  return [...new Set([doScript, doPedido])].map((u) => `${u}/api/stripe/webhook`);
 }
 
 function responderErro(res, e) {
@@ -118,7 +130,7 @@ export async function devolverPagamentoAdmin(req, res) {
 /** GET /api/v2/admin/stripe */
 export async function verStripeAdmin(req, res) {
   const cfg = await AppConfig.findOne({ key: "settings" }).select("billing").lean();
-  const endereco = `${urlPublica(req)}/api/stripe/webhook`;
+  const enderecos = enderecosDoAviso(req);
   const publica = chavePublicaStripe();
   return res.status(200).json({
     success: true,
@@ -129,8 +141,8 @@ export async function verStripeAdmin(req, res) {
       origem: origemDaChaveStripe(),
       avisos: segredosDosAvisos().length > 0,
       // O aviso na conta do Stripe: existe, ligado, eventos que faltam.
-      aviso: await lerAvisoStripe(endereco),
-      enderecoAvisos: endereco,
+      aviso: await lerAvisoStripe(enderecos),
+      enderecoAvisos: enderecos[0],
       // Chave publicável (pública por natureza): o app precisa dela para pagar no cartão dentro dele.
       chavePublica: publica ? { colocada: true, modo: /^pk_live_/.test(publica) ? "real" : "teste", final: publica.slice(-4) } : { colocada: false },
       conta: await lerContaStripe(),
@@ -147,7 +159,7 @@ export async function atualizarAvisoStripe(req, res) {
   if (!stripeConfigurado()) return erro(res, 400, "FALTA_CHAVE_SECRETA", "O servidor ainda não tem a chave do Stripe no .env. Rode o scripts/ligar-stripe.sh no servidor.");
   let atualizados;
   try {
-    atualizados = await atualizarEventosDoAviso(`${urlPublica(req)}/api/stripe/webhook`);
+    atualizados = await atualizarEventosDoAviso(enderecosDoAviso(req));
   } catch (e) {
     console.warn("[STRIPE] Não consegui atualizar o aviso no Stripe:", e?.code || e?.type || "erro");
     return erro(res, 502, "AVISO_FALHOU", "O Stripe não deixou atualizar o aviso de pagamentos agora. Tente de novo em instantes.");
