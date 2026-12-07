@@ -6,7 +6,7 @@
 # A chave fica SÓ no .env do servidor, como as outras: nada no banco, no painel ou no log.
 # O dono cola a chave (não aparece na tela; o script mostra só o começo e o fim). O script:
 #   1. confere a chave pela lista de modelos (não gasta nada); recusada, explica e pede outra;
-#   2. testa os modelos Flash do Gemini, do mais novo para o mais simples, e fica com o primeiro que responder;
+#   2. testa os modelos Flash do Gemini (os mais rápidos e estáveis no grátis primeiro) e fica com o primeiro que responder;
 #   3. guarda uma cópia do .env em /root/env-antes-gemini-<data> (0600);
 #   4. grava GEMINI_API_KEY, GEMINI_MODEL e IA_PROVEDOR=gemini no .env (0600) e reinicia a API.
 # Com IA_PROVEDOR=gemini a leitura usa o Gemini primeiro; se ele recusar (limite grátis do dia, chave), tenta o
@@ -20,7 +20,7 @@ PASTA="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PASTA"
 
 BASE="https://generativelanguage.googleapis.com/v1beta/openai"
-MODELOS="gemini-3.8-flash gemini-3.6-flash gemini-3.5-flash-lite gemini-3.1-flash-lite gemini-3-flash-preview"
+MODELOS="gemini-3.6-flash gemini-3.5-flash gemini-3.5-flash-lite gemini-3.8-flash gemini-3.1-flash-lite"
 
 if [ ! -f .env ]; then
   echo "Não achei o arquivo .env em $PASTA."

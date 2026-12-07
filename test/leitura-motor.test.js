@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import mongoose from "mongoose";
 import { buildApp } from "../src/app.js";
 import { definirFonteCertificados } from "../src/services/firebaseAuth.service.js";
-import { ErroLeituraIA, configDaIA, definirChamadaIA, extrairJson, lerImagemComIA, provedorIA, provedoresDaIA } from "../src/services/leituraIA.service.js";
+import { ErroLeituraIA, configDaIA, definirChamadaIA, extrairJson, lerImagemComIA, modelosDaIA, provedorIA, provedoresDaIA } from "../src/services/leituraIA.service.js";
 import { motorDaLeitura } from "../src/utils/leituraMotor.js";
 import User from "../src/models/User.js";
 import Motor from "../src/models/Motor.js";
@@ -124,7 +124,19 @@ test("resposta da IA vira os campos do motor: tira o JSON do texto, ajusta a fas
 });
 
 test("provedor da IA: vale o escolhido quando tem chave; senão opencode, Gemini e DeepSeek; a chamada vai para o endereço dele e passa ao próximo quando um recusa", async () => {
-  const guardar = ["IA_PROVEDOR", "OPENCODE_API_KEY", "OPENCODE_MODEL", "OPENCODE_BASE_URL", "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_BASE_URL", "DEEPSEEK_API_KEY", "DEEPSEEK_MODEL", "DEEPSEEK_BASE_URL"];
+  const guardar = [
+    "IA_PROVEDOR",
+    "OPENCODE_API_KEY",
+    "OPENCODE_MODEL",
+    "OPENCODE_BASE_URL",
+    "GEMINI_API_KEY",
+    "GEMINI_MODEL",
+    "GEMINI_BASE_URL",
+    "GEMINI_MODELOS_RESERVA",
+    "DEEPSEEK_API_KEY",
+    "DEEPSEEK_MODEL",
+    "DEEPSEEK_BASE_URL",
+  ];
   const antes = Object.fromEntries(guardar.map((k) => [k, process.env[k]]));
   const fetchDeVerdade = globalThis.fetch;
   try {
@@ -180,11 +192,20 @@ test("provedor da IA: vale o escolhido quando tem chave; senão opencode, Gemini
       provedor: "gemini",
       nome: "Gemini (Google)",
       base: "https://generativelanguage.googleapis.com/v1beta/openai",
-      modelo: "gemini-3.8-flash",
+      modelo: "gemini-3.6-flash",
       chave: "AIza-teste",
     });
+    // Modelos reserva do Gemini (mesma chave): os medidos em 07/12, sem repetir o principal; trocáveis pelo .env.
+    assert.deepEqual(modelosDaIA("gemini"), ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash"]);
+    process.env.GEMINI_MODEL = "gemini-3.8-flash";
+    assert.deepEqual(modelosDaIA("gemini"), ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"]);
+    delete process.env.GEMINI_MODEL;
+    assert.deepEqual(modelosDaIA("opencode"), ["deepseek-v4.1-flash"]);
+    process.env.GEMINI_MODELOS_RESERVA = " gemini-reserva , ";
+    assert.deepEqual(modelosDaIA("gemini"), ["gemini-3.6-flash", "gemini-reserva"]);
 
-    // Quando um recusa (limite grátis, chave, saldo), a leitura tenta o próximo; o Gemini vai sem "detail" na imagem.
+    // Quando um recusa (limite grátis, chave, saldo), a leitura tenta o próximo; o limite (429) é de cada modelo, então
+    // antes tenta o reserva do mesmo provedor. O Gemini vai sem "detail" na imagem.
     const respostas = { gemini: 429, opencode: 200 };
     chamadas.length = 0;
     globalThis.fetch = async (url, op) => {
@@ -196,10 +217,16 @@ test("provedor da IA: vale o escolhido quando tem chave; senão opencode, Gemini
       return new Response('{"error":{"message":"limite"}}', { status: st });
     };
     assert.deepEqual(await lerImagemComIA({ sistema: "s", texto: "t", imagemDataUrl: "data:image/png;base64,AA" }), { marca: "Kohlbach" });
-    assert.deepEqual(chamadas.map((c) => c.p), ["gemini", "opencode"]);
-    assert.equal(chamadas[0].corpo.model, "gemini-3.8-flash");
+    assert.deepEqual(
+      chamadas.map((c) => c.p),
+      ["gemini", "gemini", "opencode"],
+    );
+    assert.deepEqual(
+      chamadas.map((c) => c.corpo.model),
+      ["gemini-3.6-flash", "gemini-reserva", "deepseek-v4.1-flash"],
+    );
     assert.deepEqual(chamadas[0].corpo.messages[1].content[1].image_url, { url: "data:image/png;base64,AA" });
-    assert.equal(chamadas[1].corpo.messages[1].content[1].image_url.detail, "high");
+    assert.equal(chamadas[2].corpo.messages[1].content[1].image_url.detail, "high");
 
     // Todos recusam: vale o erro do último (o opencode sem saldo).
     respostas.gemini = 400;
@@ -208,13 +235,46 @@ test("provedor da IA: vale o escolhido quando tem chave; senão opencode, Gemini
     // Só o Gemini, com a chave recusada (400 "valid API key"): avisa que a chave não foi aceita.
     delete process.env.OPENCODE_API_KEY;
     await assert.rejects(lerImagemComIA({ sistema: "s", texto: "t", imagemDataUrl: "data:image/png;base64,AA" }), (e) => e.codigo === "ia-desligada" && /não foi aceita/.test(e.message));
-    // Erro que não é de chave, saldo ou limite (aqui um 500) não passa adiante: avisa que não conseguiu ler.
-    respostas.gemini = 500;
     process.env.OPENCODE_API_KEY = "oc-chave";
-    respostas.opencode = 200;
-    chamadas.length = 0;
-    await assert.rejects(lerImagemComIA({ sistema: "s", texto: "t", imagemDataUrl: "data:image/png;base64,AA" }), (e) => e.codigo === "ia-falhou");
-    assert.deepEqual(chamadas.map((c) => c.p), ["gemini"]);
+
+    // Muita procura (503) ou fora do ar (5xx) num modelo: tenta o reserva do mesmo provedor, depois o próximo provedor.
+    const ler = () => lerImagemComIA({ sistema: "s", texto: "t", imagemDataUrl: "data:image/png;base64,AA" });
+    const porModelo = { "gemini-3.6-flash": 503, "gemini-reserva": 200, "deepseek-v4.1-flash": 200 };
+    const modelos = [];
+    globalThis.fetch = async (url, op) => {
+      const { model } = JSON.parse(op.body);
+      modelos.push(model);
+      const st = porModelo[model];
+      if (st === "tempo") throw new DOMException("demorou", "TimeoutError");
+      if (st === 200) return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ marca: model }) } }] }), { status: 200 });
+      return new Response('{"error":{"message":"This model is currently experiencing high demand"}}', { status: st });
+    };
+    assert.deepEqual(await ler(), { marca: "gemini-reserva" });
+    assert.deepEqual(modelos, ["gemini-3.6-flash", "gemini-reserva"]);
+    // Os dois modelos do Gemini ocupados: passa ao opencode.
+    porModelo["gemini-reserva"] = 500;
+    modelos.length = 0;
+    assert.deepEqual(await ler(), { marca: "deepseek-v4.1-flash" });
+    assert.deepEqual(modelos, ["gemini-3.6-flash", "gemini-reserva", "deepseek-v4.1-flash"]);
+    // Gemini ocupado e opencode sem saldo: o erro é o da procura (dá para tentar de novo), não o "sem saldo".
+    porModelo["deepseek-v4.1-flash"] = 402;
+    await assert.rejects(ler(), (e) => e.codigo === "ia-falhou" && e.ocupado && /muita procura/.test(e.message));
+    // Demorou demais num modelo: tenta o reserva.
+    porModelo["gemini-3.6-flash"] = "tempo";
+    porModelo["gemini-reserva"] = 200;
+    modelos.length = 0;
+    assert.deepEqual(await ler(), { marca: "gemini-reserva" });
+    assert.deepEqual(modelos, ["gemini-3.6-flash", "gemini-reserva"]);
+    // Modelo que saiu do ar (404): tenta o reserva.
+    porModelo["gemini-3.6-flash"] = 404;
+    modelos.length = 0;
+    assert.deepEqual(await ler(), { marca: "gemini-reserva" });
+    assert.deepEqual(modelos, ["gemini-3.6-flash", "gemini-reserva"]);
+    // Erro que não é de chave, saldo, limite, procura nem modelo (aqui um 400 qualquer) não passa adiante.
+    porModelo["gemini-3.6-flash"] = 400;
+    modelos.length = 0;
+    await assert.rejects(ler(), (e) => e.codigo === "ia-falhou" && !e.ocupado);
+    assert.deepEqual(modelos, ["gemini-3.6-flash"]);
   } finally {
     globalThis.fetch = fetchDeVerdade;
     for (const k of guardar) {

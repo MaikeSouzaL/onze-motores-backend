@@ -91,6 +91,23 @@ Os uploads do app novo chegam em base64 pelo JSON (até 15 MB de PDF = cerca de 
 `client_max_body_size 30m;` (já presente em `nginx-onze-motores.conf`). Em `nginx-secure.conf` o valor é
 `10M`: suba para `30M` se o app novo enviar PDFs.
 
+Cadastro por foto (IA): a leitura espera até 105 s (troca de modelo e de IA quando uma está ocupada), e o nginx corta em
+60 s por padrão. Nos sites do `api.` e do `www.` (servidor 443), antes do `location /`, vai um bloco só para essa rota
+(posto na produção em 07/12/2026):
+
+```nginx
+location = /api/v2/motores/ler-anotacao {
+    proxy_pass http://localhost:4882;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 120s;
+    proxy_send_timeout 120s;
+}
+```
+
 ## 4.1 Backup diário (corrigido em 2026-12-04)
 
 - Gera um arquivo único `backups/backup-AAAA-MM-DDTHH-MM-SS.archive.gz` (`mongodump --archive --gzip`), sem shell e sem
