@@ -24,6 +24,7 @@ import UsoDiario from "../src/models/UsoDiario.js";
 import EsquemaPedido from "../src/models/EsquemaPedido.js";
 import Favorite from "../src/models/Favorite.js";
 import { corrigirIndicesFavoritos } from "../src/services/indicesFavoritos.service.js";
+import { separarPotencia } from "../src/utils/buscaPotencia.js";
 import { gerarChaves, registroParaDoc } from "../src/utils/acervoNormalizacao.js";
 import { criarEmissor } from "./_suporte/firebase.js";
 
@@ -729,6 +730,30 @@ test("favoritos: banco antigo com uid_1 único não finge que gravou e a correç
   assert.equal((await api("POST", "/api/users/alice/favorites", { token: t, corpo: { motorId: String(m1._id) } })).status, 200);
   assert.equal(await Favorite.countDocuments({ uid: "alice" }), 2);
   await Favorite.deleteMany({});
+  await Motor.deleteMany({});
+});
+
+test("busca por potência: '5 cv', '5cv' e '1/2 cv' filtram pelo número, no acervo e nos cadastrados (QA D-007)", async () => {
+  assert.deepEqual(separarPotencia("WEG 5 cv"), { termos: ["weg"], potenciaCv: 5 });
+  assert.deepEqual(separarPotencia("weg 1,5cv 2p"), { termos: ["weg", "2p"], potenciaCv: 1.5 });
+  assert.deepEqual(separarPotencia("leão 1/2 hp"), { termos: ["leao"], potenciaCv: 0.5 });
+  assert.deepEqual(separarPotencia("b112 cv"), { termos: ["b112", "cv"], potenciaCv: null }); // sem número antes: texto
+  assert.deepEqual(separarPotencia("100"), { termos: ["100"], potenciaCv: null });
+
+  const t = fb("alice", "alice@t.com");
+  const total = async (q) => (await api("GET", `/api/v2/acervo?q=${encodeURIComponent(q)}`, { token: t })).json.total;
+  assert.equal(await total("weg 5 cv"), 1); // antes: 0 (o texto do acervo não tem "cv")
+  assert.equal(await total("weg 1,5cv"), 1);
+  assert.equal(await total("leao 1/2 cv"), 1);
+  assert.equal(await total("10 cv"), 1); // só o Hercules; "10" sozinho também casaria com outros números
+  assert.equal(await total("weg 7 cv"), 0);
+
+  await Motor.create([
+    { uid: "alice", marca: "WEG", modelo: "B112", potencia: "1 cv" },
+    { uid: "alice", marca: "WEG", modelo: "W22", potencia: "10cv", rotacao: "1720 rpm" },
+  ]);
+  const meus = await api("GET", `/api/v2/motores?mostrar=meus&q=${encodeURIComponent("weg 1 cv")}`, { token: t });
+  assert.deepEqual(meus.json.meus.itens.map((m) => m.modelo), ["B112"]); // antes: os dois ("1" em "10cv" e "1720")
   await Motor.deleteMany({});
 });
 

@@ -3,7 +3,8 @@ import AcervoMotor from "../../models/AcervoMotor.js";
 import FavoritoAcervo from "../../models/FavoritoAcervo.js";
 import { negarSemPermissao } from "../../services/plano.service.js";
 import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
-import { regexContem, escapeRegExp, normalizarTexto, inteiroLimitado } from "../../utils/seguranca.js";
+import { regexContem, escapeRegExp, inteiroLimitado } from "../../utils/seguranca.js";
+import { separarPotencia, FOLGA_POTENCIA } from "../../utils/buscaPotencia.js";
 
 function erro(res, status, codigo, message, extra = {}) {
   return res.status(status).json({ success: false, codigo, message, ...extra });
@@ -16,8 +17,10 @@ export function montarFiltroAcervo({ q, marca, fase, polos, ranhuras }, favorito
   if (polos) filtro.polos = polos;
   if (ranhuras) filtro.ranhuras = ranhuras;
   if (marca) filtro.marca = regexContem(marca, 60);
-  const termos = normalizarTexto(q || "").split(/\s+/).filter(Boolean).slice(0, 6);
+  const { termos: todos, potenciaCv } = separarPotencia(q || "");
+  const termos = todos.slice(0, 6);
   if (termos.length) filtro.$and = termos.map((t) => ({ busca: new RegExp(escapeRegExp(t.slice(0, 40))) }));
+  if (potenciaCv) filtro.potenciaCv = { $gte: potenciaCv * (1 - FOLGA_POTENCIA), $lte: potenciaCv * (1 + FOLGA_POTENCIA) };
   if (favoritosIds) filtro.chave = { $in: favoritosIds };
   return filtro;
 }

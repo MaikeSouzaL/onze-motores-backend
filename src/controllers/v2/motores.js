@@ -9,6 +9,7 @@ import { paraItemV2, EXPR_TEM_DESENHO_ANTIGO } from "../../utils/motorNormalizac
 import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
 import { regexContem, normalizarTexto, inteiroLimitado } from "../../utils/seguranca.js";
 import { montarFiltroAcervo, ordenacaoAcervo } from "./acervo.js";
+import { separarPotencia, mesmaPotencia } from "../../utils/buscaPotencia.js";
 import { uidsEmExclusao } from "../../services/exclusaoAgendada.service.js";
 
 const MAX_MEUS_EM_MEMORIA = 5000;
@@ -116,14 +117,15 @@ export async function listarMotores(req, res) {
   if (mostrar !== "acervo") {
     const deTodos = veMotoresDeTodos(req) && mostrar !== "meus";
     let itens = await lerMotoresCadastrados(uid, deTodos);
-    const q = normalizarTexto(filtros.q);
+    const { termos, potenciaCv } = separarPotencia(filtros.q);
     const marcaN = normalizarTexto(filtros.marca);
     itens = itens.filter((m) => {
       if (filtros.fase && m.fase !== filtros.fase) return false;
       if (filtros.polos && m.polos !== filtros.polos) return false;
       if (filtros.ranhuras && m.ranhuras !== filtros.ranhuras) return false;
       if (marcaN && !normalizarTexto(m.marca).includes(marcaN)) return false;
-      if (q && !q.split(/\s+/).every((t) => textoBusca(m).includes(t))) return false;
+      if (termos.length && !termos.every((t) => textoBusca(m).includes(t))) return false;
+      if (potenciaCv && !mesmaPotencia(m.potenciaCv, potenciaCv)) return false;
       if (favMotores && !favMotores.has(m.id)) return false;
       return true;
     });
