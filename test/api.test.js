@@ -22,6 +22,8 @@ import Arquivo from "../src/models/Arquivo.js";
 import SavedPDF from "../src/models/SavedPDF.js";
 import UsoDiario from "../src/models/UsoDiario.js";
 import EsquemaPedido from "../src/models/EsquemaPedido.js";
+import Favorite from "../src/models/Favorite.js";
+import { corrigirIndicesFavoritos } from "../src/services/indicesFavoritos.service.js";
 import { gerarChaves, registroParaDoc } from "../src/utils/acervoNormalizacao.js";
 import { criarEmissor } from "./_suporte/firebase.js";
 
@@ -699,6 +701,34 @@ test("acervo: filtros, busca, detalhe e favoritos", async () => {
   assert.deepEqual(f.json.acervo, []);
   f = await api("DELETE", `/api/v2/favoritos?tipo=motor&id=${m._id}`, { token: t });
   assert.deepEqual(f.json.motores, []);
+  await Motor.deleteMany({});
+});
+
+test("favoritos: banco antigo com uid_1 único não finge que gravou e a correção libera vários (QA D-004)", async () => {
+  const col = mongoose.connection.db.collection("favoritos");
+  // Como está na produção: o índice uid_1 ficou ÚNICO de uma versão antiga.
+  await col.dropIndex("uid_1").catch(() => {});
+  await col.createIndex({ uid: 1 }, { unique: true, name: "uid_1" });
+  const t = fb("alice", "alice@t.com");
+  const [m1, m2] = await Motor.create([{ uid: "alice", marca: "F1" }, { uid: "alice", marca: "F2" }]);
+  assert.equal((await api("POST", "/api/v2/favoritos", { token: t, corpo: { tipo: "motor", id: String(m1._id) } })).status, 200);
+  // O 2º batia no índice errado: antes respondia 200 sem gravar. Agora é erro.
+  assert.notEqual((await api("POST", "/api/v2/favoritos", { token: t, corpo: { tipo: "motor", id: String(m2._id) } })).status, 200);
+  assert.equal(await Favorite.countDocuments({ uid: "alice" }), 1);
+
+  assert.equal(await corrigirIndicesFavoritos(), true);
+  assert.equal(await corrigirIndicesFavoritos(), false); // de novo: nada a fazer
+  const uid1 = (await col.indexes()).find((i) => i.name === "uid_1");
+  assert.ok(uid1 && !uid1.unique);
+
+  const f = await api("POST", "/api/v2/favoritos", { token: t, corpo: { tipo: "motor", id: String(m2._id) } });
+  assert.equal(f.status, 200);
+  assert.deepEqual(new Set(f.json.motores), new Set([String(m1._id), String(m2._id)]));
+  // O mesmo motor de novo continua "já favoritado" (200, sem duplicar), na v2 e na rota antiga.
+  assert.equal((await api("POST", "/api/v2/favoritos", { token: t, corpo: { tipo: "motor", id: String(m2._id) } })).status, 200);
+  assert.equal((await api("POST", "/api/users/alice/favorites", { token: t, corpo: { motorId: String(m1._id) } })).status, 200);
+  assert.equal(await Favorite.countDocuments({ uid: "alice" }), 2);
+  await Favorite.deleteMany({});
   await Motor.deleteMany({});
 });
 

@@ -10,6 +10,7 @@ import { startMotorWatcher } from "./services/motorWatcher.service.js";
 import { iniciarReconferenciaPlay } from "./services/googlePlay.service.js";
 import { enviarPrecosPendentes } from "./services/playPrecos.service.js";
 import { iniciarExclusoesAgendadas } from "./services/exclusaoAgendada.service.js";
+import { corrigirIndicesFavoritos } from "./services/indicesFavoritos.service.js";
 
 // Importar serviço de backup (CommonJS)
 import { createRequire } from "module";
@@ -20,6 +21,8 @@ async function createApp() {
   // Inicializar Serviços
   try {
     await connectDB(); // MongoDB (Banco de dados principal)
+    // Banco antigo com uid_1 único em favoritos: cada conta só guardava 1 favorito (QA D-004).
+    await corrigirIndicesFavoritos().catch((e) => console.error("[FAVORITOS] correção do índice falhou:", e?.message || e));
     startMotorWatcher(); // Watcher de mudanças
     await iniciarReconferenciaPlay(); // Reconsulta as assinaturas da Google Play a cada 6 h (só com credencial)
     // Preço do admin que ainda não foi para a Play (credencial nova, ou falha no último envio): manda agora.

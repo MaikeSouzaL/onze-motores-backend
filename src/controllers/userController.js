@@ -51,8 +51,9 @@ export const addFavorite = async (req, res) => {
         await Favorite.create({ uid, motorId });
         console.log(`✅ Favorito adicionado: Usuário ${uid} -> Motor ${motorId}`);
     } catch (err) {
-        // Se for erro de duplicidade (E11000), ignorar e retornar sucesso
-        if (err.code !== 11000) {
+        // Duplicidade do mesmo motor (E11000 em uid+motorId): ignora e responde sucesso. Outro índice duplicado é erro
+        // de verdade, para o app não mostrar como gravado o que não gravou (QA D-004).
+        if (err.code !== 11000 || !(err.keyPattern && "motorId" in err.keyPattern)) {
             console.error(`❌ Erro ao adicionar favorito:`, err);
             throw err;
         }

@@ -44,7 +44,10 @@ export async function adicionarFavorito(req, res) {
       await FavoritoAcervo.create({ uid, acervoId: id });
     }
   } catch (err) {
-    if (err.code !== 11000) throw err; // já favoritado: ok
+    // Só o mesmo motor (ou item do acervo) de novo é "já favoritado". Outro índice duplicado é erro de verdade: antes,
+    // todo E11000 respondia 200 e o app mostrava o coração cheio sem ter gravado (QA D-004).
+    const mesmoItem = !!err?.keyPattern && ("motorId" in err.keyPattern || "acervoId" in err.keyPattern);
+    if (err.code !== 11000 || !mesmoItem) throw err;
   }
   return res.status(200).json(await listas(uid));
 }
