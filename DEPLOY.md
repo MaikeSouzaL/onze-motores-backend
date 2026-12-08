@@ -32,6 +32,7 @@ Todas têm padrão seguro. Nenhuma é obrigatória para o servidor subir, mas
 | `FIREBASE_WEB_API_KEY` | vazio (o painel admin mostra "login não configurado") | Chave web do projeto Firebase do app, para a entrada com a conta Google no painel `/painel-admin` (seção 8). Não é segredo de servidor (vai para o navegador), mas fica no `.env`, fora do repositório público. |
 | `FIREBASE_WEB_APP_ID` | vazio | Opcional. Id do app web do Firebase, se houver um registrado. |
 | `PAINEL_DONO_EMAIL` | vazio: fora de produção vale o `role: "admin"` do banco; **em produção ninguém é admin** | E-mail do dono do painel admin (vírgula separa mais de um). Só ele entra sempre e só ele libera outros e-mails no painel (Acessos). Com ele definido, admin é o dono mais os e-mails liberados, e não mais o `role` do banco (seção 8). |
+| `PAINEL_PEDIDOS_DE_ACESSO` | vazio: outra conta só vê "Este painel é só para a administração da Onze Motores" e nada é gravado | `1` religa o pedido de acesso: quem entra sem ser admin vira pedido na tela **Acessos** para o dono aceitar ou recusar. Desligado desde 08/12/2026, a pedido do dono (seção 8). |
 | `FIREBASE_AUTH_DOMAIN` | `<FIREBASE_PROJECT_ID>.firebaseapp.com` | Opcional. Domínio da janela de login da Google no painel. |
 | `ADMOB_OAUTH_CLIENT_ID`, `ADMOB_OAUTH_CLIENT_SECRET` | vazio (a Receita do painel mostra só os anúncios premiados contados pelo servidor) | Cliente OAuth "Aplicativo da Web" do Google Cloud com a AdMob API ativada, para o painel ler quanto os anúncios rendem (seção 8). |
 | `ADMOB_OAUTH_RETORNO` | `https://api.onzemotores.com.br/api/admob/oauth` | Opcional. Endereço de retorno da autorização do AdMob; tem de ser igual ao cadastrado no cliente OAuth. |
@@ -165,7 +166,10 @@ API no mesmo endereço).
 
 - **Quem entra:** o dono (`PAINEL_DONO_EMAIL`) e os e-mails que ele liberou na tela **Acessos** (coleção `acessospainel`).
   A entrada é com a conta Google (Firebase), a mesma do app, e o e-mail só vale confirmado (`email_verified`). Quem entra
-  com outra conta vira um **pedido** na tela Acessos, que só o dono vê, para aceitar ou recusar. Com o dono definido, o
+  com outra conta só vê que o painel é da administração (nada é gravado); a equipe entra pelo e-mail que o dono libera em
+  Acessos. Com `PAINEL_PEDIDOS_DE_ACESSO=1`, quem entra com outra conta vira um **pedido** na tela Acessos, que só o dono
+  vê, para aceitar ou recusar. As telas de fora do painel (entrar, sem acesso) levam a barra do site com os links do
+  cabeçalho dele e "Voltar ao site"; lá dentro, o menu também tem "Voltar ao site". Com o dono definido, o
   papel de admin de cada chamada vem dessa lista e não do `role` do banco: um admin antigo fora da lista perde as rotas de
   admin (no painel e no app) até o dono liberar o e-mail dele. Cada chamada é conferida no servidor (`exigirAdmin`).
   `GET /api/painel/eu` fica fora do `/api/v2` de propósito: não cria conta para quem entra com uma conta Google qualquer.

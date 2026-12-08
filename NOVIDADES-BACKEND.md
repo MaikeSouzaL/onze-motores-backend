@@ -273,9 +273,11 @@ motor no cadastro; o primeiro painel (pasta `painel-admin/`) saiu. `/painel-admi
 
 ### Rotas novas
 - `GET /api/painel/eu` (admin): `{ uid, nome, email, foto, dono, controleDeAcesso }` de quem entrou. Fica fora do `/api/v2`
-  para não criar conta no primeiro acesso; sem token 401. Sem acesso, 403 com `codigo`: `PAINEL_AGUARDANDO` (virou pedido
-  para o dono), `PAINEL_RECUSADO`, `PAINEL_EMAIL_NAO_CONFIRMADO` ou, sem controle de acesso, `SEM_PERMISSAO`.
-- `GET /api/painel/acessos` (só o dono): `{ donos, lista }` com os pedidos, liberados e recusados.
+  para não criar conta no primeiro acesso; sem token 401. Sem acesso, 403 `SEM_PERMISSAO` ("Este painel é só para a
+  administração da Onze Motores.", nada é gravado). Só com `PAINEL_PEDIDOS_DE_ACESSO=1` (desligado desde 08/12/2026) os
+  códigos são `PAINEL_AGUARDANDO` (virou pedido para o dono), `PAINEL_RECUSADO` ou `PAINEL_EMAIL_NAO_CONFIRMADO`.
+- `GET /api/painel/acessos` (só o dono): `{ donos, pedidos, lista }` com os pedidos, liberados e recusados; `pedidos` diz se
+  os pedidos de acesso estão ligados.
   `POST /api/painel/acessos { email }` libera um e-mail; `POST /api/painel/acessos/:id/liberar|recusar`;
   `DELETE /api/painel/acessos/:id` apaga (a próxima tentativa volta como pedido). Quem não é o dono recebe 403 `SO_DONO`.
 - `GET /api/v2/admin/painel/resumo` (admin): números da visão geral (usuários e novos por dia, contas por situação, pagantes

@@ -1,6 +1,7 @@
 /**
  * Controle de acesso do painel admin: só o dono (PAINEL_DONO_EMAIL) e os e-mails que ele liberou são admin.
- * Quem entra com outra conta Google vira pedido para o dono aceitar; nada cria conta no app.
+ * Com os pedidos ligados, quem entra com outra conta Google vira pedido para o dono aceitar; desligados (o padrão desde
+ * 08/12/2026), só vê que o painel é da administração. Nada cria conta no app.
  * Banco próprio (onze-motores-test-painel-acesso).
  */
 import "./_suporte/ambiente-painel-acesso.js";
@@ -177,6 +178,43 @@ test("em produção sem dono no .env ninguém é admin; fora de produção sem d
   } finally {
     process.env.PAINEL_DONO_EMAIL = antes.dono;
     process.env.NODE_ENV = antes.env;
+    esquecerCache();
+  }
+});
+
+test("pedidos desligados (padrão): outra conta só vê que o painel é da administração e nada é gravado", async () => {
+  const antes = process.env.PAINEL_PEDIDOS_DE_ACESSO;
+  try {
+    delete process.env.PAINEL_PEDIDOS_DE_ACESSO;
+    esquecerCache();
+    const token = fb("curioso", { email: "Curioso@Gmail.com", name: "Curioso" });
+    const r = await api("GET", "/api/painel/eu", { token });
+    assert.equal(r.status, 403);
+    assert.equal(r.json.codigo, "SEM_PERMISSAO");
+    assert.match(r.json.message, /só para a administração da Onze Motores/);
+    // E-mail sem confirmação e admin antigo fora da lista também só levam o "sem permissão".
+    assert.equal((await api("GET", "/api/painel/eu", { token: fb("sem-confirmar", { email_verified: false }) })).json.codigo, "SEM_PERMISSAO");
+    assert.equal((await api("GET", "/api/painel/eu", { token: fb("velho") })).json.codigo, "SEM_PERMISSAO");
+    assert.equal(await AcessoPainel.countDocuments({ email: { $in: ["curioso@gmail.com", "sem-confirmar@t.com"] } }), 0);
+    assert.equal(await User.countDocuments({ uid: "curioso" }), 0);
+    assert.equal((await api("GET", "/api/admin/users", { token })).status, 403);
+
+    // A tela Acessos continua: o dono vê que os pedidos estão desligados e libera alguém da equipe pelo e-mail.
+    const lista = await api("GET", "/api/painel/acessos", { token: dono() });
+    assert.equal(lista.status, 200);
+    assert.equal(lista.json.data.pedidos, false);
+    const add = await api("POST", "/api/painel/acessos", { token: dono(), corpo: { email: "curioso@gmail.com" } });
+    assert.equal(add.status, 200);
+    const eu = await api("GET", "/api/painel/eu", { token });
+    assert.equal(eu.status, 200);
+    assert.equal(eu.json.data.dono, false);
+    assert.equal((await api("GET", "/api/painel/eu", { token: dono() })).status, 200);
+
+    process.env.PAINEL_PEDIDOS_DE_ACESSO = "1";
+    assert.equal((await api("GET", "/api/painel/acessos", { token: dono() })).json.data.pedidos, true);
+  } finally {
+    if (antes === undefined) delete process.env.PAINEL_PEDIDOS_DE_ACESSO;
+    else process.env.PAINEL_PEDIDOS_DE_ACESSO = antes;
     esquecerCache();
   }
 });

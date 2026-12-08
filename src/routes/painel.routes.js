@@ -2,14 +2,15 @@
  * Painel admin na web: quem entrou e a lista de acesso (só o dono mexe). Fica fora do /v2 de propósito: lá o
  * primeiro acesso cria a conta, e entrar no painel com uma conta Google qualquer não pode criar usuário.
  *
- * Quem entra sem acesso, com e-mail confirmado, vira um pedido para o dono aceitar (services/acessoPainel.service.js).
+ * Quem entra sem acesso só vê que o painel é da administração. Com os pedidos ligados (PAINEL_PEDIDOS_DE_ACESSO), quem
+ * entra sem acesso, com e-mail confirmado, vira um pedido para o dono aceitar (services/acessoPainel.service.js).
  */
 import express from "express";
 import mongoose from "mongoose";
 import User from "../models/User.js";
 import { exigirLogin, motivoSemAdmin } from "../middleware/auth.js";
 import { limitarTaxa } from "../middleware/hardening.js";
-import { apagarAcesso, controleLigado, decidir, donosDoPainel, ehDono, liberarEmail, listarAcessos, marcarAcesso, normalizarEmail, registrarPedido } from "../services/acessoPainel.service.js";
+import { apagarAcesso, controleLigado, decidir, donosDoPainel, ehDono, liberarEmail, listarAcessos, marcarAcesso, normalizarEmail, pedidosLigados, registrarPedido } from "../services/acessoPainel.service.js";
 
 const router = express.Router();
 const assinc = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -37,6 +38,7 @@ router.get(
       });
     }
     if (motivo[1] !== "SEM_PERMISSAO" || !controleLigado()) return negar(res, ...motivo);
+    if (!pedidosLigados()) return negar(res, 403, "SEM_PERMISSAO", "Este painel é só para a administração da Onze Motores.");
     if (!req.user.email || !req.user.emailVerificado) {
       return negar(res, 403, "PAINEL_EMAIL_NAO_CONFIRMADO", "Entre com uma conta Google. Esta conta não tem o e-mail confirmado.");
     }
@@ -60,7 +62,7 @@ router.get(
   "/acessos",
   exigirDono,
   assinc(async (_req, res) => {
-    res.json({ success: true, data: { donos: donosDoPainel(), lista: await listarAcessos() } });
+    res.json({ success: true, data: { donos: donosDoPainel(), pedidos: pedidosLigados(), lista: await listarAcessos() } });
   }),
 );
 

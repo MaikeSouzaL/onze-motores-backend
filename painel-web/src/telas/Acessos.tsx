@@ -1,6 +1,8 @@
 /**
  * Quem entra no painel (só o dono vê esta tela). O dono vem do servidor (PAINEL_DONO_EMAIL) e não sai por aqui.
- * Quem tenta entrar com outra conta Google vira pedido; o dono aceita ou recusa. Quem tem acesso é administrador.
+ * O dono libera e-mails da equipe. Com os pedidos ligados no servidor (PAINEL_PEDIDOS_DE_ACESSO), quem tenta entrar com
+ * outra conta Google vira pedido para ele aceitar ou recusar; desligados (padrão desde 08/12/2026), a pessoa só vê que o
+ * painel é da administração. Quem tem acesso é administrador.
  */
 import * as React from 'react';
 import { Plus, RefreshCw, ShieldCheck } from 'lucide-react';
@@ -34,7 +36,7 @@ type Acesso = {
 type Tipo = 'liberar' | 'recusar' | 'apagar';
 const contar = (lista: Acesso[]) => lista.filter((x) => x.estado === 'pendente').length;
 
-const TEXTOS: Record<Tipo, (p: Acesso) => { titulo: string; texto: string; ok: string; perigo?: boolean }> = {
+const TEXTOS: Record<Tipo, (p: Acesso, pedidos: boolean) => { titulo: string; texto: string; ok: string; perigo?: boolean }> = {
   liberar: (p) => ({
     titulo: 'Dar acesso ao painel?',
     texto: `${p.email} vai entrar como administrador e poderá ver e mudar tudo: usuários, motores, preços e configurações do app.`,
@@ -44,7 +46,12 @@ const TEXTOS: Record<Tipo, (p: Acesso) => { titulo: string; texto: string; ok: s
     p.estado === 'liberado'
       ? { titulo: 'Tirar o acesso?', texto: `${p.email} deixa de ser administrador e sai do painel na próxima ação. Dá para liberar de novo depois.`, ok: 'Tirar acesso', perigo: true }
       : { titulo: 'Recusar o pedido?', texto: `${p.email} não entra no painel. Novas tentativas dessa conta não voltam a aparecer como pedido.`, ok: 'Recusar', perigo: true },
-  apagar: (p) => ({ titulo: 'Apagar da lista?', texto: `Se ${p.email} tentar entrar de novo, aparece outra vez em Pedidos.`, ok: 'Apagar', perigo: true }),
+  apagar: (p, pedidos) => ({
+    titulo: 'Apagar da lista?',
+    texto: pedidos ? `Se ${p.email} tentar entrar de novo, aparece outra vez em Pedidos.` : `${p.email} sai da lista. Se tentar entrar, só vê que o painel é da administração.`,
+    ok: 'Apagar',
+    perigo: true,
+  }),
 };
 
 function detalhe(p: Acesso) {
@@ -64,7 +71,7 @@ export default function Acessos() {
   const [erroEmail, setErroEmail] = React.useState<string | null>(null);
   const [salvando, setSalvando] = React.useState(false);
   const [ocupado, setOcupado] = React.useState<string | null>(null);
-  const { dados, setDados, erro, carregando, carregar } = useCarregar<{ donos: string[]; lista: Acesso[] }>(async () => {
+  const { dados, setDados, erro, carregando, carregar } = useCarregar<{ donos: string[]; pedidos?: boolean; lista: Acesso[] }>(async () => {
     const r = await listarAcessos();
     definirContadores({ acessos: contar(r.lista) });
     return r;
@@ -77,10 +84,12 @@ export default function Acessos() {
       definirContadores({ acessos: contar(lista) });
       return { ...d, lista };
     });
+  // Servidor antigo não manda "pedidos": vale o de antes (ligados).
+  const pedidos = dados?.pedidos !== false;
   const guardar = (doc: Acesso) => mudarLista((l) => (l.some((x) => x._id === doc._id) ? l.map((x) => (x._id === doc._id ? doc : x)) : [doc, ...l]));
 
   async function agir(p: Acesso, tipo: Tipo) {
-    if (!(await confirmar({ ...TEXTOS[tipo](p), cancelar: 'Voltar' }))) return;
+    if (!(await confirmar({ ...TEXTOS[tipo](p, pedidos), cancelar: 'Voltar' }))) return;
     setOcupado(`${p._id}:${tipo}`);
     try {
       if (tipo === 'apagar') {
@@ -128,7 +137,11 @@ export default function Acessos() {
   const topo = (
     <Cabecalho
       titulo="Acessos ao painel"
-      texto="Só você e os e-mails liberados aqui entram. Quem tenta entrar com outra conta Google aparece em Pedidos para você aceitar ou recusar. Quem tem acesso é administrador do app."
+      texto={
+        pedidos
+          ? 'Só você e os e-mails liberados aqui entram. Quem tenta entrar com outra conta Google aparece em Pedidos para você aceitar ou recusar. Quem tem acesso é administrador do app.'
+          : 'Só você e os e-mails liberados aqui entram. Outra conta não entra nem vira pedido: só vê que o painel é da administração. Quem tem acesso é administrador do app.'
+      }
       acoes={
         <Botao icone={<RefreshCw />} carregando={carregando && !!dados} onClick={carregar}>
           Atualizar
@@ -175,7 +188,10 @@ export default function Acessos() {
             ))}
           </div>
         </Bloco>
-        <Bloco titulo="Liberar um e-mail" sub="A pessoa entra com a conta Google desse e-mail. Não precisa esperar o pedido.">
+        <Bloco
+          titulo="Liberar um e-mail"
+          sub={pedidos ? 'A pessoa entra com a conta Google desse e-mail. Não precisa esperar o pedido.' : 'Para pôr alguém da equipe: a pessoa entra com a conta Google desse e-mail.'}
+        >
           <form
             noValidate
             className="flex flex-wrap items-start gap-3"
@@ -251,7 +267,9 @@ export default function Acessos() {
             titulo={aba === 'pendente' ? 'Nenhum pedido de acesso' : aba === 'liberado' ? 'Só você tem acesso' : 'Nenhum pedido recusado'}
             texto={
               aba === 'pendente'
-                ? 'Quando alguém tentar entrar no painel com a conta Google, o pedido aparece aqui.'
+                ? pedidos
+                  ? 'Quando alguém tentar entrar no painel com a conta Google, o pedido aparece aqui.'
+                  : 'Os pedidos de acesso estão desligados: quem não é da administração não entra nem vira pedido.'
                 : aba === 'liberado'
                   ? 'Libere um e-mail acima ou aceite um pedido.'
                   : 'Os pedidos que você recusar ficam aqui. Novas tentativas dessas contas não voltam a pedir.'

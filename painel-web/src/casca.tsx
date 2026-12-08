@@ -1,9 +1,10 @@
-/** Casca do painel: menu lateral (gaveta no celular), quem entrou, tema e sair. */
+/** Casca do painel: menu lateral (gaveta no celular), quem entrou, tema, sair e o caminho de volta ao site. */
 import * as React from 'react';
 import { Dialog } from 'radix-ui';
-import { BadgeDollarSign, ClipboardList, Cog, LayoutDashboard, LogOut, Menu, Moon, Settings2, ShieldCheck, Sparkles, Sun, UserX, Users, Wallet, X } from 'lucide-react';
+import { ArrowLeft, BadgeDollarSign, ClipboardList, Cog, LayoutDashboard, LogOut, Menu, Moon, Settings2, ShieldCheck, Sparkles, Sun, UserX, Users, Wallet, X } from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { Avatar } from '@/components/ui/diversos';
+import { SITE } from '@/components/site';
 import { usePainel } from './contexto';
 import { useRoteador } from './roteador';
 import { aplicarTema, temaAtual, type Tema } from './tema';
@@ -124,6 +125,13 @@ function Lateral({ aoEscolher, aoSair }: { aoEscolher?: () => void; aoSair: () =
           </div>
         </div>
         <div className="mt-1 grid grid-cols-2 gap-2">
+          <a
+            href={SITE}
+            className="col-span-2 inline-flex h-8 items-center justify-center gap-2 rounded-lg border border-borda text-[13px] text-texto2 no-underline hover:bg-superficie2 hover:text-texto hover:no-underline"
+          >
+            <ArrowLeft className="size-4" />
+            Voltar ao site
+          </a>
           <button
             type="button"
             onClick={trocarTema}
@@ -181,7 +189,16 @@ export function Casca({ children, aoSair }: { children: React.ReactNode; aoSair:
             <Menu className="size-[18px]" />
           </button>
           <img src="./icone.svg" alt="" className="size-7 rounded-md" />
-          <b className="text-[15px] font-semibold">Painel admin</b>
+          <b className="min-w-0 truncate text-[15px] font-semibold">Painel admin</b>
+          <a
+            href={SITE}
+            aria-label="Voltar ao site"
+            className="ml-auto inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-borda px-3 text-[13px] text-texto2 no-underline hover:bg-superficie2 hover:text-texto hover:no-underline"
+          >
+            <ArrowLeft className="size-4" />
+            <span className="max-[359px]:hidden">Voltar ao site</span>
+            <span className="min-[360px]:hidden">Site</span>
+          </a>
         </div>
         <main className="mx-auto w-full max-w-[1240px] min-w-0 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">{children}</main>
       </div>

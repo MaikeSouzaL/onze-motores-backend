@@ -37,6 +37,15 @@ export function controleLigado() {
   return donosDoPainel().length > 0 || process.env.NODE_ENV === "production";
 }
 
+/**
+ * Pedido de acesso: quem entra no painel sem ser admin vira pedido para o dono aceitar. Desligado desde 08/12/2026, a
+ * pedido do dono: o painel é só da administração, e outra conta só vê que não tem acesso (nada é gravado). A equipe
+ * entra pelo e-mail que o dono libera em Acessos. PAINEL_PEDIDOS_DE_ACESSO=1 no .env religa os pedidos.
+ */
+export function pedidosLigados() {
+  return /^(1|true|sim|ligado)$/i.test(String(process.env.PAINEL_PEDIDOS_DE_ACESSO || "").trim());
+}
+
 const emailConfirmado = (ident) => (ident?.emailVerificado === true ? normalizarEmail(ident.email) : null);
 
 export function ehDono(ident) {

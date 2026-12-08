@@ -1,13 +1,14 @@
 /** Entrada (Google ou token de teste), conferência do acesso no servidor e as telas do painel. */
 import * as React from 'react';
 import { Toaster } from 'sonner';
-import { LogIn } from 'lucide-react';
+import { ArrowLeft, LogIn } from 'lucide-react';
 import { iniciarAuth, vigiarSessao, entrarComGoogle, entrarComTokenDeTeste, obterToken, sair, erroDeLogin, type Sessao } from './lib/auth';
 import { configurarApi, lerEu, listarPedidos, listarExclusoes, listarAcessos, type ErroApi } from './lib/api';
 import { mensagemDeErro, situacaoDoPedido } from './lib/util';
 import { Botao } from './components/ui/botao';
 import { Aviso, Esqueleto, FalhaAoCarregar, Giro } from './components/ui/diversos';
 import { Dialogos, confirmar } from './components/dialogos';
+import { BarraDoSite, SITE } from './components/site';
 import { Casca } from './casca';
 import { ContextoPainel, type Contadores, type Eu } from './contexto';
 import { Roteador, TEXTO_SAIR, useRoteador } from './roteador';
@@ -34,20 +35,29 @@ const SO_DONO = new Set(['acessos']);
 
 type Modos = { google: boolean; tokenDeTeste: boolean };
 type Fase =
-  | { tipo: 'carregando' }
+  // comBarra: a conferência começou numa tela de fora (entrada, sem acesso), e a barra do site fica no lugar.
+  | { tipo: 'carregando'; comBarra?: boolean }
   | { tipo: 'entrada'; mensagem?: string; erro?: string | null }
   | { tipo: 'sem-acesso'; sessao: Sessao; codigo: string }
   | { tipo: 'falha'; sessao: Sessao; erro: string }
   | { tipo: 'dentro'; sessao: Sessao; eu: Eu }
   | { tipo: 'quebrado' };
 
-function TelaCheia({ children }: { children: React.ReactNode }) {
+/** Telas de fora do painel: a barra do site no topo (com o caminho de volta) e o cartão no meio. */
+function TelaCheia({ children }: { children?: React.ReactNode }) {
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-fundo p-4">
-      <div className="relative w-full max-w-[420px]">
-        <div className="pointer-events-none absolute -inset-x-16 -top-24 h-64 rounded-full bg-acento/10 blur-3xl" aria-hidden />
-        <div className="relative animate-subir rounded-2xl border border-borda bg-superficie p-7 shadow-flutuante max-[420px]:p-5">{children}</div>
-      </div>
+    <div className="flex min-h-dvh flex-col overflow-x-clip bg-fundo">
+      <BarraDoSite />
+      <main className="flex flex-1 items-center justify-center px-4 py-8">
+        {children ? (
+          <div className="relative w-full max-w-[420px]">
+            <div className="pointer-events-none absolute -inset-x-16 -top-24 h-64 rounded-full bg-acento/10 blur-3xl" aria-hidden />
+            <div className="relative animate-subir rounded-2xl border border-borda bg-superficie p-7 shadow-flutuante max-[420px]:p-5">{children}</div>
+          </div>
+        ) : (
+          <Giro className="size-7 border-[3px]" />
+        )}
+      </main>
     </div>
   );
 }
@@ -68,7 +78,7 @@ function Entrada({ modos, mensagem, erro: erroInicial }: { modos: Modos; mensage
   const [token, setToken] = React.useState('');
   return (
     <TelaCheia>
-      <Logo titulo="Painel admin" texto="Entre com a sua conta Google. Só contas liberadas entram." />
+      <Logo titulo="Painel admin" texto="Área da administração da Onze Motores. Entre com a sua conta Google." />
       <div className="grid gap-3">
         {mensagem ? <Aviso tipo="alerta">{mensagem}</Aviso> : null}
         {erro ? <Aviso tipo="erro">{erro}</Aviso> : null}
@@ -120,7 +130,7 @@ function Entrada({ modos, mensagem, erro: erroInicial }: { modos: Modos; mensage
           </details>
         ) : null}
       </div>
-      <p className="m-0 mt-6 border-t border-borda pt-4 text-[13px] leading-5 text-mudo">Outra conta vira um pedido de acesso para a nossa equipe avaliar. O acesso é conferido a cada ação.</p>
+      <p className="m-0 mt-6 border-t border-borda pt-4 text-[13px] leading-5 text-mudo">Só a administração entra. O acesso é conferido a cada ação.</p>
     </TelaCheia>
   );
 }
@@ -134,18 +144,21 @@ function SemAcesso({ sessao, codigo, aoTentar, aoSair }: { sessao: Sessao; codig
         ? ['Acesso não liberado', `${conta} não tem acesso ao painel. Fale com a equipe do Onze Motores.`]
         : codigo === 'PAINEL_EMAIL_NAO_CONFIRMADO'
           ? ['Entre com a conta Google', `${conta} não tem o e-mail confirmado. Entre com uma conta Google.`]
-          : ['Acesso só para administradores', `${conta} não é de administrador do Onze Motores.`];
+          : ['Este painel é só da administração', `${conta} não tem acesso. Este painel é só para a administração da Onze Motores.`];
   return (
     <TelaCheia>
       <Logo titulo={titulo} texto={texto} />
       <div className="grid gap-2">
+        <Botao tipo="primario" largo href={SITE} icone={<ArrowLeft />}>
+          Voltar ao site
+        </Botao>
         {codigo === 'PAINEL_AGUARDANDO' ? (
           <Botao largo onClick={aoTentar}>
             Já fui aceito, entrar de novo
           </Botao>
         ) : null}
-        <Botao tipo="primario" largo onClick={aoSair}>
-          Sair e entrar com outra conta
+        <Botao largo onClick={aoSair}>
+          Entrar com outra conta
         </Botao>
       </div>
     </TelaCheia>
@@ -231,7 +244,7 @@ export default function App() {
   const dentro = React.useRef(false);
 
   const verificar = React.useCallback(async (sessao: Sessao) => {
-    setFase({ tipo: 'carregando' });
+    setFase((f) => ({ tipo: 'carregando', comBarra: f.tipo === 'entrada' || f.tipo === 'sem-acesso' || f.tipo === 'falha' || (f.tipo === 'carregando' && !!f.comBarra) }));
     try {
       const eu = await lerEu();
       dentro.current = true;
@@ -288,7 +301,9 @@ export default function App() {
   let conteudo: React.ReactNode;
   switch (fase.tipo) {
     case 'carregando':
-      conteudo = (
+      conteudo = fase.comBarra ? (
+        <TelaCheia />
+      ) : (
         <div className="flex min-h-dvh items-center justify-center">
           <Giro className="size-7 border-[3px]" />
         </div>
