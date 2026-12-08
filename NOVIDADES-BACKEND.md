@@ -280,6 +280,13 @@ motor no cadastro; o primeiro painel (pasta `painel-admin/`) saiu. `/painel-admi
   os pedidos de acesso estão ligados.
   `POST /api/painel/acessos { email }` libera um e-mail; `POST /api/painel/acessos/:id/liberar|recusar`;
   `DELETE /api/painel/acessos/:id` apaga (a próxima tentativa volta como pedido). Quem não é o dono recebe 403 `SO_DONO`.
+- `POST /api/painel/usuarios/:uid/papel { admin: true|false }` (só o dono; sem o controle do painel, qualquer admin): dá ou
+  tira o papel de administrador pela página do usuário (pedido do dono em 08/12/2026). Muda junto o `User.role` (o app lê
+  dele) e o e-mail na lista de acesso (dar = liberado; tirar = recusado), e grava `User.papelMudanca { para, por, porUid,
+  em }`. Travas: ninguém tira o próprio papel (`PROPRIO_PAPEL`), o e-mail do `.env` não sai (`E_DONO`), o último
+  administrador não sai (`ULTIMO_ADMIN`), conta sem e-mail não vira admin com o controle ligado (`SEM_EMAIL`). A página do
+  usuário (`GET /api/v2/admin/painel/usuarios/:uid`) passou a trazer `usuario.papelMudanca`, `acessoPainel { controle,
+  dono, estado }` e `papel { podeMudar, eu }`.
 - `GET /api/v2/admin/painel/resumo` (admin): números da visão geral (usuários e novos por dia, contas por situação, pagantes
   e receita mensal estimada com o preço de hoje, motores, fichas do acervo, pedidos, anúncios premiados e uso das funções).
 - `GET /api/v2/admin/painel/motores?q=&dono=admin&uid=&pagina=&limite=` (admin): motores de todas as contas, mais recentes

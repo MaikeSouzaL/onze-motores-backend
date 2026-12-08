@@ -4,13 +4,15 @@
  *
  * Quem entra sem acesso só vê que o painel é da administração. Com os pedidos ligados (PAINEL_PEDIDOS_DE_ACESSO), quem
  * entra sem acesso, com e-mail confirmado, vira um pedido para o dono aceitar (services/acessoPainel.service.js).
+ *
+ * POST /api/painel/usuarios/:uid/papel { admin: true | false }: o dono dá ou tira o papel de administrador de uma conta.
  */
 import express from "express";
 import mongoose from "mongoose";
 import User from "../models/User.js";
 import { exigirLogin, motivoSemAdmin } from "../middleware/auth.js";
 import { limitarTaxa } from "../middleware/hardening.js";
-import { apagarAcesso, controleLigado, decidir, donosDoPainel, ehDono, liberarEmail, listarAcessos, marcarAcesso, normalizarEmail, pedidosLigados, registrarPedido } from "../services/acessoPainel.service.js";
+import { apagarAcesso, controleLigado, decidir, donosDoPainel, ehDono, liberarEmail, listarAcessos, marcarAcesso, mudarPapel, normalizarEmail, pedidosLigados, registrarPedido } from "../services/acessoPainel.service.js";
 
 const router = express.Router();
 const assinc = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -101,6 +103,31 @@ router.delete(
   assinc(async (req, res) => {
     if (!(await apagarAcesso(req.params.id))) return negar(res, 404, "NAO_ENCONTRADO", "Pedido não encontrado.");
     res.json({ success: true });
+  }),
+);
+
+/**
+ * Dar ou tirar o papel de administrador de uma conta (página do usuário no painel). Com o controle ligado, só o dono:
+ * é ele quem decide quem entra (o mesmo de Acessos). Sem controle (máquina de desenvolvimento), qualquer admin.
+ */
+function exigirQuemDecideAdmin(req, res, next) {
+  const motivo = motivoSemAdmin(req);
+  if (motivo) return negar(res, ...motivo);
+  if (controleLigado() && !ehDono(req.user)) return negar(res, 403, "SO_DONO", "Só o administrador principal dá ou tira o papel de administrador.");
+  return next();
+}
+
+router.post(
+  "/usuarios/:uid/papel",
+  exigirQuemDecideAdmin,
+  limitarTaxa({ nome: "painelpapel", max: 30 }),
+  assinc(async (req, res) => {
+    const uid = String(req.params.uid || "");
+    if (!uid || uid.length > 128) return negar(res, 400, "ENTRADA_INVALIDA", "Usuário inválido.");
+    if (typeof req.body?.admin !== "boolean") return negar(res, 400, "ENTRADA_INVALIDA", "Diga se a conta vira administrador ou deixa de ser.");
+    const r = await mudarPapel({ uid, admin: req.body.admin, por: req.user });
+    if (r.erro) return negar(res, ...r.erro);
+    res.json({ success: true, data: r.dados });
   }),
 );
 

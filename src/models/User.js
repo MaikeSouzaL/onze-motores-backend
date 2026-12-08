@@ -50,6 +50,14 @@ const userSchema = new mongoose.Schema({
     type: new mongoose.Schema({ pedidaEm: Date, apagarEm: Date }, { _id: false }),
     default: undefined,
   },
+  /**
+   * Última vez que o painel deu ou tirou o papel de administrador desta conta: para que papel foi, quem mudou
+   * (e-mail e uid de quem estava no painel) e quando. Campo novo e opcional (pedido do dono em 08/12/2026).
+   */
+  papelMudanca: {
+    type: new mongoose.Schema({ para: { type: String, enum: ['admin', 'user'] }, por: String, porUid: String, em: Date }, { _id: false }),
+    default: undefined,
+  },
 }, {
   timestamps: true,
 });

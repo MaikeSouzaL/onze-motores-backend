@@ -1,7 +1,10 @@
-/** Um usuário: plano, cobrança, pagamentos (com devolução), motores, pedidos de ficha, uso de hoje e concessão manual de plano (ADM-04 do app). */
+/**
+ * Um usuário: plano, cobrança, pagamentos (com devolução), motores, pedidos de ficha, uso de hoje, concessão manual de plano (ADM-04 do app)
+ * e o papel de administrador (o dono dá e tira; pedido dele em 08/12/2026).
+ */
 import * as React from 'react';
-import { ClipboardList, Gift, Receipt, RotateCcw, Sparkles, Undo2 } from 'lucide-react';
-import { lerUsuario, definirAssinatura, devolverPagamento } from '@/lib/api';
+import { ClipboardList, Gift, Receipt, RotateCcw, ShieldCheck, ShieldOff, Sparkles, Undo2 } from 'lucide-react';
+import { lerUsuario, definirAssinatura, devolverPagamento, mudarPapel } from '@/lib/api';
 import { dataBR, descricaoLonga, horaBR, mensagemDeErro, nomeDoUsuario, numero, plural, quando, situacaoDoPedido, TEXTO_PEDIDO, type UsuarioLista } from '@/lib/util';
 import { tituloDoRecurso } from '@/lib/recursos';
 import { useCarregar } from '@/lib/usarDados';
@@ -59,6 +62,7 @@ export default function Usuario() {
   const uid = rota.param ?? '';
   const [aplicando, setAplicando] = React.useState(false);
   const [devolvendo, setDevolvendo] = React.useState<string | null>(null);
+  const [mudandoPapel, setMudandoPapel] = React.useState(false);
   const {
     dados: d,
     erro,
@@ -163,6 +167,38 @@ export default function Usuario() {
     }
   }
 
+  /** Dá ou tira o papel de administrador (só o dono): pede confirmação e mostra o resultado na hora. */
+  async function trocarPapel(virarAdmin: boolean) {
+    const nome = nomeDoUsuario(d.usuario);
+    const ok = await confirmar(
+      virarAdmin
+        ? {
+            titulo: `Tornar ${nome} administrador?`,
+            texto: `${nome} vai poder entrar neste painel${d.usuario.email ? ` com ${d.usuario.email}` : ''} e mexer em tudo: usuários, planos, pagamentos, motores e configurações. No app, a conta deixa de ver anúncios e de ter limites. Dá para tirar depois.`,
+            ok: 'Tornar administrador',
+            cancelar: 'Voltar',
+          }
+        : {
+            titulo: `Tirar ${nome} de administrador?`,
+            texto: `${nome} sai do painel na próxima ação e perde as funções de administração no app. A conta volta a seguir o plano dela. Dá para tornar administrador de novo depois.`,
+            ok: 'Tirar de administrador',
+            cancelar: 'Manter',
+            perigo: true,
+          },
+    );
+    if (!ok) return;
+    setMudandoPapel(true);
+    try {
+      await mudarPapel(uid, virarAdmin);
+      avisar(virarAdmin ? `${nome} agora é administrador.` : `${nome} não é mais administrador.`);
+      await carregar();
+    } catch (e) {
+      avisar(mensagemDeErro(e, 'Não foi possível mudar o papel agora. Nada foi mudado.'), { erro: true });
+    } finally {
+      setMudandoPapel(false);
+    }
+  }
+
   if (!d)
     return (
       <>
@@ -177,6 +213,28 @@ export default function Usuario() {
   const pedidos: any[] = d.pedidos ?? [];
   const pagamentos: any[] = d.pagamentos ?? [];
   const pendentes = pedidos.filter((p) => situacaoDoPedido(p.status) === 'aguardando').length;
+  // Papel de administrador: o app lê o papel do banco; com o controle ligado, o painel confere a lista de acesso.
+  // As ações acertam as duas coisas juntas, então aparecem também quando uma está diferente da outra.
+  const painel = d.acessoPainel ?? { controle: false, dono: false, estado: null };
+  const entraNoPainel = !painel.controle || painel.dono || painel.estado === 'liberado';
+  const podeMudarPapel = !!d.papel?.podeMudar;
+  const mostrarTornar = podeMudarPapel && !(d.usuario.isAdmin && entraNoPainel);
+  const mostrarTirar = podeMudarPapel && !d.papel?.eu && !painel.dono && (d.usuario.isAdmin || painel.estado === 'liberado');
+  const mudanca = d.usuario.papelMudanca;
+  const botoesPapel = (
+    <>
+      {mostrarTirar ? (
+        <Botao tipo="perigo" icone={<ShieldOff />} carregando={mudandoPapel} disabled={aplicando} onClick={() => trocarPapel(false)}>
+          Tirar de administrador
+        </Botao>
+      ) : null}
+      {mostrarTornar ? (
+        <Botao icone={<ShieldCheck />} carregando={mudandoPapel} disabled={aplicando} onClick={() => trocarPapel(true)}>
+          Tornar administrador
+        </Botao>
+      ) : null}
+    </>
+  );
 
   return (
     <div className="animate-subir">
@@ -191,15 +249,19 @@ export default function Usuario() {
         texto={d.usuario.email ?? undefined}
         acoes={
           d.usuario.isAdmin ? (
-            <Selo forte>Administrador</Selo>
+            <>
+              <Selo forte>{painel.dono ? 'Administrador principal' : 'Administrador'}</Selo>
+              {botoesPapel}
+            </>
           ) : (
             <>
               {d.situacao !== 'gratis' ? (
-                <Botao tipo="perigo" icone={<RotateCcw />} disabled={aplicando} onClick={voltarAoGratuito}>
+                <Botao tipo="perigo" icone={<RotateCcw />} disabled={aplicando || mudandoPapel} onClick={voltarAoGratuito}>
                   Voltar para o plano gratuito
                 </Botao>
               ) : null}
-              <Botao tipo="primario" icone={<Gift />} carregando={aplicando} onClick={abrirConcessao}>
+              {botoesPapel}
+              <Botao tipo="primario" icone={<Gift />} carregando={aplicando} disabled={mudandoPapel} onClick={abrirConcessao}>
                 Conceder plano
               </Botao>
             </>
@@ -213,6 +275,13 @@ export default function Usuario() {
             linhas={[
               ['Situação', descricaoLonga(u)],
               ['Papel', d.usuario.isAdmin ? 'Administrador' : 'Usuário'],
+              painel.controle ? ['Painel admin', painel.dono ? 'Entra (administrador principal)' : painel.estado === 'liberado' ? 'Entra' : 'Não entra'] : null,
+              mudanca
+                ? [
+                    'Papel mudado',
+                    `${mudanca.para === 'admin' ? 'Virou administrador' : 'Deixou de ser administrador'} em ${dataBR(mudanca.em)} às ${horaBR(mudanca.em)}${mudanca.por ? ` por ${mudanca.por}` : ''}`,
+                  ]
+                : null,
               ['Cobrança', a?.cobranca ? COBRANCA[a.cobranca] : 'Nenhuma'],
               a?.googlePlay ? ['Na Google Play', `${ESTADO_PLAY[a.googlePlay.estado] ?? a.googlePlay.estado ?? '—'}${a.googlePlay.autoRenewing === false ? ' · sem renovação automática' : ''}`] : null,
               a?.googlePlay?.productId ? ['Produto da Play', <code>{a.googlePlay.productId}</code>] : null,
@@ -297,7 +366,7 @@ export default function Usuario() {
           )}
         </Bloco>
       </Grade>
-      {d.usuario.isAdmin ? null : <Rodape>Mudar papel, bloquear acesso e abrir no Stripe ainda não existem no servidor.</Rodape>}
+      {d.usuario.isAdmin ? null : <Rodape>Bloquear acesso e abrir no Stripe ainda não existem no servidor.</Rodape>}
     </div>
   );
 }

@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import mongoose from "mongoose";
 import { buildApp } from "../src/app.js";
 import { definirFonteCertificados } from "../src/services/firebaseAuth.service.js";
-import { esquecerCache } from "../src/services/acessoPainel.service.js";
+import { esquecerCache, mudarPapel } from "../src/services/acessoPainel.service.js";
 import User from "../src/models/User.js";
 import AcessoPainel from "../src/models/AcessoPainel.js";
 import AppConfig from "../src/models/AppConfig.js";
@@ -215,6 +215,99 @@ test("pedidos desligados (padrão): outra conta só vê que o painel é da admin
   } finally {
     if (antes === undefined) delete process.env.PAINEL_PEDIDOS_DE_ACESSO;
     else process.env.PAINEL_PEDIDOS_DE_ACESSO = antes;
+    esquecerCache();
+  }
+});
+
+test("dono dá e tira o papel de administrador pela página do usuário; o app e o painel mudam juntos", async () => {
+  await User.create([
+    { uid: "bia", email: "Bia@T.com", name: "Bia" },
+    { uid: "equipe", email: "equipe@t.com", name: "Equipe" },
+  ]);
+  // Conta antiga sem e-mail (o modelo de hoje exige e-mail; grava direto no banco).
+  await User.collection.insertOne({ uid: "sem-email", name: "Sem e-mail", role: "user" });
+  const papel = (uid, corpo, token = dono()) => api("POST", `/api/painel/usuarios/${uid}/papel`, { token, corpo });
+
+  assert.equal((await api("POST", "/api/painel/usuarios/bia/papel", { corpo: { admin: true } })).status, 401);
+  assert.equal((await papel("bia", { admin: true }, fb("bia"))).json.codigo, "SEM_PERMISSAO");
+  // Quem o dono liberou entra no painel, mas não dá nem tira admin (só o dono decide quem entra).
+  assert.equal((await api("POST", "/api/painel/acessos", { token: dono(), corpo: { email: "equipe@t.com" } })).status, 200);
+  const daEquipe = await papel("bia", { admin: true }, fb("equipe"));
+  assert.equal(daEquipe.status, 403);
+  assert.equal(daEquipe.json.codigo, "SO_DONO");
+  assert.equal((await papel("bia", { admin: "sim" })).json.codigo, "ENTRADA_INVALIDA");
+  assert.equal((await papel("ninguem", { admin: true })).status, 404);
+  assert.equal((await papel("sem-email", { admin: true })).json.codigo, "SEM_EMAIL");
+  assert.equal((await User.findOne({ uid: "bia" }).lean()).role, "user");
+
+  // Dar: o banco (o app lê dele) e a lista do painel (o servidor confere ela) mudam juntos, com quem mudou e quando.
+  const deu = await papel("bia", { admin: true });
+  assert.equal(deu.status, 200);
+  assert.equal(deu.json.data.isAdmin, true);
+  assert.equal(deu.json.data.acessoPainel.estado, "liberado");
+  const bia = await User.findOne({ uid: "bia" }).lean();
+  assert.equal(bia.role, "admin");
+  assert.equal(bia.papelMudanca.para, "admin");
+  assert.equal(bia.papelMudanca.por, "dono@t.com");
+  assert.equal(bia.papelMudanca.porUid, "dono");
+  assert.ok(bia.papelMudanca.em);
+  assert.equal((await AcessoPainel.findOne({ email: "bia@t.com" }).lean()).decididoPor, "dono@t.com");
+  assert.equal((await api("GET", "/api/admin/users", { token: fb("bia", { email: "Bia@T.com" }) })).status, 200);
+  const pagina = await api("GET", "/api/v2/admin/painel/usuarios/bia", { token: dono() });
+  assert.equal(pagina.json.data.usuario.isAdmin, true);
+  assert.equal(pagina.json.data.usuario.papelMudanca.por, "dono@t.com");
+  assert.deepEqual(pagina.json.data.acessoPainel, { controle: true, dono: false, estado: "liberado" });
+  assert.deepEqual(pagina.json.data.papel, { podeMudar: true, eu: false });
+  assert.equal((await api("GET", "/api/v2/admin/painel/usuarios/bia", { token: fb("equipe") })).json.data.papel.podeMudar, false);
+
+  // Ninguém tira o próprio papel; o administrador principal (e-mail no .env) não sai pelo painel.
+  assert.equal((await papel("dono", { admin: false })).json.codigo, "PROPRIO_PAPEL");
+  const antes = process.env.PAINEL_DONO_EMAIL;
+  try {
+    process.env.PAINEL_DONO_EMAIL = "Dono@T.com, bia@t.com";
+    const principal = await papel("bia", { admin: false });
+    assert.equal(principal.status, 400);
+    assert.equal(principal.json.codigo, "E_DONO");
+  } finally {
+    process.env.PAINEL_DONO_EMAIL = antes;
+    esquecerCache();
+  }
+
+  // Tirar: volta a usuário no banco, o e-mail fica recusado na lista e as rotas de admin fecham na hora.
+  const tirou = await papel("bia", { admin: false });
+  assert.equal(tirou.status, 200);
+  assert.equal(tirou.json.data.isAdmin, false);
+  assert.equal(tirou.json.data.acessoPainel.estado, "recusado");
+  const depois = await User.findOne({ uid: "bia" }).lean();
+  assert.equal(depois.role, "user");
+  assert.equal(depois.papelMudanca.para, "user");
+  assert.equal((await api("GET", "/api/admin/users", { token: fb("bia", { email: "Bia@T.com" }) })).status, 403);
+  // Dar de novo libera o mesmo e-mail outra vez.
+  assert.equal((await papel("bia", { admin: true })).json.data.acessoPainel.estado, "liberado");
+  assert.equal((await api("GET", "/api/admin/users", { token: fb("bia", { email: "Bia@T.com" }) })).status, 200);
+});
+
+test("sem o controle do painel (máquina de desenvolvimento) qualquer admin muda o papel, e o último admin não sai", async () => {
+  const antes = process.env.PAINEL_DONO_EMAIL;
+  try {
+    process.env.PAINEL_DONO_EMAIL = "";
+    esquecerCache();
+    await User.create({ uid: "caio", email: "caio@t.com", name: "Caio" });
+    const r = await api("POST", "/api/painel/usuarios/caio/papel", { token: fb("velho"), corpo: { admin: true } });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.data.acessoPainel.controle, false);
+    assert.equal(await AcessoPainel.countDocuments({ email: "caio@t.com" }), 0);
+    assert.equal((await User.findOne({ uid: "caio" }).lean()).role, "admin");
+    assert.equal((await api("POST", "/api/painel/usuarios/caio/papel", { token: fb("velho"), corpo: { admin: false } })).status, 200);
+
+    const admins = await User.find({ role: "admin" }).select("uid").lean();
+    await User.updateMany({ role: "admin", uid: { $ne: "velho" } }, { $set: { role: "user" } });
+    const ultimo = await mudarPapel({ uid: "velho", admin: false, por: { uid: "outra-conta", email: "outra@t.com", emailVerificado: true } });
+    assert.equal(ultimo.erro?.[1], "ULTIMO_ADMIN");
+    assert.equal((await User.findOne({ uid: "velho" }).lean()).role, "admin");
+    await User.updateMany({ uid: { $in: admins.map((a) => a.uid) } }, { $set: { role: "admin" } });
+  } finally {
+    process.env.PAINEL_DONO_EMAIL = antes;
     esquecerCache();
   }
 });

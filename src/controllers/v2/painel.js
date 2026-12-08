@@ -28,6 +28,7 @@ import { regexContem, inteiroLimitado } from "../../utils/seguranca.js";
 import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
 import { lerFiltros as lerFiltrosAcervo, montarFiltroAcervo, ordenacaoAcervo } from "./acervo.js";
 import { admobConfigurado, concluirAutorizacao, desconectarAdmob, lerState, resumoAdmob, urlDeAutorizacao } from "../../services/admob.service.js";
+import { acessoDaConta, controleLigado, ehDono } from "../../services/acessoPainel.service.js";
 
 const FUSO = "America/Sao_Paulo";
 const DIAS = 30;
@@ -280,16 +281,17 @@ export async function obterMotorPainel(req, res) {
 export async function usuarioPainel(req, res) {
   const uid = String(req.params.uid || "");
   if (!uid || uid.length > 128) return erro(res, 400, "ENTRADA_INVALIDA", "Usuário inválido.");
-  const user = await User.findOne({ uid }).select("uid name email photoUrl role active createdAt aceiteTermos").lean();
+  const user = await User.findOne({ uid }).select("uid name email photoUrl role active createdAt aceiteTermos papelMudanca").lean();
   if (!user) return erro(res, 404, "USUARIO_NAO_ENCONTRADO", "Usuário não encontrado.");
   const hoje = diaDeHoje();
-  const [sub, motores, pedidos, usos, premiados, recibos] = await Promise.all([
+  const [sub, motores, pedidos, usos, premiados, recibos, acessoPainel] = await Promise.all([
     Subscription.findOne({ uid }).lean(),
     Motor.countDocuments({ uid }),
     EsquemaPedido.find({ uid }).sort({ createdAt: -1 }).limit(100).lean(),
     UsoDiario.find({ uid, dia: hoje }).select("recurso total").lean(),
     RecompensaAnuncio.countDocuments({ uid, dia: hoje }),
     PaymentReceipt.find({ uid }).sort({ paymentDate: -1 }).limit(24).lean(),
+    acessoDaConta(user.email),
   ]);
   const admin = user.role === "admin";
   return res.status(200).json({
@@ -304,7 +306,12 @@ export async function usuarioPainel(req, res) {
         active: user.active !== false,
         createdAt: user.createdAt,
         aceiteTermos: user.aceiteTermos ?? null,
+        papelMudanca: user.papelMudanca?.em ? { para: user.papelMudanca.para, por: user.papelMudanca.por ?? null, em: user.papelMudanca.em } : null,
       },
+      // Papel de administrador: como a conta está no painel e se quem está vendo pode dar ou tirar (só o dono, com o
+      // controle ligado; ninguém tira o próprio papel).
+      acessoPainel,
+      papel: { podeMudar: !controleLigado() || ehDono(req.user), eu: uid === req.user?.uid },
       assinatura: sub
         ? {
             status: sub.status,

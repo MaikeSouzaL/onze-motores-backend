@@ -11,6 +11,7 @@
  * Fora de produção e sem dono (testes antigos, máquina de desenvolvimento) vale o User.role, como antes.
  */
 import AcessoPainel from "../models/AcessoPainel.js";
+import User from "../models/User.js";
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_PENDENTES = 200;
@@ -145,4 +146,55 @@ export async function apagarAcesso(id) {
   const r = await AcessoPainel.deleteOne({ _id: id });
   esquecerCache();
   return r.deletedCount > 0;
+}
+
+/**
+ * Como a conta está no painel, para a página do usuário: controle ligado, se é o administrador principal (e-mail no
+ * .env) e o estado do e-mail na lista de acesso (liberado, recusado, pendente ou null).
+ */
+export async function acessoDaConta(email) {
+  const e = normalizarEmail(email);
+  const doc = e ? await AcessoPainel.findOne({ email: e }).select("estado decididoEm decididoPor").lean() : null;
+  return { controle: controleLigado(), dono: !!e && donosDoPainel().includes(e), estado: doc?.estado ?? null };
+}
+
+/**
+ * Dar ou tirar o papel de administrador de uma conta (pedido do dono em 08/12/2026). Mexe nas duas coisas que fazem
+ * alguém ser admin: o User.role (o app lê dele: sem anúncio, sem limite, área de administração) e, com o controle
+ * ligado, a lista de acesso do painel (o servidor confere ela em cada chamada). Grava em User.papelMudanca quem
+ * mudou e quando; na lista, o decididoPor e o decididoEm.
+ *
+ * Travas: ninguém tira o próprio papel, o administrador principal (e-mail no .env) não sai pelo painel e o último
+ * administrador não sai. Devolve { dados } ou { erro: [status, codigo, mensagem] }.
+ */
+export async function mudarPapel({ uid, admin, por }) {
+  const user = await User.findOne({ uid }).select("uid email role").lean();
+  if (!user) return { erro: [404, "USUARIO_NAO_ENCONTRADO", "Usuário não encontrado."] };
+  const email = normalizarEmail(user.email);
+  const controle = controleLigado();
+  const donos = donosDoPainel();
+  const agora = new Date();
+  const quem = emailConfirmado(por) ?? normalizarEmail(por?.email) ?? null;
+
+  if (admin) {
+    if (controle && !email) return { erro: [400, "SEM_EMAIL", "Esta conta não tem e-mail. O painel libera o administrador pelo e-mail da conta Google."] };
+    if (controle && !donos.includes(email)) await liberarEmail(email, quem);
+  } else {
+    if (uid === por?.uid || (email && email === emailConfirmado(por))) return { erro: [400, "PROPRIO_PAPEL", "Você não pode tirar o seu próprio papel de administrador."] };
+    if (controle && email && donos.includes(email)) {
+      return { erro: [400, "E_DONO", "Esta é a conta do administrador principal, definida no servidor. O papel dela não sai pelo painel."] };
+    }
+    const restantes = controle
+      ? donos.length + (await AcessoPainel.countDocuments({ estado: "liberado", ...(email ? { email: { $ne: email } } : {}) }))
+      : await User.countDocuments({ role: "admin", uid: { $ne: uid } });
+    if (restantes < 1) return { erro: [400, "ULTIMO_ADMIN", "Esta é a última conta de administrador. Torne outra pessoa administrador antes."] };
+    if (controle && email) {
+      await AcessoPainel.updateOne({ email, estado: "liberado" }, { $set: { estado: "recusado", decididoEm: agora, decididoPor: quem } });
+      esquecerCache();
+    }
+  }
+
+  const papel = admin ? "admin" : "user";
+  await User.updateOne({ uid }, { $set: { role: papel, papelMudanca: { para: papel, por: quem, porUid: por?.uid ?? null, em: agora } } });
+  return { dados: { uid, isAdmin: admin, papelMudanca: { para: papel, por: quem, em: agora }, acessoPainel: await acessoDaConta(email) } };
 }
