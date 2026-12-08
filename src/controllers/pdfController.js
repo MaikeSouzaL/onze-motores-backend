@@ -54,6 +54,10 @@ export const savePDF = async (req, res) => {
       } else if (cat.includes('garantia')) {
         allowed = config.canGenerateGarantia;
         permissaoChave = 'garantia';
+      } else if (cat === 'termo') {
+        // Termo de entrada e de saída: vêm com Receber motor e Registrar retirada, sem o plano pago de PDF
+        // (decisão do dono em 08/12/2026).
+        allowed = true;
       } else {
         // Fallback genérico
         allowed = config.canGeneratePDF;

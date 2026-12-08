@@ -38,7 +38,8 @@ function chavePermissao(finalidade, ctx) {
     const fotos = finalidade !== "motor-pdf" && (ctx.admin || ctx.usaPago || ctx.recursos?.fotosMotor?.modo !== "pago");
     return ctx.permissoes.cadastrarMotores || ctx.permissoes.editarMotores || fotos ? null : "editarMotores";
   }
-  if (finalidade === "documento") return "gerarPdf";
+  // Termo de entrada e de saída: sem o plano pago de PDF desde 08/12/2026 (decisão do dono); os outros documentos pedem.
+  if (finalidade === "documento") return ["entrada", "saida"].includes(ctx.tipoDocumento) ? null : "gerarPdf";
   return null; // logo, assinatura, cliente-foto: sem regra
 }
 
@@ -54,7 +55,7 @@ export async function enviarArquivo(req, res) {
 
   const { finalidade, mime } = valor;
   const ctx = req.ctx;
-  const chave = chavePermissao(finalidade, ctx);
+  const chave = chavePermissao(finalidade, { ...ctx, tipoDocumento: valor.tipoDocumento });
   if (chave && negarSemPermissao(res, ctx, chave)) return;
   if (finalidade === "motor-pdf" && mime !== "application/pdf") {
     return erro(res, 400, "MIME_INVALIDO", "motor-pdf aceita apenas application/pdf.");

@@ -86,6 +86,8 @@ export const arquivoSchema = Joi.object({
   finalidade: Joi.string()
     .valid("motor-placa", "motor-foto", "motor-pdf", "cliente-foto", "logo", "assinatura", "documento")
     .required(),
+  // Tipo do documento (só com finalidade "documento"): o termo de entrada e o de saída não pedem o plano pago de PDF.
+  tipoDocumento: Joi.string().valid("entrada", "saida", "orcamento", "recibo", "laudo", "garantia").optional(),
 });
 
 /** Valida; retorna { valor } ou { erro } (mensagem pt-BR com os campos). */

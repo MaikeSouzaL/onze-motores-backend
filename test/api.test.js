@@ -1041,3 +1041,36 @@ test("JSON malformado: 400 registrado como WARN com método e caminho, sem conso
   assert.equal(warn[1].path, "/api/health");
   assert.equal(warn[1].method, "POST");
 });
+
+test("termo de entrada e de saída: a conta grátis cria e envia sem o plano pago de PDF (decisão do dono, 08/12/2026)", async () => {
+  const antes = (await AppConfig.findOne({ key: "settings" }).lean())?.freeTier?.canGeneratePDF;
+  await AppConfig.updateOne({ key: "settings" }, { $set: { "freeTier.canGeneratePDF": false } });
+  const pdf = Buffer.from("%PDF-1.4\n" + "x".repeat(200)).toString("base64");
+  let n = 0;
+  definirProvedorArmazenamento({ disponivel: () => true, enviar: async () => ({ id: `termo${++n}abcdef` }), apagar: async () => undefined });
+  try {
+    const t = fb("termo-gratis", "termo-gratis@t.com");
+    await User.updateOne({ uid: "termo-gratis" }, { $set: { email: "termo-gratis@t.com" } }, { upsert: true });
+    // Receber motor (cria o reparo com o termo de entrada): passa sem "gerar PDF".
+    const reparo = { uid: "termo-gratis", nomeCliente: "Cliente", telefoneCliente: "69999990000", nomeMotor: "WEG 1 cv", defeitoEncontrado: "queimado", dataRetirada: new Date().toISOString() };
+    assert.equal((await api("POST", "/api/termos", { token: t, corpo: reparo })).status, 201);
+    // O PDF do termo sobe e é registrado; os outros documentos continuam pedindo o plano.
+    const up = (tipoDocumento) => api("POST", "/api/v2/arquivos", { token: t, corpo: { base64: pdf, mime: "application/pdf", nome: "termo.pdf", finalidade: "documento", tipoDocumento } });
+    assert.equal((await up("entrada")).status, 201);
+    assert.equal((await up("saida")).status, 201);
+    const orc = await up("orcamento");
+    assert.deepEqual([orc.status, orc.json.permissao], [403, "gerarPdf"]);
+    const semTipo = await up(undefined);
+    assert.deepEqual([semTipo.status, semTipo.json.permissao], [403, "gerarPdf"]);
+    const termo = await api("POST", "/api/pdfs", { token: t, corpo: { uid: "termo-gratis", category: "termo", clientName: "c", fileName: "f.pdf", fileUrl: "https://x" } });
+    assert.equal(termo.status, 201);
+    const ficha = await api("POST", "/api/pdfs", { token: t, corpo: { uid: "termo-gratis", category: "ficha", clientName: "c", fileName: "f.pdf", fileUrl: "https://x" } });
+    assert.deepEqual([ficha.status, ficha.json.permissao], [403, "gerarPdf"]);
+    // Se o admin tornar "Receber motor" pago, o termo de entrada para junto.
+    await AppConfig.updateOne({ key: "settings" }, { $set: { "freeFeatures.receberMotor": { mode: "pago" } } });
+    const pago = await api("POST", "/api/termos", { token: t, corpo: reparo });
+    assert.deepEqual([pago.status, pago.json.codigo, pago.json.recurso], [403, "RECURSO_PAGO", "receberMotor"]);
+  } finally {
+    await AppConfig.updateOne({ key: "settings" }, antes === undefined ? { $unset: { "freeTier.canGeneratePDF": 1, freeFeatures: 1 } } : { $set: { "freeTier.canGeneratePDF": antes }, $unset: { freeFeatures: 1 } });
+  }
+});

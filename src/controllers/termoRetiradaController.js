@@ -1,5 +1,5 @@
 import TermoRetirada from "../models/TermoRetirada.js";
-import { getUserPermissions } from "../utils/permissionUtils.js";
+import { obterContexto, negarRecursoPago } from "../services/plano.service.js";
 import {
   deleteDriveFile,
   uploadImageBase64AsPublicFile,
@@ -30,16 +30,12 @@ export const createTermo = async (req, res) => {
         .json({ success: false, message: "UID é obrigatório" });
     }
 
-    // Checagem simples de permissão: precisa poder gerar PDF (mesma regra do app)
-    const { isAdmin, config } = await getUserPermissions(data.uid);
-    if (!isAdmin && config && config.canGeneratePDF === false) {
+    // Receber motor traz o termo de entrada. Desde 08/12/2026 (decisão do dono) o termo não pede o plano pago
+    // de PDF: vale a regra de "Receber motor" (livre ou por dia; bloqueia só se o admin a tornar paga).
+    const ctxPlano = await obterContexto(data.uid);
+    if (negarRecursoPago(res, ctxPlano, "receberMotor")) {
       console.warn("[TERMO] createTermo blocked by plan", { uid: data.uid });
-      return res.status(403).json({
-        success: false,
-        codigo: "PLANO_SEM_PERMISSAO",
-        permissao: "gerarPdf",
-        message: "Seu plano não permite criar termos.",
-      });
+      return;
     }
 
     // Idempotência (evita duplicar ao compartilhar/salvar/gerar): se vier idempotencyKey, fazemos upsert
