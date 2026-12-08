@@ -46,6 +46,11 @@ export const saveEmpresa = async (req, res) => {
       data: empresa,
     });
   } catch (error) {
+    // Dado recusado pelo modelo (ex.: foto do carimbo que não é imagem) é erro de quem enviou, não do servidor.
+    if (error.name === 'ValidationError') {
+      const primeira = Object.values(error.errors ?? {})[0];
+      return res.status(400).json({ success: false, message: primeira?.message || 'Dados da empresa inválidos.' });
+    }
     res.status(500).json({ success: false, message: error.message });
   }
 };

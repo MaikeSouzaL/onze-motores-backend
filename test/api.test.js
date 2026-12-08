@@ -1074,3 +1074,36 @@ test("termo de entrada e de saída: a conta grátis cria e envia sem o plano pag
     await AppConfig.updateOne({ key: "settings" }, antes === undefined ? { $unset: { "freeTier.canGeneratePDF": 1, freeFeatures: 1 } } : { $set: { "freeTier.canGeneratePDF": antes }, $unset: { freeFeatures: 1 } });
   }
 });
+
+// Carimbo da empresa nos PDFs do app (08/12/2026): a foto recortada e a escolha de carimbar à mão ficam na empresa.
+test("empresa guarda a foto do carimbo e a escolha de carimbar à mão; recusa o que não é imagem", async () => {
+  const { default: Empresa } = await import("../src/models/Empresa.js");
+  modo("transicao");
+  const t = fb("alice", "alice@t.com");
+  const foto = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD=";
+  try {
+    let r = await api("POST", "/api/empresas", { token: t, corpo: { uid: "alice", nomeFantasia: "Oficina da Alice", carimbo: foto, carimboPdf: "a-mao" } });
+    assert.equal(r.status, 200);
+    r = await api("GET", "/api/empresas/alice", { token: t });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.data.carimbo, foto);
+    assert.equal(r.json.data.carimboPdf, "a-mao");
+    // Tirar a foto e voltar a sair carimbado.
+    r = await api("POST", "/api/empresas", { token: t, corpo: { uid: "alice", carimbo: "", carimboPdf: "" } });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.data.carimbo, "");
+    assert.equal(r.json.data.carimboPdf, "");
+    for (const corpo of [
+      { carimbo: "javascript:alert(1)" },
+      { carimbo: "https://exemplo.com/carimbo.png" },
+      { carimbo: `data:image/png;base64,${"A".repeat(400001)}` },
+      { carimboPdf: "talvez" },
+    ]) {
+      r = await api("POST", "/api/empresas", { token: t, corpo: { uid: "alice", ...corpo } });
+      assert.equal(r.status, 400, JSON.stringify(corpo).slice(0, 60));
+    }
+    assert.equal((await Empresa.findOne({ uid: "alice" }).lean()).nomeFantasia, "Oficina da Alice");
+  } finally {
+    await Empresa.deleteMany({ uid: "alice" });
+  }
+});
