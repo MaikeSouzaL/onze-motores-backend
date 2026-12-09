@@ -6,9 +6,12 @@ import {
   leituraTerminou,
   linkNoTempo,
   listaDeDuvidas,
+  listaEmFrase,
   LIMITE_VIDEO_BYTES,
   mensagemAoComecar,
+  mensagemAoEscolher,
   porcentagemDaLeitura,
+  resumoDoParecido,
   rotuloDaFonte,
   rotuloDaFoto,
   rotuloDoCampo,
@@ -86,9 +89,11 @@ describe('rótulos e estados', () => {
     expect(rotuloDaFonte('imagem')).toBe('visto na imagem');
     expect(rotuloDaFonte('outra')).toBe('visto no vídeo');
   });
-  it('só pronto e erro são finais', () => {
+  it('pronto, erro, esperando a escolha e deixada como estava param a tela', () => {
     expect(leituraTerminou('pronto')).toBe(true);
     expect(leituraTerminou('erro')).toBe(true);
+    expect(leituraTerminou('escolher')).toBe(true);
+    expect(leituraTerminou('cancelado')).toBe(true);
     for (const e of ['na-fila', 'baixando', 'cortando', 'transcrevendo', 'entendendo', 'cadastrando']) expect(leituraTerminou(e)).toBe(false);
   });
   it('nomes de campo e dúvidas', () => {
@@ -125,5 +130,19 @@ describe('arquivo e erros', () => {
     expect(mensagemAoComecar({ status: 415 })).toMatch(/não é um vídeo/);
     expect(mensagemAoComecar({ semRede: true })).toMatch(/Sem conexão/);
     expect(mensagemAoComecar({ status: 403, codigo: 'LIMITE_DIARIO', message: 'Acabou por hoje.' })).toBe('Acabou por hoje.');
+  });
+});
+
+describe('motor parecido', () => {
+  it('resumo numa linha, o que é igual em uma frase e os erros da escolha', () => {
+    expect(resumoDoParecido({ marca: 'WEG', potencia: '1 cv', rotacao: '1740 rpm', canal: '36', fase: 'Trifásico' })).toBe('WEG · 1 cv · 1740 rpm · 36 ranhuras · Trifásico');
+    expect(resumoDoParecido({})).toBe('Motor sem dados');
+    expect(resumoDoParecido(undefined)).toBe('Motor sem dados');
+    expect(listaEmFrase(['potência', 'ranhuras', 'marca'])).toBe('potência, ranhuras e marca');
+    expect(listaEmFrase(['potência'])).toBe('potência');
+    expect(listaEmFrase([])).toBe('');
+    expect(mensagemAoEscolher({ status: 409, codigo: 'MOTOR_SUMIU' })).toBe('O motor que você já tinha foi apagado. Cadastre este como um motor novo.');
+    expect(mensagemAoEscolher({ semRede: true })).toBe('Sem conexão com o servidor. Confira a internet e tente de novo.');
+    expect(mensagemAoEscolher({ status: 500, message: 'x' })).toBe('Não deu para salvar a escolha agora. Tente de novo.');
   });
 });

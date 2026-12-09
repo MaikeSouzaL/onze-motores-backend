@@ -6,6 +6,11 @@
  *  POST /api/v2/motores/ler-video/arquivo  corpo = o arquivo de vídeo cru (Content-Type video/*), até 1 GB
  *  GET  /api/v2/motores/ler-video/:id      a leitura (estado, etapas, transcrição, evidências, fotos, motorId)
  *  GET  /api/v2/motores/ler-video          as 20 últimas leituras desta conta (resumo)
+ *  POST /api/v2/motores/ler-video/:id/escolha  { acao: 'atualizar' | 'novo' | 'cancelar' }  a conta já tinha um motor
+ *       parecido: atualizar o que já tem, cadastrar outro ou deixar como está
+ *
+ * O link do YouTube que já está num motor da conta dá 409, a não ser com { deNovo: true }: aí o vídeo é lido de novo
+ * e, no fim, a pessoa escolhe se atualiza esse motor ou cadastra outro.
  *
  * Regras: precisa poder cadastrar motores e ter vaga no plano; a função "Cadastro por vídeo" (motorPorVideo) segue o
  * que o admin escolheu em Funções do plano pago. O acesso do dia é contado ao começar e devolvido se a leitura falhar.
@@ -21,8 +26,9 @@ import Motor from '../../models/Motor.js';
 import { diaDeHoje } from '../../constants/recursos.js';
 import { negarSemPermissao, negarLimiteMotores, negarRecursoPago } from '../../services/plano.service.js';
 import { videoIaLigada } from '../../services/leituraVideo.service.js';
-import { RECURSO_VIDEO, enfileirarLeitura, limiteDeBytes, pastaDeTrabalho } from '../../services/cadastroPorVideo.service.js';
-import { ESTADOS_ATIVOS, etapasDaLeitura, idDoYoutube, progressoDaLeitura, textoDaEtapa } from '../../utils/leituraVideo.js';
+import { ErroVideo } from '../../services/videoFerramentas.service.js';
+import { RECURSO_VIDEO, enfileirarLeitura, limiteDeBytes, pastaDeTrabalho, resolverEscolha } from '../../services/cadastroPorVideo.service.js';
+import { ESTADOS_ATIVOS, etapasDaLeitura, idDoYoutube, progressoDaLeitura, rotuloDoCampoDoMotor, textoDaEtapa } from '../../utils/leituraVideo.js';
 import { contarUsoDoDia } from './uso.js';
 
 const MAX_EM_ANDAMENTO = 3;
@@ -57,6 +63,8 @@ export function leituraPublica(l, { completa = true } = {}) {
     fotos: (o.fotos ?? []).map((f) => ({ url: f.url, tempo: f.tempo, tipo: f.tipo })),
     ...(o.motorId ? { motorId: String(o.motorId) } : {}),
     ...(o.jaExistia ? { jaExistia: true } : {}),
+    ...(o.estado === 'escolher' && o.parecido?.motorId ? { parecido: parecidoPublico(o.parecido) } : {}),
+    ...(o.escolha ? { escolha: o.escolha } : {}),
     criadoEm: o.createdAt,
     ...(o.terminadoEm ? { terminadoEm: o.terminadoEm } : {}),
   };
@@ -67,6 +75,18 @@ export function leituraPublica(l, { completa = true } = {}) {
     textosNaTela: (o.textosNaTela ?? []).map((t) => ({ tempo: t.tempo, texto: t.texto })),
     cenas: (o.cenas ?? []).map((c) => ({ tempo: c.tempo, descricao: c.descricao })),
     evidencias: (o.evidencias ?? []).map((e) => ({ campo: e.campo, tempo: e.tempo, fonte: e.fonte, trecho: e.trecho })),
+  };
+}
+
+/** O motor parecido como as telas veem: o resumo dele, o que é igual e o que muda se atualizar. */
+function parecidoPublico(p) {
+  return {
+    motorId: String(p.motorId),
+    mesmoVideo: !!p.mesmoVideo,
+    iguais: (p.iguais ?? []).map(rotuloDoCampoDoMotor),
+    resumo: Object.fromEntries(Object.entries(p.resumo ?? {}).filter(([, v]) => typeof v === 'string' && v)),
+    ...(p.foto ? { foto: p.foto } : {}),
+    mudancas: (p.mudancas ?? []).map((m) => ({ campo: m.campo, rotulo: rotuloDoCampoDoMotor(m.campo), antes: m.antes ?? '', depois: m.depois ?? '' })),
   };
 }
 
@@ -115,10 +135,13 @@ export async function lerVideoDoYoutube(req, res) {
   if (!antes) return;
   const uid = req.user.uid;
 
-  const motor = await Motor.findOne({ uid, videoUrl: new RegExp(videoId.replace(/-/g, '\\-')) })
-    .select('_id')
-    .lean();
-  if (motor) return erro(res, 409, 'VIDEO_JA_CADASTRADO', 'Você já tem um motor cadastrado com este vídeo.', { motorId: String(motor._id) });
+  // O mesmo vídeo de novo: avisa, a não ser que a pessoa peça para ler de novo (no fim ela escolhe atualizar ou duplicar).
+  if (req.body?.deNovo !== true) {
+    const motor = await Motor.findOne({ uid, videoUrl: new RegExp(videoId.replace(/-/g, '\\-')) })
+      .select('_id')
+      .lean();
+    if (motor) return erro(res, 409, 'VIDEO_JA_CADASTRADO', 'Você já tem um motor cadastrado com este vídeo.', { motorId: String(motor._id) });
+  }
   const andando = await LeituraVideo.findOne({ uid, videoId, estado: { $in: ESTADOS_ATIVOS } });
   if (andando) return res.status(200).json({ success: true, leitura: leituraPublica(andando), jaEmAndamento: true });
 
@@ -236,6 +259,53 @@ export async function obterLeituraVideo(req, res) {
   const dono = l && l.uid === req.user.uid;
   const pode = l && (dono || req.ctx?.admin || (l.motorId && l.estado === 'pronto' && req.ctx?.permissoes?.verMotores !== false));
   if (!pode) return erro(res, 404, 'NAO_ENCONTRADA', 'Leitura não encontrada.');
+  return res.status(200).json({ success: true, leitura: leituraPublica(l) });
+}
+
+const ACOES = ['atualizar', 'novo', 'cancelar'];
+const ERRO_DA_ESCOLHA = {
+  'motor-sumiu': [409, 'MOTOR_SUMIU'],
+  'limite-motores': [403, 'LIMITE_MOTORES'],
+  'sem-motor': [422, 'SEM_MOTOR'],
+};
+
+/** POST /api/v2/motores/ler-video/:id/escolha  { acao } (só quem mandou o vídeo) */
+export async function escolherNaLeituraVideo(req, res) {
+  const id = String(req.params.id || '');
+  const acao = req.body?.acao;
+  if (!ACOES.includes(acao)) return erro(res, 400, 'ACAO_INVALIDA', 'Escolha atualizar, novo ou cancelar.');
+  if (!idValido(id)) return erro(res, 404, 'NAO_ENCONTRADA', 'Leitura não encontrada.');
+  const uid = req.user.uid;
+  const existe = await LeituraVideo.findOne({ _id: id, uid }).select('_id estado').lean();
+  if (!existe) return erro(res, 404, 'NAO_ENCONTRADA', 'Leitura não encontrada.');
+
+  const ctx = req.ctx;
+  let limiteMotores;
+  if (acao === 'atualizar' && negarSemPermissao(res, ctx, 'editarMotores')) return;
+  if (acao === 'novo') {
+    if (negarSemPermissao(res, ctx, 'cadastrarMotores')) return;
+    const atuais = await Motor.countDocuments({ uid });
+    ctx.limites.motores.usados = atuais;
+    ctx.limites.motores.podeAdicionar = ctx.limites.motores.maximo === null || atuais < ctx.limites.motores.maximo;
+    if (negarLimiteMotores(res, ctx)) return;
+    limiteMotores = ctx.admin ? null : (ctx.limites.motores.maximo ?? null);
+  }
+
+  // Marca de uma vez: dois toques seguidos não atualizam nem cadastram duas vezes.
+  const l = await LeituraVideo.findOneAndUpdate({ _id: id, uid, estado: 'escolher' }, { $set: { estado: 'cadastrando', etapaDesde: new Date() } }, { new: true });
+  if (!l) {
+    const agora = await LeituraVideo.findById(id).lean();
+    return erro(res, 409, 'JA_ESCOLHIDO', 'Esta leitura não está esperando uma escolha.', { leitura: leituraPublica(agora) });
+  }
+  try {
+    await resolverEscolha(l, acao, { limiteMotores });
+  } catch (e) {
+    if (e instanceof ErroVideo && ERRO_DA_ESCOLHA[e.codigo]) {
+      const [status, codigo] = ERRO_DA_ESCOLHA[e.codigo];
+      return erro(res, status, codigo, e.message);
+    }
+    throw e;
+  }
   return res.status(200).json({ success: true, leitura: leituraPublica(l) });
 }
 

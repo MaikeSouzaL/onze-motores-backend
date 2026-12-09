@@ -22,8 +22,11 @@ import {
   escolherFotos,
   etapasDaLeitura,
   idDoYoutube,
+  juntarDadosDasImagens,
   leituraDoVideo,
   linkNoTempo,
+  motorParecido,
+  mudancasDoMotor,
   observacaoDoVideo,
   progressoDaLeitura,
   segundos,
@@ -45,7 +48,7 @@ import { criarEmissor } from './_suporte/firebase.js';
 const BANCO = 'onze-motores-test-video';
 const PASTA = process.env.VIDEO_IA_PASTA;
 let servidor;
-// Faz as vezes do site de imagens do YouTube: só o vídeo bbbbbbbbbbb tem imagens (a miniatura, a 1 em 1280 px e a 2
+// Faz as vezes do site de imagens do YouTube: só os vídeos bbbbbbbbbbb e kkkkkkkkkkk têm imagens (a miniatura, a 1 em 1280 px e a 2
 // só em 480 px; a 3 não existe).
 let miniaturas;
 const jpegFalso = (byte) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(6000, byte)]);
@@ -80,6 +83,7 @@ const pedirLink = (uid, url) => api('POST', '/api/v2/motores/ler-video', { token
 const enviar = (uid, cru, tipo = 'video/mp4', nome = 'Motor WEG.mp4') =>
   api('POST', '/api/v2/motores/ler-video/arquivo', { token: fb(uid), cru, tipo, cabecalhos: { 'X-Nome-Arquivo': encodeURIComponent(nome) } });
 const verLeitura = (uid, id) => api('GET', `/api/v2/motores/ler-video/${id}`, { token: fb(uid) });
+const escolher = (uid, id, acao) => api('POST', `/api/v2/motores/ler-video/${id}/escolha`, { token: fb(uid), corpo: { acao } });
 
 /** [largura, altura] de um JPEG (marcador SOF). */
 function tamanhoDoJpeg(b) {
@@ -122,6 +126,7 @@ const padrao = () => ({
   transcricao: async () => JSON.stringify(TRANSCRICAO),
   motor: async () => '```json\n' + JSON.stringify(MOTOR) + '\n```',
   link: async () => JSON.stringify({ ...MOTOR, ...TRANSCRICAO, fotosMotor: [], fotosPlaca: [] }),
+  dados: async () => JSON.stringify({ motor: {} }),
 });
 
 before(async () => {
@@ -145,7 +150,7 @@ before(async () => {
   base = `http://127.0.0.1:${servidor.address().port}`;
   miniaturas = await new Promise((ok) => {
     const s = http.createServer((req, res) => {
-      const nome = req.url.startsWith('/vi/bbbbbbbbbbb/') ? req.url.slice('/vi/bbbbbbbbbbb/'.length) : '';
+      const nome = (req.url.match(/^\/vi\/(?:bbbbbbbbbbb|kkkkkkkkkkk)\/(.+)$/) ?? [])[1] ?? '';
       if (IMAGENS_DO_YOUTUBE[nome]) {
         res.writeHead(200, { 'Content-Type': 'image/jpeg' });
         return res.end(IMAGENS_DO_YOUTUBE[nome]);
@@ -339,6 +344,81 @@ test('resposta da IA vira a leitura: transcrição em ordem, campos do motor val
   assert.equal(comErro[0].titulo, 'Receber o vídeo');
 });
 
+test('motor parecido: potência e mais duas (rotação, ranhuras ou marca), nada diferente; o que muda; o que se lê de perto', () => {
+  const novo = { marca: 'WEG', potencia: '1 cv', canal: '36', passe: '1-8-10', espiras: '42', fase: 'Trifásico', bitolaFio: '2x20 AWG' };
+  const motores = [
+    { _id: 'a', marca: 'Weg Motores', potencia: '1,0 CV', canal: '36', espiras: '40', fase: 'Trifásico', passe: '1 - 8 - 10' },
+    { _id: 'b', marca: 'WEG', potencia: '2 cv', canal: '36' },
+    { _id: 'c', marca: 'Eberle', potencia: '1 cv', canal: '36', rotacao: '1750' },
+    { _id: 'd', potencia: '1cv', canal: '36', rotacao: '1730 rpm', videoUrl: 'https://www.youtube.com/watch?v=zzzzzzzzzzz' },
+    { _id: 'e', marca: 'WEG', potencia: '1 cv' },
+  ];
+  assert.deepEqual(motorParecido(novo, motores), { motor: motores[0], mesmoVideo: false, iguais: ['potencia', 'canal', 'marca', 'fase'] });
+  // O motor que já tem o mesmo vídeo ganha sempre.
+  assert.equal(motorParecido(novo, motores, { videoId: 'zzzzzzzzzzz' }).motor._id, 'd');
+  // Só a potência e a marca não bastam; potência diferente nunca é o mesmo.
+  assert.equal(motorParecido({ marca: 'WEG', potencia: '1 cv' }, [motores[4]]), null);
+  assert.equal(motorParecido(novo, [motores[1], motores[2]]), null);
+  assert.equal(motorParecido(novo, []), null);
+  // Com a rotação: 1730 e 1740 rpm são 4 polos.
+  assert.equal(motorParecido({ potencia: '1 cv', rotacao: '1740', canal: 36 }, [motores[3]]).motor._id, 'd');
+
+  // O que muda: só o que veio e está diferente ("Weg Motores" e "WEG" são a mesma marca; "1,0 CV" e "1 cv" também).
+  const mudou = mudancasDoMotor(motores[0], { ...novo, possuiAuxiliar: true, auxiliar: { capacitor: '20 uF' } });
+  assert.deepEqual(
+    mudou.map((m) => [m.campo, m.antes, m.depois]),
+    [
+      ['espiras', '40', '42'],
+      ['bitolaFio', '', '2x20 AWG'],
+      ['possuiAuxiliar', '', 'sim'],
+      ['auxiliar', '', 'capacitor 20 uF'],
+    ],
+  );
+  assert.deepEqual(
+    mudancasDoMotor({ bobinagem: { ranhuras: 36, polos: 4 } }, { bobinagem: { ranhuras: 36, polos: 4, passos: [8, 10], fios: [{ quantidade: 2, awg: 20 }] } })[0].depois,
+    '36 ranhuras, 4 polos, passo 8/10, fio 2x 20 AWG',
+  );
+
+  // Lido de perto: preenche o que faltava, troca o que estava diferente (com dúvida) e a evidência vira a imagem.
+  const lido = leituraDoVideo(
+    { motor: { marca: 'WEG', potencia: '1 cv', espiras: '40' }, evidencias: [{ campo: 'espiras', tempo: 5, fonte: 'fala', trecho: 'quarenta' }], quadrosComDados: [5, 5.5, 9, '0:12', 20] },
+    { duracao: 30 },
+  );
+  assert.deepEqual(lido.quadrosComDados, [5, 9, 12, 20]);
+  const junto = juntarDadosDasImagens(
+    lido,
+    { motor: { espiras: '41', bitolaFio: '2x20 AWG', potencia: '1cv', observacoes: 'Cliente João' }, evidencias: [{ campo: 'bitolaFio', tempo: 9, trecho: '2x20' }] },
+    { duracao: 30, tempos: [5, 9] },
+  );
+  assert.deepEqual(junto.motor, { marca: 'WEG', potencia: '1 cv', espiras: '41', bitolaFio: '2x20 AWG', observacoes: 'Cliente João' });
+  assert.deepEqual(junto.duvidas, ['espiras']);
+  assert.deepEqual(
+    junto.evidencias.map((e) => [e.campo, e.tempo, e.fonte, e.trecho]),
+    [
+      ['espiras', 5, 'imagem', 'Lido de perto na imagem do vídeo'],
+      ['bitolaFio', 9, 'imagem', '2x20'],
+    ],
+  );
+  assert.deepEqual(juntarDadosDasImagens(lido, null).motor, lido.motor);
+  assert.deepEqual(juntarDadosDasImagens(lido, { motor: { espiras: '40' } }).motor, lido.motor);
+
+  // A leitura que espera a escolha: a última etapa ainda falta; a que ficou como estava: a última foi pulada.
+  assert.deepEqual(
+    etapasDaLeitura({ estado: 'escolher', origem: 'arquivo' }).map((e) => e.estado),
+    ['feito', 'feito', 'feito', 'feito', 'falta'],
+  );
+  assert.deepEqual(
+    etapasDaLeitura({ estado: 'cancelado', origem: 'arquivo' }).map((e) => e.estado),
+    ['feito', 'feito', 'feito', 'feito', 'pulado'],
+  );
+  assert.deepEqual(progressoDaLeitura({ estado: 'escolher' }), { progresso: 99 });
+  assert.match(INSTRUCAO_VIDEO, /caderno/);
+  assert.match(INSTRUCAO_VIDEO, /"quadrosComDados"/);
+  assert.match(INSTRUCAO_VIDEO_PELO_LINK, /leia os dados escritos nelas também/);
+  assert.doesNotMatch(INSTRUCAO_VIDEO_PELO_LINK, /quadrosComDados/);
+  assert.equal(observacaoDoVideo({ titulo: 'X', atualizado: true, quando: new Date('2026-12-09T15:00:00Z') }), 'Atualizado automaticamente a partir do vídeo "X" em 09/12/2026. Confira os dados.');
+});
+
 test('porcentagem e quanto falta: anda pelas etapas, usa o andamento de verdade e não passa de 99 antes do fim', () => {
   const agora = Date.parse('2026-12-09T15:00:00Z');
   const desde = (seg) => new Date(agora - seg * 1000);
@@ -479,6 +559,61 @@ test('vídeo da galeria: corta em quadros, transcreve, a IA entende e o motor é
   assert.equal((await verLeitura('beto', 'nao-e-id')).status, 404);
 });
 
+test('vídeo da galeria de novo: lê de perto as imagens com dados escritos; a conta já tem o motor, então pergunta; deixar como está apaga as fotos', async (t) => {
+  if (!video) return t.skip('ffmpeg não está instalado neste computador');
+  const antes = await Motor.find({ uid: 'ana' }).lean();
+  assert.equal(antes.length, 1);
+  pedidos = [];
+  respostas.motor = async () => JSON.stringify({ ...MOTOR, quadrosComDados: [5, '0:09'] });
+  respostas.dados = async () => JSON.stringify({ motor: { bitolaFio: '2x20 AWG', espiras: '42' }, evidencias: [{ campo: 'bitolaFio', tempo: 9, trecho: '2x20 AWG' }] });
+  try {
+    const r = await enviar('ana', video, 'video/mp4', 'Motor WEG de novo.mp4');
+    assert.equal(r.status, 202);
+    await esperarLeiturasDeVideo();
+    const l = (await verLeitura('ana', r.json.leitura.id)).json.leitura;
+    assert.equal(l.estado, 'escolher', JSON.stringify(l.erro));
+    // A segunda olhada: as 2 imagens com dados, de perto e na resolução do vídeo.
+    const dados = pedidos.find((p) => p.tipo === 'dados');
+    assert.deepEqual(
+      dados.partes.filter((x) => x.text?.startsWith('Foto')).map((x) => x.text),
+      ['Foto do vídeo em 5 s:', 'Foto do vídeo em 9 s:'],
+    );
+    assert.deepEqual(tamanhoDoJpeg(Buffer.from(dados.partes.find((x) => x.inlineData).inlineData.data, 'base64')), [1280, 720]);
+    // O que leu de perto entrou: o fio (que faltava) e as espiras (diferentes: ficou a da imagem, com dúvida).
+    assert.equal(l.parecido.motorId, String(antes[0]._id));
+    assert.equal(l.parecido.mesmoVideo, false);
+    assert.deepEqual(l.parecido.iguais, ['potência', 'ranhuras', 'marca', 'fase']);
+    assert.deepEqual(
+      l.parecido.mudancas.map((m) => [m.rotulo, m.antes, m.depois]),
+      [
+        ['espiras', '40', '42'],
+        ['fio', '', '2x20 AWG'],
+      ],
+    );
+    assert.ok(l.duvidas.includes('espiras'));
+    assert.ok(l.evidencias.some((e) => e.campo === 'bitolaFio' && e.fonte === 'imagem' && e.tempo === 9));
+    assert.equal(l.motorId, undefined);
+    assert.deepEqual(
+      l.etapas.map((e) => e.estado),
+      ['feito', 'feito', 'feito', 'feito', 'falta'],
+    );
+    assert.equal(l.fotos.length, 3);
+    assert.equal(await Motor.countDocuments({ uid: 'ana' }), 1);
+
+    // Deixar como está: nada muda no motor e as fotos tiradas deste vídeo são apagadas.
+    const urls = l.fotos.map((f) => f.url);
+    const c = await escolher('ana', l.id, 'cancelar');
+    assert.equal(c.status, 200, JSON.stringify(c.json));
+    assert.deepEqual([c.json.leitura.estado, c.json.leitura.escolha, c.json.leitura.fotos.length, c.json.leitura.parecido], ['cancelado', 'cancelar', 0, undefined]);
+    assert.equal(await Arquivo.countDocuments({ url: { $in: urls } }), 0);
+    const depois = await Motor.findById(antes[0]._id).lean();
+    assert.deepEqual([depois.espiras, depois.bitolaFio, depois.versao], [antes[0].espiras, antes[0].bitolaFio, antes[0].versao]);
+    assert.equal(await Motor.countDocuments({ uid: 'ana' }), 1);
+  } finally {
+    respostas = padrao();
+  }
+});
+
 test('link do YouTube: sem poder baixar, a IA assiste pelo link e cadastra com a miniatura e as imagens do YouTube; o mesmo vídeo de novo dá 409', async () => {
   pedidos = [];
   let recusouCorte = false;
@@ -562,6 +697,90 @@ test('link do YouTube: sem poder baixar, a IA assiste pelo link e cadastra com a
   }
 });
 
+test('a conta já tem um motor parecido: pergunta; atualizar junta os dados e as fotos; o mesmo vídeo lido de novo pode virar outro motor', async () => {
+  const [m1] = await Motor.find({ uid: 'dani' }).lean();
+  respostas.link = async () =>
+    JSON.stringify({
+      ...MOTOR,
+      ...TRANSCRICAO,
+      motor: { ...MOTOR.motor, espiras: '42', bitolaFio: '2x20 AWG', rotacao: '1740 rpm' },
+      fotosMotor: [],
+      fotosPlaca: [],
+      imagensDoYoutube: [
+        { numero: 1, mostra: 'motor' },
+        { numero: 2, mostra: 'selo' },
+      ],
+    });
+  try {
+    let r = await pedirLink('dani', 'https://youtu.be/kkkkkkkkkkk');
+    assert.equal(r.status, 202);
+    await esperarLeiturasDeVideo();
+    let l = (await verLeitura('dani', r.json.leitura.id)).json.leitura;
+    assert.equal(l.estado, 'escolher', JSON.stringify(l.erro));
+    assert.equal(l.etapa, 'Você já tem um motor parecido: escolha o que fazer');
+    assert.equal(l.parecido.motorId, String(m1._id));
+    assert.deepEqual(l.parecido.resumo, { marca: 'WEG', potencia: '1 cv', fase: 'Trifásico', canal: '36' });
+    assert.equal(l.parecido.foto, m1.fotosMotorUrls[0]);
+    assert.deepEqual(
+      l.parecido.mudancas.map((m) => [m.campo, m.rotulo, m.antes, m.depois]),
+      [
+        ['rotacao', 'rotação', '', '1740 rpm'],
+        ['espiras', 'espiras', '40', '42'],
+        ['bitolaFio', 'fio', '', '2x20 AWG'],
+      ],
+    );
+    assert.deepEqual(
+      l.fotos.map((f) => f.tipo),
+      ['miniatura', 'motor', 'placa'],
+    );
+    const lista = await api('GET', '/api/v2/motores/ler-video', { token: fb('dani') });
+    assert.equal(lista.json.leituras[0].estado, 'escolher');
+
+    // Ação que não existe, conta de outra pessoa.
+    assert.equal((await escolher('dani', l.id, 'apagar')).status, 400);
+    assert.equal((await escolher('beto', l.id, 'atualizar')).status, 404);
+
+    // Atualizar: só o que veio e está diferente; as fotos novas entram depois das que já tinha (o selo também, porque o
+    // motor já tem a foto da placa); o link do vídeo continua o primeiro; nenhum motor novo.
+    const a = await escolher('dani', l.id, 'atualizar');
+    assert.equal(a.status, 200, JSON.stringify(a.json));
+    assert.deepEqual([a.json.leitura.estado, a.json.leitura.escolha, a.json.leitura.motorId, a.json.leitura.parecido], ['pronto', 'atualizar', String(m1._id), undefined]);
+    const m = await Motor.findById(m1._id).lean();
+    assert.deepEqual([m.espiras, m.bitolaFio, m.rotacao, m.marca, m.passe], ['42', '2x20 AWG', '1740 rpm', 'WEG', '1-8-10']);
+    assert.equal(m.versao, (m1.versao ?? 1) + 1);
+    assert.equal(m.fotoPlacaUrl, m1.fotoPlacaUrl);
+    assert.deepEqual(m.fotosMotorUrls, [...m1.fotosMotorUrls, ...l.fotos.map((f) => f.url)]);
+    assert.equal(m.totalFotos, m1.fotosMotorUrls.length + 3 + 1);
+    assert.equal(m.videoUrl, m1.videoUrl);
+    assert.match(m.observacoes, /Atualizado automaticamente a partir do vídeo "Rebobinagem do WEG 1 cv"/);
+    assert.equal(String(m.leituraVideoId), l.id);
+    assert.equal(await Motor.countDocuments({ uid: 'dani' }), 1);
+    const outraVez = await escolher('dani', l.id, 'novo');
+    assert.deepEqual([outraVez.status, outraVez.json.codigo, outraVez.json.leitura.estado], [409, 'JA_ESCOLHIDO', 'pronto']);
+
+    // O mesmo vídeo do primeiro motor: 409; pedindo para ler de novo, a leitura anda e no fim a pessoa cadastra outro.
+    r = await pedirLink('dani', 'https://www.youtube.com/watch?v=bbbbbbbbbbb');
+    assert.equal(r.json.codigo, 'VIDEO_JA_CADASTRADO');
+    r = await api('POST', '/api/v2/motores/ler-video', { token: fb('dani'), corpo: { url: 'https://youtu.be/bbbbbbbbbbb', deNovo: true } });
+    assert.equal(r.status, 202);
+    await esperarLeiturasDeVideo();
+    l = (await verLeitura('dani', r.json.leitura.id)).json.leitura;
+    assert.deepEqual([l.estado, l.parecido.motorId, l.parecido.mesmoVideo, l.parecido.mudancas.length], ['escolher', String(m1._id), true, 0]);
+    const n = await escolher('dani', l.id, 'novo');
+    assert.equal(n.status, 200, JSON.stringify(n.json));
+    assert.equal(n.json.leitura.estado, 'pronto');
+    assert.notEqual(n.json.leitura.motorId, String(m1._id));
+    assert.equal(await Motor.countDocuments({ uid: 'dani' }), 2);
+    const m2 = await Motor.findById(n.json.leitura.motorId).lean();
+    assert.equal(m2.espiras, '42');
+    assert.deepEqual(m2.fotosMotorUrls, [l.fotos[0].url, l.fotos[1].url]);
+    assert.equal(m2.fotoPlacaUrl, l.fotos[2].url);
+    assert.match(m2.observacoes, /^Cadastrado automaticamente/);
+  } finally {
+    respostas = padrao();
+  }
+});
+
 test('acessos por dia de quem não paga: a leitura que falha devolve o acesso; o vídeo que não é de motor dá erro', async () => {
   await AppConfig.updateOne({ key: 'settings' }, { $set: { 'freeFeatures.motorPorVideo': { mode: 'limite', perDay: 1 } } });
   await UsoDiario.createIndexes();
@@ -630,7 +849,8 @@ test('servidor reiniciou: o que estava na fila volta; o que estava no meio vira 
   await retomarLeiturasDeVideo();
   await esperarLeiturasDeVideo();
 
-  assert.equal((await LeituraVideo.findById(naFila._id).lean()).estado, 'pronto');
+  // A conta já tem motores iguais a este: a leitura termina esperando a escolha.
+  assert.equal((await LeituraVideo.findById(naFila._id).lean()).estado, 'escolher');
   const meio = await LeituraVideo.findById(noMeio._id).lean();
   assert.deepEqual([meio.estado, meio.erro.codigo, meio.etapaDoErro], ['erro', 'SERVIDOR_REINICIOU', 'transcrevendo']);
   assert.equal(meio.diaDoUso, undefined);

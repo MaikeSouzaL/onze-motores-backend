@@ -7,6 +7,8 @@
  * a IA, o banco nem programas, então dá para testar sem nada ligado.
  */
 import { CAMPOS_PARA_IA, CAMPOS_LIDOS, motorDaLeitura } from './leituraMotor.js';
+import { faseDeTexto, lerNumero, lerPotencia, polosDeRotacao, ranhurasDeCanal } from './motorNormalizacao.js';
+import { mesmaPotencia } from './buscaPotencia.js';
 
 /* ---------- instruções da IA ---------- */
 
@@ -36,10 +38,19 @@ __FOTOS__- "duvidas": nomes dos campos de "motor" com dúvida (áudio ruim, imag
 Campos de "motor":
 ${CAMPOS_PARA_IA}`;
 
+// Onde procurar os dados (pedido do dono, 09/12/2026): o que está escrito nas imagens também serve para cadastrar.
+const ONDE_HA_DADOS = `Os dados de rebobinagem podem aparecer em qualquer imagem do vídeo, e não só na fala. Procure com atenção em todas as imagens e use tudo o que der para ler:
+- o selo ou a placa colada na carcaça: marca, modelo ou carcaça, potência, rotação, tensão, corrente, frequência e IP;
+- anotações e fichas: papel, caderno, ficha de rebobinagem, quadro branco, etiqueta escrita à mão, a tela de um celular ou computador;
+- o motor aberto: número de ranhuras, passos, grupos, fios em paralelo e a ligação;
+- legendas e textos colocados no vídeo.
+Quando o que está escrito na imagem e o que é falado trazem valores diferentes para o mesmo campo, use o que está escrito e ponha o campo em "duvidas".`;
+
 // As fotos do motor (pedido do dono, 09/12/2026): no máximo 3, a capa (a miniatura do YouTube, quando há), o motor em
 // si e o selo colado do lado de fora da carcaça, se ele aparece no vídeo.
 const FOTOS_DOS_QUADROS = `- "fotosMotor": até 3 tempos (segundos) dos melhores momentos para fotografar o motor em si: ele aparece inteiro, parado, nítido e bem iluminado. O melhor primeiro; de ângulos diferentes quando houver. [] se o motor não aparece.
 - "fotosPlaca": até 3 tempos (segundos) em que o selo do motor (a plaqueta ou etiqueta de identificação colada do lado de fora da carcaça, com marca, potência, rotação, tensão e corrente) aparece nítido e legível, de perto e sem reflexo. O mais legível primeiro. [] se o selo não aparece no vídeo.
+- "quadrosComDados": até 4 tempos (segundos) em que aparecem dados de rebobinagem escritos (selo, ficha, caderno, papel, quadro, tela de celular ou computador) que valem ser lidos de novo, de perto e em alta resolução. O mais importante primeiro. [] se não aparecem.
 `;
 const FOTOS_DO_LINK = `- "imagensDoYoutube": para cada imagem do YouTube que você recebeu (elas vêm numeradas), o que ela mostra: [{ "numero": 1, "mostra": "motor" }]. "motor": o motor em si aparece inteiro ou quase, nítido. "selo": o selo colado do lado de fora da carcaça (plaqueta ou etiqueta com marca, potência, rotação, tensão e corrente) aparece nítido e legível. "outro": nenhum dos dois. [] se não recebeu imagens.
 `;
@@ -48,17 +59,33 @@ const FOTOS_DO_LINK = `- "imagensDoYoutube": para cada imagem do YouTube que voc
 export const INSTRUCAO_VIDEO = `Você entende vídeos em que rebobinadores de motores elétricos no Brasil mostram e explicam os dados de rebobinagem de um motor, e devolve tudo em JSON.
 Você recebe o título e a descrição do vídeo (quando houver), a transcrição completa do que é falado (com os tempos em segundos) e os quadros do vídeo, cada um com o tempo em segundos em que aparece.
 Olhe cada quadro com atenção (placa do motor, anotações, bobinas, medidas, legendas e textos na tela) e leia a transcrição inteira.
+${ONDE_HA_DADOS}
 ${REGRAS_E_SAIDA.replace('__TRANSCRICAO__', '').replace('__FOTOS__', FOTOS_DOS_QUADROS)}`;
 
 /** O YouTube não deixou o servidor baixar: a IA do Google assiste pelo link e transcreve ela mesma. */
 export const INSTRUCAO_VIDEO_PELO_LINK = `Você assiste vídeos do YouTube em que rebobinadores de motores elétricos no Brasil mostram e explicam os dados de rebobinagem de um motor, e devolve tudo em JSON.
 Assista o vídeo inteiro: olhe as imagens (placa do motor, anotações, bobinas, medidas, legendas e textos na tela) e escute tudo o que é falado.
+${ONDE_HA_DADOS}
+As imagens do YouTube que vierem numeradas são do próprio vídeo: leia os dados escritos nelas também.
 ${REGRAS_E_SAIDA.replace(
   '__TRANSCRICAO__',
   '- "transcricao": tudo o que é falado, do começo ao fim, palavra por palavra, em trechos de uma ou duas frases: [{ "inicio": 0, "fim": 4.5, "texto": "..." }].\n',
 ).replace('__FOTOS__', FOTOS_DO_LINK)}`;
 
 export const TEXTO_VIDEO = 'Entenda o motor deste vídeo e devolva o JSON.';
+
+/** Segunda olhada (vídeo baixado): as imagens do vídeo em que há dados escritos, de perto e em alta resolução. */
+export const INSTRUCAO_DADOS_NAS_IMAGENS = `Você lê fotos tiradas de um vídeo em que um rebobinador de motores elétricos no Brasil mostra os dados de rebobinagem de um motor.
+As fotos estão em alta resolução e mostram dados escritos: o selo ou a placa do motor, fichas, anotações em papel ou caderno, quadro branco ou a tela de um celular ou computador. Cada foto vem com o tempo, em segundos, em que aparece no vídeo.
+Leia com cuidado tudo o que está escrito e devolva só o que dá para ler com segurança. Não invente valores.
+Responda SÓ com um objeto JSON, sem nenhum texto antes ou depois:
+{ "motor": { os campos abaixo }, "evidencias": [{ "campo": "espiras", "tempo": 12, "trecho": "o que está escrito" }], "duvidas": ["campos com dúvida"] }
+Se nenhuma foto tiver dados de motor: { "motor": {} }.
+
+Campos de "motor":
+${CAMPOS_PARA_IA}`;
+
+export const TEXTO_DADOS_NAS_IMAGENS = 'Leia os dados do motor escritos nestas fotos e devolva o JSON.';
 
 /* ---------- link do YouTube ---------- */
 
@@ -182,14 +209,14 @@ export function leituraDoVideo(obj, { duracao } = {}) {
   const lidos = motorDaLeitura({ ...(o.motor && typeof o.motor === 'object' ? o.motor : {}), duvidas: o.duvidas, maisDeUmMotor: o.maisDeUmMotor });
   const motor = lidos.motor ?? {};
   // Até 3 tempos dentro do vídeo, sem dois quase iguais (1,5 s de distância). Aceita também o campo antigo de um só.
-  const temposDasFotos = (lista, um) => {
+  const temposDasFotos = (lista, um, max = 3) => {
     const brutos = Array.isArray(lista) ? lista : um !== undefined && um !== null ? [um] : [];
     const saida = [];
     for (const v of brutos.slice(0, 10)) {
       const t = segundos(v);
       if (t === undefined || (duracao && t > duracao + 1) || saida.some((x) => Math.abs(x - t) < 1.5)) continue;
       saida.push(duracao ? Math.min(t, duracao) : t);
-      if (saida.length === 3) break;
+      if (saida.length === max) break;
     }
     return saida;
   };
@@ -201,6 +228,8 @@ export function leituraDoVideo(obj, { duracao } = {}) {
     maisDeUmMotor: lidos.maisDeUmMotor === true,
     fotosMotor: temposDasFotos(o.fotosMotor, o.fotoMotor),
     fotosPlaca: temposDasFotos(o.fotosPlaca, o.fotoPlaca),
+    // Vídeo baixado: onde há dados escritos para ler de novo, de perto e em alta resolução.
+    quadrosComDados: temposDasFotos(o.quadrosComDados, undefined, 4),
     // Pelo link: o que cada imagem do YouTube mostra (só as do motor e as do selo servem de foto).
     imagensDoYoutube: imagensDe(o.imagensDoYoutube),
   };
@@ -284,7 +313,9 @@ export function transcricaoEmTexto(transcricao) {
 /* ---------- etapas e textos para a tela ---------- */
 
 export const ESTADOS_ATIVOS = ['na-fila', 'baixando', 'cortando', 'transcrevendo', 'entendendo', 'cadastrando'];
-export const ESTADOS = [...ESTADOS_ATIVOS, 'pronto', 'erro'];
+// escolher: a conta já tinha um motor parecido e a leitura espera a pessoa escolher (atualizar, cadastrar outro ou
+// deixar como está); cancelado: ela escolheu deixar como está.
+export const ESTADOS = [...ESTADOS_ATIVOS, 'escolher', 'pronto', 'cancelado', 'erro'];
 
 const ORDEM = ['baixando', 'cortando', 'transcrevendo', 'entendendo', 'cadastrando'];
 
@@ -295,7 +326,9 @@ const TEXTO_DO_ESTADO = {
   transcrevendo: 'Ouvindo o que é falado',
   entendendo: 'Analisando o vídeo',
   cadastrando: 'Cadastrando o motor',
+  escolher: 'Você já tem um motor parecido: escolha o que fazer',
   pronto: 'Motor cadastrado',
+  cancelado: 'Você escolheu não cadastrar',
 };
 
 /** Texto da etapa de agora (no erro, a mensagem do erro). */
@@ -316,10 +349,11 @@ export function etapasDaLeitura(l) {
   };
   const puladas = new Set(l.puladas ?? []);
   const atual = l.estado === 'erro' ? (l.etapaDoErro ?? 'na-fila') : l.estado;
-  const posAtual = l.estado === 'pronto' ? ORDEM.length : ORDEM.indexOf(atual);
+  const posAtual = l.estado === 'pronto' ? ORDEM.length : ['escolher', 'cancelado'].includes(l.estado) ? ORDEM.indexOf('cadastrando') : ORDEM.indexOf(atual);
   return ORDEM.map((chave, i) => {
     let estado;
-    if (puladas.has(chave)) estado = 'pulado';
+    if (puladas.has(chave) || (l.estado === 'cancelado' && i === posAtual)) estado = 'pulado';
+    else if (l.estado === 'escolher' && i === posAtual) estado = 'falta';
     else if (i < posAtual) estado = 'feito';
     else if (i === posAtual) estado = l.estado === 'erro' ? 'erro' : 'agora';
     else estado = 'falta';
@@ -355,7 +389,8 @@ export function estimativaDasEtapas({ origem, via, duracao } = {}) {
  * previsto (nunca passa de 95% da etapa enquanto ela não termina). Pronto: 100. Erro: onde parou, sem o que falta.
  */
 export function progressoDaLeitura(l, agora = Date.now()) {
-  if (l.estado === 'pronto') return { progresso: 100, faltaSegundos: 0 };
+  if (l.estado === 'pronto' || l.estado === 'cancelado') return { progresso: 100, faltaSegundos: 0 };
+  if (l.estado === 'escolher') return { progresso: 99 };
   const est = estimativaDasEtapas(l);
   const puladas = new Set(l.puladas ?? []);
   const conta = (k) => (puladas.has(k) ? 0 : est[k]);
@@ -407,10 +442,228 @@ const ROTULOS = {
   observacoes: 'observações',
 };
 
-/** Nota que vai nas observações do motor: de onde veio e o que conferir. */
-export function observacaoDoVideo({ titulo, nomeArquivo, duvidas = [], quando = new Date() }) {
+/** Nome do campo do motor para as telas ("canal" vira "ranhuras"). */
+export const rotuloDoCampoDoMotor = (campo) => ROTULOS[campo] ?? campo;
+
+/** Nota que vai nas observações do motor: de onde veio e o que conferir. `atualizado`: o vídeo atualizou um motor que já existia. */
+export function observacaoDoVideo({ titulo, nomeArquivo, duvidas = [], quando = new Date(), atualizado = false }) {
   const data = quando.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
   const deOnde = titulo ? ` "${titulo}"` : nomeArquivo ? ` (${nomeArquivo})` : '';
   const nomes = [...new Set(duvidas.map((d) => ROTULOS[d] ?? d))];
-  return `Cadastrado automaticamente a partir do vídeo${deOnde} em ${data}. Confira os dados.${nomes.length ? ` Ficamos em dúvida em: ${nomes.join(', ')}.` : ''}`;
+  return `${atualizado ? 'Atualizado' : 'Cadastrado'} automaticamente a partir do vídeo${deOnde} em ${data}. Confira os dados.${nomes.length ? ` Ficamos em dúvida em: ${nomes.join(', ')}.` : ''}`;
+}
+
+/* ---------- o motor que a conta já tem (pedido do dono em 09/12/2026) ---------- */
+
+// Os campos da ficha que o vídeo pode trazer, na ordem em que aparecem na tela.
+const CAMPOS_DA_FICHA = [
+  'marca',
+  'modelo',
+  'potencia',
+  'rotacao',
+  'voltagem',
+  'frequencia',
+  'fase',
+  'amperagem',
+  'ip',
+  'pacote',
+  'diametro',
+  'canal',
+  'area',
+  'condutorPorRanhura',
+  'gruposPorFase',
+  'bobinasPorGrupo',
+  'passe',
+  'espiras',
+  'bitolaFio',
+  'ligacao',
+  'possuiAuxiliar',
+  'auxiliar',
+  'bobinagem',
+];
+
+/** Texto para comparar: sem acento, minúsculo e sem espaços ("1 - 8 - 10" e "1-8-10" são iguais; "1,5" e "15" não). */
+const paraComparar = (v) =>
+  String(v ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, '');
+
+const marcaParaComparar = (v) => paraComparar(v).replace(/[^a-z0-9]/g, '');
+
+/** Fio da bobinagem em texto: "2x 20 AWG", "1x 0,8 mm". */
+const textoDoFio = (f) => {
+  const medida = f?.awg ? `${f.awg} AWG` : f?.mm ? `${String(f.mm).replace('.', ',')} mm` : '';
+  return medida ? `${f.quantidade > 1 ? `${f.quantidade}x ` : ''}${medida}` : '';
+};
+
+/** O valor de um campo do motor em texto, para mostrar antes e depois (o enrolamento e a auxiliar viram um resumo). */
+export function textoDoValor(campo, v) {
+  if (v === undefined || v === null || v === '') return '';
+  if (typeof v === 'boolean') return v ? 'sim' : 'não';
+  if (campo === 'auxiliar' && typeof v === 'object') {
+    return [v.passe && `passo ${v.passe}`, v.espiras && `espiras ${v.espiras}`, v.fio && `fio ${v.fio}`, v.capacitor && `capacitor ${v.capacitor}`].filter(Boolean).join(', ');
+  }
+  if (campo === 'bobinagem' && typeof v === 'object') {
+    const lista = (x) => (Array.isArray(x) ? x.filter((n) => n !== null && n !== undefined) : []);
+    return [
+      v.ranhuras && `${v.ranhuras} ranhuras`,
+      v.polos && `${v.polos} polos`,
+      lista(v.passos).length && `passo ${lista(v.passos).join('/')}`,
+      lista(v.espiras).length && `espiras ${lista(v.espiras).join('/')}`,
+      lista(v.fios).map(textoDoFio).filter(Boolean).join(' + ') && `fio ${lista(v.fios).map(textoDoFio).filter(Boolean).join(' + ')}`,
+      v.ligacao,
+    ]
+      .filter(Boolean)
+      .join(', ');
+  }
+  if (typeof v === 'object') return '';
+  return String(v).trim();
+}
+
+/** Potência igual (com a folga de 2%), entre motores (cv) ou entre geradores (kVA). null quando falta um dos dois. */
+function compararPotencia(a, b) {
+  const x = lerPotencia(a);
+  const y = lerPotencia(b);
+  if (x.potenciaCv !== null && y.potenciaCv !== null) return mesmaPotencia(x.potenciaCv, y.potenciaCv);
+  if (x.potenciaKva !== null && y.potenciaKva !== null) return mesmaPotencia(x.potenciaKva, y.potenciaKva);
+  return x.potenciaCv === null && x.potenciaKva === null ? null : y.potenciaCv === null && y.potenciaKva === null ? null : false;
+}
+
+/** O mesmo valor no campo, do jeito que importa para cada um (potência com folga, rotação e ranhuras pelo número). */
+export function mesmoValorNoCampo(campo, a, b) {
+  if (campo === 'marca') {
+    const x = marcaParaComparar(a);
+    const y = marcaParaComparar(b);
+    if (x.length >= 2 && y.length >= 2) return x === y || x.includes(y) || y.includes(x);
+  }
+  if (campo === 'potencia') {
+    const r = compararPotencia(a, b);
+    if (r !== null) return r;
+  }
+  if (campo === 'rotacao' || campo === 'canal') {
+    const x = lerNumero(a);
+    const y = lerNumero(b);
+    if (x !== null && y !== null) return x === y;
+  }
+  if (campo === 'fase') {
+    const x = faseDeTexto(a);
+    const y = faseDeTexto(b);
+    if (x !== null && y !== null) return x === y;
+  }
+  return paraComparar(textoDoValor(campo, a)) === paraComparar(textoDoValor(campo, b));
+}
+
+const ranhurasDoMotor = (m) => ranhurasDeCanal(m?.canal) ?? m?.bobinagem?.ranhuras ?? null;
+const polosDoMotor = (m) => polosDeRotacao(m?.rotacao) ?? m?.bobinagem?.polos ?? null;
+const faseDoMotor = (m) => faseDeTexto(m?.fase) ?? m?.bobinagem?.fases ?? null;
+const igualOuNada = (x, y) => (x === null || x === undefined || y === null || y === undefined ? null : x === y);
+
+// O que diz que é o mesmo motor: true (igual), false (diferente) ou null (falta em um dos dois).
+const IDENTIDADE = [
+  { campo: 'potencia', comparar: (a, b) => compararPotencia(a.potencia, b.potencia) },
+  { campo: 'rotacao', comparar: (a, b) => igualOuNada(polosDoMotor(a), polosDoMotor(b)) },
+  { campo: 'canal', comparar: (a, b) => igualOuNada(ranhurasDoMotor(a), ranhurasDoMotor(b)) },
+  {
+    campo: 'marca',
+    comparar: (a, b) => {
+      const x = marcaParaComparar(a.marca);
+      const y = marcaParaComparar(b.marca);
+      if (x.length < 2 || y.length < 2) return null;
+      return x === y || x.includes(y) || y.includes(x);
+    },
+  },
+  { campo: 'fase', comparar: (a, b) => igualOuNada(faseDoMotor(a), faseDoMotor(b)) },
+];
+// Os dados da bobinagem só desempatam: o mesmo motor pode ter sido rebobinado com outros valores.
+const DESEMPATE = ['modelo', 'voltagem', 'passe', 'espiras', 'bitolaFio', 'ligacao'];
+
+/**
+ * É o mesmo motor? A potência precisa bater e mais duas destas: rotação (os polos), ranhuras ou marca; nenhuma delas
+ * nem a fase pode ser diferente. Devolve { parecido, iguais, pontos }.
+ */
+export function compararMotores(novo, antigo) {
+  const iguais = [];
+  for (const c of IDENTIDADE) {
+    const r = c.comparar(novo ?? {}, antigo ?? {});
+    if (r === false) return { parecido: false, iguais: [], pontos: 0 };
+    if (r === true) iguais.push(c.campo);
+  }
+  const fortes = iguais.filter((c) => ['rotacao', 'canal', 'marca'].includes(c)).length;
+  const parecido = iguais.includes('potencia') && fortes >= 2;
+  const extra = DESEMPATE.filter((c) => novo?.[c] && antigo?.[c] && mesmoValorNoCampo(c, novo[c], antigo[c])).length;
+  return { parecido, iguais, pontos: iguais.length * 10 + extra };
+}
+
+/**
+ * O motor da conta que parece o do vídeo (o que tem mais dados iguais; no empate, o primeiro da lista, que vem do
+ * mais recente). O motor que já tem este mesmo vídeo do YouTube ganha sempre. Devolve { motor, mesmoVideo, iguais } ou null.
+ */
+export function motorParecido(novo, motores, { videoId } = {}) {
+  let melhor = null;
+  for (const m of motores ?? []) {
+    const mesmoVideo = !!videoId && typeof m.videoUrl === 'string' && m.videoUrl.includes(videoId);
+    const r = compararMotores(novo, m);
+    if (!mesmoVideo && !r.parecido) continue;
+    const pontos = (mesmoVideo ? 1000 : 0) + r.pontos;
+    if (!melhor || pontos > melhor.pontos) melhor = { motor: m, mesmoVideo, iguais: r.iguais, pontos };
+  }
+  return melhor ? { motor: melhor.motor, mesmoVideo: melhor.mesmoVideo, iguais: melhor.iguais } : null;
+}
+
+/**
+ * O que muda no motor que a conta já tem se for atualizado com o vídeo: só os campos que o vídeo trouxe e que estão
+ * diferentes (o que o vídeo não trouxe fica como está). A bobina auxiliar junta o que já havia com o que veio.
+ * [{ campo, antes, depois, valor }] (valor: o que vai ser gravado).
+ */
+export function mudancasDoMotor(antigo, novo) {
+  const lista = [];
+  for (const campo of CAMPOS_DA_FICHA) {
+    let valor = novo?.[campo];
+    if (valor === undefined || valor === null || valor === '' || (campo === 'possuiAuxiliar' && valor !== true)) continue;
+    if (campo === 'auxiliar' && typeof valor === 'object') valor = { ...(antigo?.auxiliar ?? {}), ...valor };
+    const depois = textoDoValor(campo, valor);
+    if (!depois || mesmoValorNoCampo(campo, antigo?.[campo], valor)) continue;
+    lista.push({ campo, antes: textoDoValor(campo, antigo?.[campo]), depois, valor });
+  }
+  return lista;
+}
+
+/**
+ * Junta o que a segunda olhada leu nas imagens de perto: preenche o que faltava e, quando o valor lido de perto é
+ * diferente do que a primeira leitura achou, fica com o da imagem e marca a dúvida. A evidência do campo que mudou
+ * passa a ser a imagem. `tempos`: os tempos das imagens (para o campo que veio sem evidência).
+ */
+export function juntarDadosDasImagens(lido, obj, { duracao, tempos = [] } = {}) {
+  const o = obj && typeof obj === 'object' ? obj : {};
+  const r = motorDaLeitura({ ...(o.motor && typeof o.motor === 'object' ? o.motor : {}), duvidas: o.duvidas });
+  const extra = r.motor ?? {};
+  const motor = { ...lido.motor };
+  const duvidas = new Set(lido.duvidas ?? []);
+  const mudou = [];
+  for (const [campo, valor] of Object.entries(extra)) {
+    const antes = motor[campo];
+    if (campo === 'observacoes') {
+      if (!antes) motor.observacoes = valor;
+      else if (!paraComparar(antes).includes(paraComparar(valor))) motor.observacoes = `${antes}\n${valor}`.slice(0, 5000);
+      continue;
+    }
+    if (antes !== undefined && mesmoValorNoCampo(campo, antes, valor)) continue;
+    if (antes !== undefined) duvidas.add(campo);
+    motor[campo] = campo === 'auxiliar' && typeof antes === 'object' ? { ...antes, ...valor } : valor;
+    mudou.push(campo);
+  }
+  for (const d of r.duvidas ?? []) if (motor[d] !== undefined) duvidas.add(d);
+  if (!mudou.length) return { ...lido, motor, duvidas: [...duvidas] };
+  const daImagem = evidenciasDe(
+    (Array.isArray(o.evidencias) ? o.evidencias : []).map((e) => ({ ...e, fonte: 'imagem' })),
+    motor,
+    duracao,
+  ).filter((e) => mudou.includes(e.campo));
+  for (const campo of mudou) {
+    if (!daImagem.some((e) => e.campo === campo)) daImagem.push({ campo, tempo: tempos[0] ?? 0, fonte: 'imagem', trecho: 'Lido de perto na imagem do vídeo' });
+  }
+  const evidencias = [...(lido.evidencias ?? []).filter((e) => !mudou.includes(e.campo)), ...daImagem].sort((a, b) => a.tempo - b.tempo);
+  return { ...lido, motor, duvidas: [...duvidas], evidencias };
 }

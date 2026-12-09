@@ -5,6 +5,18 @@
 
 export type EtapaLeitura = { chave: string; titulo: string; estado: 'feito' | 'agora' | 'falta' | 'pulado' | 'erro' };
 export type FonteEvidencia = 'fala' | 'tela' | 'imagem';
+/** Atualizar o motor parecido, cadastrar outro ou deixar como estava. */
+export type EscolhaLeitura = 'atualizar' | 'novo' | 'cancelar';
+/** O motor da conta que parece o do vídeo, o que é igual e o que muda se atualizar (só enquanto espera a escolha). */
+export type ParecidoLeitura = {
+  motorId: string;
+  /** O motor já tem este mesmo vídeo do YouTube. */
+  mesmoVideo: boolean;
+  iguais: string[];
+  resumo: Partial<Record<'marca' | 'modelo' | 'potencia' | 'rotacao' | 'voltagem' | 'fase' | 'canal', string>>;
+  foto?: string;
+  mudancas: { campo: string; rotulo: string; antes: string; depois: string }[];
+};
 export type Leitura = {
   id: string;
   origem: 'youtube' | 'arquivo';
@@ -32,6 +44,8 @@ export type Leitura = {
   /** A miniatura do YouTube (capa), o motor e o selo (placa). Sem tempo: imagem do YouTube. */
   fotos?: { url: string; tempo?: number; tipo: 'miniatura' | 'motor' | 'placa' }[];
   motorId?: string;
+  parecido?: ParecidoLeitura;
+  escolha?: EscolhaLeitura;
   criadoEm?: string;
   terminadoEm?: string;
 };
@@ -65,8 +79,8 @@ export const rotuloDaFonte = (fonte: unknown): string => FONTES[String(fonte)] ?
 /** Nome do campo do servidor como aparece no cadastro; campo desconhecido vai como veio. */
 export const rotuloDoCampo = (campo: string): string => NOME_DO_CAMPO_LIDO[campo] ?? campo;
 
-/** A leitura terminou (deu certo ou deu erro): a tela para de perguntar. */
-export const leituraTerminou = (estado: unknown): boolean => estado === 'pronto' || estado === 'erro';
+/** A leitura parou (pronta, com erro, esperando a escolha ou deixada como estava): a tela para de perguntar. */
+export const leituraTerminou = (estado: unknown): boolean => estado === 'pronto' || estado === 'erro' || estado === 'escolher' || estado === 'cancelado';
 
 const ESTADOS: Record<string, string> = {
   'na-fila': 'Na fila',
@@ -75,7 +89,9 @@ const ESTADOS: Record<string, string> = {
   transcrevendo: 'Ouvindo o que é falado',
   entendendo: 'Analisando o vídeo',
   cadastrando: 'Cadastrando o motor',
+  escolher: 'Você já tem este motor',
   pronto: 'Motor cadastrado',
+  cancelado: 'Não cadastrado',
   erro: 'Deu erro',
 };
 export const textoDoEstado = (estado: unknown): string => ESTADOS[String(estado)] ?? 'Em andamento';
@@ -110,6 +126,35 @@ export function rotuloDaFoto(f: { url: string; tempo?: number | null; tipo: stri
   const nome = f.tipo === 'placa' ? 'Selo' : f.url === capa?.url ? 'Capa' : 'Motor';
   const deOnde = typeof f.tempo === 'number' && Number.isFinite(f.tempo) ? formatarTempo(f.tempo) : f.tipo === 'miniatura' ? 'miniatura do vídeo' : 'imagem do YouTube';
   return { nome, deOnde };
+}
+
+/** O motor parecido numa linha: "WEG · 1 cv · 1740 rpm · 36 ranhuras · Trifásico". */
+export function resumoDoParecido(r: ParecidoLeitura['resumo'] | undefined): string {
+  if (!r) return 'Motor sem dados';
+  const partes = [r.marca, r.modelo, r.potencia, r.rotacao, r.canal ? `${r.canal} ranhuras` : undefined, r.voltagem, r.fase].map((x) => x?.trim()).filter(Boolean);
+  return partes.length ? partes.join(' · ') : 'Motor sem dados';
+}
+
+/** "potência, ranhuras e marca". */
+export function listaEmFrase(itens: readonly string[]): string {
+  const l = itens.filter(Boolean);
+  if (l.length <= 1) return l[0] ?? '';
+  return `${l.slice(0, -1).join(', ')} e ${l[l.length - 1]}`;
+}
+
+/** Texto do erro ao escolher (atualizar, cadastrar outro ou deixar como está). */
+export function mensagemAoEscolher(e: { status?: number; codigo?: string; message?: string; semRede?: boolean }): string {
+  if (e?.semRede) return 'Sem conexão com o servidor. Confira a internet e tente de novo.';
+  switch (e?.codigo) {
+    case 'MOTOR_SUMIU':
+      return 'O motor que você já tinha foi apagado. Cadastre este como um motor novo.';
+    case 'LIMITE_MOTORES':
+      return 'A conta chegou ao limite de motores do plano. Atualize o motor que já tem.';
+    case 'JA_ESCOLHIDO':
+      return 'Esta leitura já foi resolvida.';
+  }
+  const msg = typeof e?.message === 'string' ? e.message : '';
+  return msg && (e?.status ?? 0) < 500 ? msg : 'Não deu para salvar a escolha agora. Tente de novo.';
 }
 
 /** O que aparece como nome da leitura na lista. */

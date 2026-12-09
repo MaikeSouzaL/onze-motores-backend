@@ -3,10 +3,12 @@
  * o servidor baixa, corta em quadros, transcreve, a IA entende e cadastra o motor sozinha, com as fotos tiradas do vídeo.
  * Rotas: #/cadastro-video (começar + leituras recentes) e #/cadastro-video/<id> (acompanhar uma leitura).
  * O vídeo não fica guardado; só as fotos. O motor fica na conta de quem cadastrou (no painel, a conta do admin).
+ * Se a conta já tem um motor parecido, a leitura para e a tela pergunta: atualizar o que já tem, cadastrar outro ou
+ * deixar como está.
  */
 import * as React from 'react';
-import { AlertTriangle, Check, CircleX, Clapperboard, ExternalLink, Film, Link2, Minus, RefreshCw, Upload } from 'lucide-react';
-import { enviarVideoParaLeitura, iniciarLeituraVideo, lerLeituraVideo, listarLeiturasVideo } from '@/lib/api';
+import { AlertTriangle, ArrowRight, Check, CircleX, Clapperboard, Copy, ExternalLink, Film, Link2, Minus, RefreshCw, Upload } from 'lucide-react';
+import { enviarVideoParaLeitura, escolherNaLeituraVideo, iniciarLeituraVideo, lerLeituraVideo, listarLeiturasVideo } from '@/lib/api';
 import {
   erroDoArquivo,
   formatarTempo,
@@ -15,13 +17,17 @@ import {
   rotuloDaFoto,
   linkNoTempo,
   listaDeDuvidas,
+  listaEmFrase,
   mensagemAoComecar,
+  mensagemAoEscolher,
+  resumoDoParecido,
   rotuloDaFonte,
   rotuloDoCampo,
   tamanhoLegivel,
   textoDoEstado,
   textoDoQueFalta,
   tituloDaLeitura,
+  type EscolhaLeitura,
   type EtapaLeitura,
   type Leitura,
 } from '@/lib/leituraVideo';
@@ -93,14 +99,14 @@ function Comecar() {
     aoTexto(mensagemAoComecar(e));
   }
 
-  async function assistir() {
+  async function assistir(deNovo = false) {
     const url = link.trim();
     if (!url) return setErroLink('Cole o link do vídeo do YouTube.');
     setErroLink(null);
     setJaCadastrado(null);
     setMandando(true);
     try {
-      const r = await iniciarLeituraVideo(url);
+      const r = await iniciarLeituraVideo(url, deNovo);
       if (r?.leitura?.id) ir(`cadastro-video/${encodeURIComponent(r.leitura.id)}`);
       else setErroLink('O servidor não devolveu a leitura. Tente de novo.');
     } catch (e) {
@@ -155,13 +161,17 @@ function Comecar() {
         {jaCadastrado !== null ? (
           <Aviso tipo="alerta">
             <p>Este vídeo já foi cadastrado nesta conta.</p>
-            {jaCadastrado ? (
-              <p className="mt-2">
+            <p className="mt-2 flex flex-wrap gap-2">
+              {jaCadastrado ? (
                 <Botao tipo="primario" href={`#/motor/${encodeURIComponent(jaCadastrado)}`}>
                   Abrir o motor
                 </Botao>
-              </p>
-            ) : null}
+              ) : null}
+              <Botao icone={<RefreshCw />} carregando={mandando} disabled={ocupado} onClick={() => void assistir(true)}>
+                Analisar o vídeo de novo
+              </Botao>
+            </p>
+            <p className="mt-2 text-[13px] text-texto2">No fim, você escolhe se atualiza o motor que já tem ou se cadastra outro.</p>
           </Aviso>
         ) : null}
       </div>
@@ -261,7 +271,7 @@ function Comecar() {
                 <a href={`#/cadastro-video/${encodeURIComponent(l.id)}`} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-3 text-sm text-texto no-underline hover:bg-superficie2">
                   <span className="min-w-0 flex-1 basis-[220px] truncate font-medium">{tituloDaLeitura(l)}</span>
                   <span className="text-mudo">{l.criadoEm ? dataBR(l.criadoEm) : ''}</span>
-                  <Selo erro={l.estado === 'erro'} forte={l.estado === 'pronto'}>
+                  <Selo erro={l.estado === 'erro'} forte={l.estado === 'pronto' || l.estado === 'escolher'}>
                     {textoDoEstado(l.estado)}
                   </Selo>
                 </a>
@@ -381,6 +391,9 @@ function VerLeitura({ id }: { id: string }) {
   const l = leitura;
   const pronto = l.estado === 'pronto';
   const falhou = l.estado === 'erro';
+  const escolhendo = l.estado === 'escolher';
+  const cancelado = l.estado === 'cancelado';
+  const parado = pronto || falhou || escolhendo || cancelado;
   const duvidas = listaDeDuvidas(l.duvidas ?? []);
   const evidencias = l.evidencias ?? [];
   const fotos = l.fotos ?? [];
@@ -418,11 +431,25 @@ function VerLeitura({ id }: { id: string }) {
         <Aviso>{EXPLICACAO}</Aviso>
       </div>
 
+      {escolhendo && l.parecido ? <Escolher leitura={l} aoEscolhido={setLeitura} /> : null}
+
       <Bloco
-        titulo={pronto ? 'Motor cadastrado' : falhou ? 'A leitura não deu certo' : 'Lendo o vídeo'}
-        sub={!pronto && !falhou ? 'Pode levar alguns minutos. Esta tela se atualiza sozinha; pode sair e voltar depois.' : undefined}
+        titulo={
+          pronto
+            ? l.escolha === 'atualizar'
+              ? 'Motor atualizado'
+              : 'Motor cadastrado'
+            : falhou
+              ? 'A leitura não deu certo'
+              : escolhendo
+                ? 'Leitura pronta'
+                : cancelado
+                  ? 'Não cadastrado'
+                  : 'Lendo o vídeo'
+        }
+        sub={!parado ? 'Pode levar alguns minutos. Esta tela se atualiza sozinha; pode sair e voltar depois.' : undefined}
       >
-        {!pronto && !falhou ? (
+        {!parado ? (
           <div className="mb-4 grid gap-2">
             <div className="flex items-baseline justify-between gap-3">
               <span className="text-sm font-medium text-texto">{l.etapa || textoDoEstado(l.estado)}</span>
@@ -439,7 +466,7 @@ function VerLeitura({ id }: { id: string }) {
             <Etapa key={et.chave} etapa={et} />
           ))}
         </ol>
-        {!(l.etapas ?? []).length && !pronto && !falhou ? (
+        {!(l.etapas ?? []).length && !parado ? (
           <p className="m-0 flex items-center gap-2 text-sm text-texto2">
             <Giro /> {l.etapa || textoDoEstado(l.estado)}
           </p>
@@ -480,6 +507,17 @@ function VerLeitura({ id }: { id: string }) {
           </div>
         ) : null}
 
+        {cancelado ? (
+          <div className="mt-4 grid gap-3">
+            <Aviso>Você deixou o motor como estava. Nada foi cadastrado e as fotos deste vídeo foram descartadas.</Aviso>
+            <div>
+              <Botao icone={<Clapperboard />} href="#/cadastro-video">
+                Mandar outro vídeo
+              </Botao>
+            </div>
+          </div>
+        ) : null}
+
         {pronto ? (
           <div className="mt-4 grid gap-3">
             {l.maisDeUmMotor ? <Aviso tipo="alerta">O vídeo mostrava mais de um motor: cadastramos só o primeiro. Para os outros, mande um vídeo de cada.</Aviso> : null}
@@ -499,7 +537,7 @@ function VerLeitura({ id }: { id: string }) {
         ) : null}
       </Bloco>
 
-      {pronto ? (
+      {pronto || escolhendo ? (
         <>
           <Secao titulo="Fotos tiradas do vídeo" />
           {fotos.length ? (
@@ -554,7 +592,7 @@ function VerLeitura({ id }: { id: string }) {
         </>
       ) : null}
 
-      {pronto || falhou ? (
+      {parado ? (
         <>
           <Secao titulo="O que foi dito no vídeo" extra={l.duracao ? `${formatarTempo(l.duracao)} de vídeo${l.quadros ? ` · ${l.quadros} quadros` : ''}` : undefined} />
           <Cartao>
@@ -571,6 +609,87 @@ function VerLeitura({ id }: { id: string }) {
         </>
       ) : null}
     </>
+  );
+}
+
+/** A conta já tem um motor parecido: mostra qual é, o que muda se atualizar e as três escolhas. */
+function Escolher({ leitura, aoEscolhido }: { leitura: Leitura; aoEscolhido: (l: Leitura) => void }) {
+  const [enviando, setEnviando] = React.useState<EscolhaLeitura | null>(null);
+  const [erro, setErro] = React.useState<string | null>(null);
+  const p = leitura.parecido!;
+  const fotos = leitura.fotos?.length ?? 0;
+
+  async function escolher(acao: EscolhaLeitura) {
+    setErro(null);
+    setEnviando(acao);
+    try {
+      const r = await escolherNaLeituraVideo(leitura.id, acao);
+      if (r?.leitura) aoEscolhido(r.leitura);
+    } catch (e: any) {
+      // Já foi resolvida (outro clique ou outra aba): mostra como ficou.
+      if (e?.status === 409 && e?.codigo === 'JA_ESCOLHIDO' && e?.dados?.leitura) aoEscolhido(e.dados.leitura);
+      else setErro(mensagemAoEscolher(e));
+    } finally {
+      setEnviando(null);
+    }
+  }
+
+  return (
+    <Bloco
+      titulo="Você já tem este motor"
+      sub={p.mesmoVideo ? 'Este vídeo já está num motor da sua conta. O que você quer fazer?' : `Achamos na sua conta um motor com ${listaEmFrase(p.iguais)} iguais. O que você quer fazer?`}
+      className="mb-4"
+    >
+      <div className="grid gap-4">
+        <a
+          href={`#/motor/${encodeURIComponent(p.motorId)}`}
+          className="flex items-center gap-3 rounded-xl border border-borda bg-superficie p-3 text-texto no-underline hover:border-borda-forte hover:bg-superficie2"
+          title="Abrir o motor que você já tem"
+        >
+          {p.foto ? <Foto src={p.foto} alt="" className="size-14 shrink-0 rounded-lg" /> : <Film className="size-7 shrink-0 text-texto2" aria-hidden />}
+          <span className="min-w-0 flex-1">
+            <span className="block text-[13px] text-texto2">O motor que você já tem</span>
+            <span className="block font-medium">{resumoDoParecido(p.resumo)}</span>
+          </span>
+          <ExternalLink className="size-4 shrink-0 text-texto2" aria-hidden />
+        </a>
+
+        <div className="grid gap-2">
+          <p className="m-0 text-sm font-medium text-texto">Se atualizar, muda isto:</p>
+          {p.mudancas.length ? (
+            <ul className="m-0 grid list-none gap-1.5 p-0">
+              {p.mudancas.map((m) => (
+                <li key={m.campo} className="grid grid-cols-[minmax(0,140px)_minmax(0,1fr)] items-baseline gap-x-4 text-sm max-[560px]:grid-cols-1">
+                  <span className="text-texto first-letter:uppercase">{m.rotulo}</span>
+                  <span className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="break-words text-mudo">{m.antes || 'vazio'}</span>
+                    <ArrowRight className="size-3.5 shrink-0 text-texto2" aria-label="passa a" />
+                    <span className="break-words font-medium text-texto">{m.depois}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="m-0 text-sm text-texto2">Os dados do vídeo são iguais aos do motor que você já tem.</p>
+          )}
+          {fotos ? <p className="m-0 text-sm text-texto2">{`O motor também ganha ${fotos === 1 ? '1 foto' : `${fotos} fotos`} do vídeo.`}</p> : null}
+        </div>
+
+        {erro ? <Aviso tipo="erro">{erro}</Aviso> : null}
+        <div className="flex flex-wrap gap-2">
+          <Botao tipo="primario" icone={<RefreshCw />} carregando={enviando === 'atualizar'} disabled={!!enviando && enviando !== 'atualizar'} onClick={() => void escolher('atualizar')}>
+            Atualizar o motor que já tenho
+          </Botao>
+          <Botao icone={<Copy />} carregando={enviando === 'novo'} disabled={!!enviando && enviando !== 'novo'} onClick={() => void escolher('novo')}>
+            Cadastrar como outro motor
+          </Botao>
+          <Botao tipo="texto" carregando={enviando === 'cancelar'} disabled={!!enviando && enviando !== 'cancelar'} onClick={() => void escolher('cancelar')}>
+            Deixar como está
+          </Botao>
+        </div>
+        <p className="m-0 text-[13px] text-texto2">Deixar como está não muda nada no motor que você já tem e descarta as fotos deste vídeo.</p>
+      </div>
+    </Bloco>
   );
 }
 

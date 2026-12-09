@@ -10,7 +10,16 @@
  * A chave nunca vai para o log nem para a resposta.
  */
 import { ErroLeituraIA, configDaIA, extrairJson, modelosDaIA } from './leituraIA.service.js';
-import { INSTRUCAO_TRANSCRICAO, INSTRUCAO_VIDEO, INSTRUCAO_VIDEO_PELO_LINK, TEXTO_TRANSCRICAO, TEXTO_VIDEO, transcricaoEmTexto } from '../utils/leituraVideo.js';
+import {
+  INSTRUCAO_DADOS_NAS_IMAGENS,
+  INSTRUCAO_TRANSCRICAO,
+  INSTRUCAO_VIDEO,
+  INSTRUCAO_VIDEO_PELO_LINK,
+  TEXTO_DADOS_NAS_IMAGENS,
+  TEXTO_TRANSCRICAO,
+  TEXTO_VIDEO,
+  transcricaoEmTexto,
+} from '../utils/leituraVideo.js';
 
 // Vídeo leva tempo: cada chamada espera até 6 min e o pedido todo (com os modelos reserva) até 12 min.
 const TEMPO_POR_CHAMADA_MS = 6 * 60_000;
@@ -146,6 +155,17 @@ export async function entenderMotor({ titulo = '', descricao = '', transcricao =
   partes.push({ text: TEXTO_VIDEO });
   const r = await chamada({ tipo: 'motor', sistema: INSTRUCAO_VIDEO, partes });
   return jsonDa(r, 'Não conseguimos entender o vídeo.');
+}
+
+/**
+ * Segunda olhada (pedido do dono em 09/12/2026): as imagens do vídeo em que há dados escritos (selo, ficha, caderno,
+ * quadro, tela), de perto e na resolução do vídeo. `imagens`: [{ tempo, base64 }].
+ */
+export async function lerDadosDasImagens({ imagens = [] }) {
+  const partes = imagens.flatMap((i) => [{ text: `Foto do vídeo em ${i.tempo} s:` }, { inlineData: { mimeType: 'image/jpeg', data: i.base64 } }]);
+  partes.push({ text: TEXTO_DADOS_NAS_IMAGENS });
+  const r = await chamada({ tipo: 'dados', sistema: INSTRUCAO_DADOS_NAS_IMAGENS, partes });
+  return jsonDa(r, 'Não conseguimos ler os dados nas imagens do vídeo.');
 }
 
 /**

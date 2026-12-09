@@ -119,7 +119,10 @@ export const criarMotor = (corpo: unknown) => api.post('/v2/motores', corpo);
 export const lerAnotacao = (base64: string) => api.post('/v2/motores/ler-anotacao', { base64, mime: 'image/jpeg' }, { tempo: 120000 });
 /* ---------- cadastro por vídeo (link do YouTube ou arquivo; a leitura roda no servidor) ---------- */
 
-export const iniciarLeituraVideo = (url: string) => api.post('/v2/motores/ler-video', { url }, { tempo: 60000 });
+/** `deNovo`: o vídeo já está num motor da conta e a pessoa quer ler de novo (no fim ela escolhe atualizar ou cadastrar outro). */
+export const iniciarLeituraVideo = (url: string, deNovo = false) => api.post('/v2/motores/ler-video', deNovo ? { url, deNovo: true } : { url }, { tempo: 60000 });
+/** A conta já tinha um motor parecido: 'atualizar' o que já tem, cadastrar um 'novo' ou 'cancelar' (deixar como está). */
+export const escolherNaLeituraVideo = (id: string, acao: 'atualizar' | 'novo' | 'cancelar') => api.post(`/v2/motores/ler-video/${encodeURIComponent(id)}/escolha`, { acao }, { tempo: 60000 });
 export const lerLeituraVideo = (id: string) => api.get(`/v2/motores/ler-video/${encodeURIComponent(id)}`, undefined, { tempo: 20000 });
 export const listarLeiturasVideo = () => api.get('/v2/motores/ler-video', undefined, { tempo: 20000 });
 

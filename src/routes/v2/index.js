@@ -19,7 +19,7 @@ import {
   excluirMotor,
 } from "../../controllers/v2/motores.js";
 import { lerAnotacaoMotor } from "../../controllers/v2/leituraMotor.js";
-import { lerVideoDoYoutube, lerVideoDoArquivo, obterLeituraVideo, listarLeiturasVideo } from "../../controllers/v2/cadastroPorVideo.js";
+import { lerVideoDoYoutube, lerVideoDoArquivo, obterLeituraVideo, listarLeiturasVideo, escolherNaLeituraVideo } from "../../controllers/v2/cadastroPorVideo.js";
 import { listarAcervo, obterAcervo, pacoteAcervo, versaoDoPacote } from "../../controllers/v2/acervo.js";
 import { editarAcervoPainel, obterAcervoPainel } from "../../controllers/v2/painelAcervo.js";
 import {
@@ -109,6 +109,8 @@ router.post("/motores/ler-video", limitarTaxa({ nome: "lervideo", max: 10 }), as
 router.post("/motores/ler-video/arquivo", limitarTaxa({ nome: "lervideoarquivo", max: 10 }), assinc(lerVideoDoArquivo));
 router.get("/motores/ler-video", assinc(listarLeiturasVideo));
 router.get("/motores/ler-video/:id", assinc(obterLeituraVideo));
+// A conta já tinha um motor parecido: atualizar o que já tem, cadastrar outro ou deixar como está.
+router.post("/motores/ler-video/:id/escolha", limitarTaxa({ nome: "lervideoescolha", max: 30 }), assinc(escolherNaLeituraVideo));
 router.get("/motores/:id", assinc(obterMotor));
 router.put("/motores/:id", assinc(atualizarMotor));
 router.delete("/motores/:id", assinc(excluirMotor));
