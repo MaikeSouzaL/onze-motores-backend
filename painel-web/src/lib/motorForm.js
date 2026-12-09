@@ -39,6 +39,7 @@ export const CAMPOS_DA_PLACA = [
   'frequencia',
   'amperagem',
   'observacoes',
+  'videoUrl',
   'tags',
   'fotoPlacaUrl',
   'fotosMotorUrls',
@@ -53,6 +54,19 @@ const VAZIO = { area: '', auxiliar: { passe: '', espiras: '', fio: '', capacitor
 export function numeroDe(t) {
   const v = parseFloat(String(t ?? '').replace(',', '.'));
   return Number.isFinite(v) ? v : 0;
+}
+
+/**
+ * Link do vídeo do motor no YouTube (pedido do dono em 09/12/2026). Vazio: ''. Aceita sem "https://" (como se copia
+ * da barra do navegador); outro site ou texto solto: null. A API aceita só youtube.com, m., music. e youtu.be.
+ */
+export function linkDoYoutube(texto) {
+  const t = String(texto ?? '').trim();
+  if (!t) return '';
+  const url = /^[a-z][a-z0-9+.-]*:/i.test(t) ? t : `https://${t.replace(/^\/+/, '')}`;
+  const m = /^https?:\/\/((?:www|m|music)\.)?(youtube\.com|youtu\.be)(\/[^\s<>"']+)$/i.exec(url);
+  if (!m || url.length > 500) return null;
+  return `https://${(m[1] ?? '').toLowerCase()}${m[2].toLowerCase()}${m[3]}`;
 }
 
 export const apenasNumero = (t, decimal = false) => String(t ?? '').replace(decimal ? /[^0-9.,]/g : /[^0-9]/g, '');
@@ -167,6 +181,7 @@ export function formVazio() {
     bivolt: false,
     ligacaoMono: '',
     observacoes: '',
+    video: '',
     etiquetas: [],
     etiquetaNova: '',
     fotoPlaca: null,
@@ -211,6 +226,7 @@ export function formDeMotor(m) {
     pacote: semUnidadeNoFim(m.pacote, 'mm'),
     ...lerArea(m.area),
     observacoes: m.observacoes ?? '',
+    video: m.videoUrl ?? '',
     etiquetas: limparEtiquetas(Array.isArray(m.tags) ? m.tags : []),
     fotoPlaca: m.fotoPlacaUrl || null,
     fotos: Array.isArray(m.fotosMotorUrls) ? m.fotosMotorUrls.filter(Boolean) : [],
@@ -276,6 +292,7 @@ export function validar(f) {
     f.aux.forEach((q, i) => {
       if (q.x.trim() && numeroDe(q.x) < 2) e[`aux${i}`] = 'O passo é o número depois do “1:”, e tem que ser 2 ou mais.';
     });
+  if (linkDoYoutube(f.video) === null) e.video = 'Cole o link do vídeo no YouTube, por exemplo https://youtu.be/…';
   return e;
 }
 
@@ -369,6 +386,7 @@ export function payloadDeForm(f, original = null) {
     ligacao: mono ? f.ligacaoMono.trim().slice(0, 120) : [f.ligacao === 'Y' ? 'Estrela' : 'Triângulo', `${f.pontas} pontas`, numeroDe(f.ramos) > 1 ? 'paralelo' : ''].filter(Boolean).join(', '),
     possuiAuxiliar: mono,
     observacoes: f.observacoes.trim(),
+    videoUrl: linkDoYoutube(f.video) ?? '',
     tags: limparEtiquetas([...f.etiquetas, ...String(f.etiquetaNova ?? '').split(',')]),
     bobinagem: bobinagemDeForm(f, original),
   };

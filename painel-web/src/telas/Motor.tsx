@@ -22,6 +22,7 @@ import {
   formDeMotor,
   formParaDuplicar,
   limparEtiquetas,
+  linkDoYoutube,
   mudancasDoMotor,
   payloadDeForm,
   polosDaRotacao,
@@ -580,11 +581,12 @@ function CartaoEnrolamentoAntigo({ m }: { m: any }) {
   );
 }
 
-function CartaoObservacoes({ f, setF }: { f: FormMotor; setF: SetF }) {
+function CartaoObservacoes({ f, e, setF }: { f: FormMotor; e: Record<string, string>; setF: SetF }) {
+  const video = linkDoYoutube(f.video);
   const incluir = () => setF((a) => ({ etiquetas: limparEtiquetas([...a.etiquetas, ...a.etiquetaNova.split(',')]), etiquetaNova: '' }));
   const cheio = f.etiquetas.length >= MAX_ETIQUETAS;
   return (
-    <Bloco titulo="Observações e etiquetas">
+    <Bloco titulo="Observações, vídeo e etiquetas">
       <div className="grid gap-4">
         <Campo
           rotulo="Observações"
@@ -595,6 +597,24 @@ function CartaoObservacoes({ f, setF }: { f: FormMotor; setF: SetF }) {
           placeholder="Ex.: motor de bomba, enrolamento original"
           ortografia
           aoDigitar={(observacoes) => setF({ observacoes })}
+        />
+        <Campo
+          rotulo="Vídeo no YouTube"
+          id="video"
+          valor={f.video}
+          max={500}
+          placeholder="https://youtu.be/…"
+          erro={e.video}
+          ajuda={
+            video ? (
+              <a href={video} target="_blank" rel="noopener noreferrer" className="text-acento underline-offset-2 hover:underline">
+                Abrir o vídeo no YouTube
+              </a>
+            ) : (
+              'Cole o link do vídeo deste motor. No app aparece o botão “Assistir ao vídeo”.'
+            )
+          }
+          aoDigitar={(v) => setF({ video: v })}
         />
         <div className="flex min-w-0 flex-col gap-1.5">
           <label htmlFor="etiqueta-nova" className="text-[13px] font-medium text-texto2">
@@ -1123,7 +1143,7 @@ export default function Motor() {
   const fotosEObs = (
     <>
       <CartaoFotos f={f} setF={setF} enviando={enviando} enviarFoto={enviarFoto} enviarPdf={enviarPdf} />
-      <CartaoObservacoes f={f} setF={setF} />
+      <CartaoObservacoes f={f} e={erros} setF={setF} />
     </>
   );
 

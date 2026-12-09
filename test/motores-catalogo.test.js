@@ -117,6 +117,32 @@ test("catálogo ligado: abre o detalhe e favorita o motor de outra conta, mas n�
   assert.equal(dono.json.motor.seu, true);
 });
 
+test("vídeo do motor: aceita só link do YouTube, quem vê o motor recebe o link e vazio tira", async () => {
+  await catalogo(true);
+  const id = String(motorDaCarol._id);
+  const ruim = await api("PUT", `/api/v2/motores/${id}`, { token: fb("carol"), corpo: { videoUrl: "https://exemplo.com/video" } });
+  assert.equal(ruim.status, 400);
+  const script = await api("PUT", `/api/v2/motores/${id}`, { token: fb("carol"), corpo: { videoUrl: "javascript:alert(1)//youtube.com/" } });
+  assert.equal(script.status, 400);
+  for (const link of ["https://youtu.be/abc123XYZ_-?si=1", "https://www.youtube.com/watch?v=abc123", "https://m.youtube.com/shorts/abc123"]) {
+    const ok = await api("PUT", `/api/v2/motores/${id}`, { token: fb("carol"), corpo: { videoUrl: link } });
+    assert.equal(ok.status, 200, link);
+    assert.equal(ok.json.motor.videoUrl, link);
+  }
+  // Outra conta que vê o motor pelo catálogo também recebe o link para assistir.
+  const outro = await api("GET", `/api/v2/motores/${id}`, { token: fb("dan") });
+  assert.equal(outro.json.motor.videoUrl, "https://m.youtube.com/shorts/abc123");
+  const lista = await api("GET", "/api/v2/motores?mostrar=todos", { token: fb("dan") });
+  assert.ok(JSON.stringify(lista.json).includes("m.youtube.com/shorts/abc123"));
+  const vazio = await api("PUT", `/api/v2/motores/${id}`, { token: fb("carol"), corpo: { videoUrl: "" } });
+  assert.equal(vazio.status, 200);
+  assert.equal((await Motor.findById(id).lean()).videoUrl, "");
+  const novo = await api("POST", "/api/v2/motores", { token: fb("carol"), corpo: { marca: "Eberle", videoUrl: "https://youtu.be/xyz" } });
+  assert.equal(novo.status, 201);
+  assert.equal(novo.json.motor.videoUrl, "https://youtu.be/xyz");
+  await Motor.deleteOne({ _id: novo.json.motor.id });
+});
+
 test("admin vê o catálogo mesmo com ele desligado para o plano grátis", async () => {
   await catalogo(false);
   const r = await api("GET", "/api/v2/motores?mostrar=todos", { token: fb("adm") });

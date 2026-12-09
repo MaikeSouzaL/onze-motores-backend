@@ -42,6 +42,7 @@ const motorSchema = new mongoose.Schema(
     fotoPlacaUrl: { type: String }, // URL da imagem da placa
     fotosMotorUrls: [{ type: String }], // Array de URLs de outras fotos
     servicoImagem: { type: String }, // Imagem do serviço/desenho
+    videoUrl: { type: String, trim: true }, // Link do vídeo do motor no YouTube (pedido do dono em 09/12/2026)
     
     // PDF do Motor (armazenado no Google Drive)
     pdfMotorUrl: { type: String }, // URL do PDF do motor

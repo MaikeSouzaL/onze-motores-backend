@@ -2,6 +2,11 @@ import Joi from "joi";
 
 const texto = (max = 200) => Joi.string().trim().max(max).allow("");
 const urlHttp = Joi.string().trim().max(2000).pattern(/^https?:\/\//i).allow("");
+/** Só link do YouTube (youtube.com, m., music. ou youtu.be): o app abre o vídeo do motor por ele. Vazio tira o vídeo. */
+export const LINK_YOUTUBE = /^https?:\/\/((www|m|music)\.)?(youtube\.com|youtu\.be)\/[^\s<>"']+$/i;
+const urlYoutube = Joi.string().trim().max(500).pattern(LINK_YOUTUBE).allow("").messages({
+  "string.pattern.base": "Use um link do YouTube (youtube.com ou youtu.be).",
+});
 
 const fio = Joi.object({
   quantidade: Joi.number().integer().min(1).max(50).required(),
@@ -67,7 +72,8 @@ const camposMotor = {
   pdfMotorId: texto(120),
   pdfMotorName: texto(200),
   observacoes: texto(5000),
-  tags: Joi.array().items(Joi.string().trim().max(40)).max(30),
+  videoUrl: urlYoutube,
+  tags:Joi.array().items(Joi.string().trim().max(40)).max(30),
   bobinagem: bobinagemSchema.allow(null),
 };
 

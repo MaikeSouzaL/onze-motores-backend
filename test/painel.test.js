@@ -22,7 +22,7 @@ import AppConfig from "../src/models/AppConfig.js";
 import AcervoMotor from "../src/models/AcervoMotor.js";
 import UsoDiario from "../src/models/UsoDiario.js";
 import { criarEmissor } from "./_suporte/firebase.js";
-import { formVazio, formDeMotor, mudancasDoMotor, payloadDeForm } from "../painel-web/src/lib/motorForm.js";
+import { formVazio, formDeMotor, mudancasDoMotor, payloadDeForm, linkDoYoutube, validar } from "../painel-web/src/lib/motorForm.js";
 import { semearAcervo } from "../src/utils/acervoSeed.js";
 import { gerarChaves } from "../src/utils/acervoNormalizacao.js";
 
@@ -397,6 +397,7 @@ test("cadastro pelo painel: o formulário passa no validador, vai para a conta d
     etiquetas: ["bomba"],
     etiquetaNova: "compressor",
     observacoes: "Cadastrado pelo painel",
+    video: "youtube.com/watch?v=abc123",
   };
   const criado = await api("POST", "/api/v2/motores", { token: adm, corpo: payloadDeForm(f) });
   assert.equal(criado.status, 201, criado.texto);
@@ -411,6 +412,7 @@ test("cadastro pelo painel: o formulário passa no validador, vai para a conta d
   assert.equal(salvo.bitolaFio, "2×18 AWG");
   assert.equal(salvo.ligacao, "Triângulo, 12 pontas, paralelo");
   assert.deepEqual(salvo.tags, ["bomba", "compressor"]);
+  assert.equal(salvo.videoUrl, "https://youtube.com/watch?v=abc123", "link sem https vira link completo");
   assert.deepEqual(
     {
       fases: salvo.bobinagem.fases,
@@ -427,6 +429,7 @@ test("cadastro pelo painel: o formulário passa no validador, vai para a conta d
   const lido = (await api("GET", `/api/v2/admin/painel/motores/${id}`, { token: adm })).json.data.motor;
   const inicial = formDeMotor(lido);
   assert.deepEqual([inicial.potencia, inicial.rotacao, inicial.sb, inicial.st, inicial.sh, inicial.pontas, inicial.ramos], ["5", "1740", "4", "", "15", "12", "2"]);
+  assert.equal(inicial.video, "https://youtube.com/watch?v=abc123");
   assert.deepEqual(mudancasDoMotor(inicial, structuredClone(inicial), { original: lido.bobinagem }), {});
 
   const corpo = mudancasDoMotor(inicial, { ...structuredClone(inicial), modelo: "W22 112M", espirasTri: "30" }, { original: lido.bobinagem });
@@ -444,9 +447,26 @@ test("cadastro pelo painel: o formulário passa no validador, vai para a conta d
   assert.equal((await api("PUT", `/api/v2/motores/${k._id}`, { token: adm, corpo: kc })).status, 200);
   const k2 = await Motor.findById(k._id).lean();
   assert.deepEqual([k2.uid, k2.observacoes, k2.passe, k2.temEsquema], ["ana", "Conferido", "1-4-6", true]);
+  // Vídeo num motor antigo de outra conta: só o link vai ao servidor; link de outro site não passa no formulário.
+  assert.deepEqual(validar({ ...structuredClone(kf), video: "https://vimeo.com/123" }).video, "Cole o link do vídeo no YouTube, por exemplo https://youtu.be/…");
+  const kv = mudancasDoMotor(kf, { ...structuredClone(kf), video: " https://youtu.be/K0hlb4ch " }, { soPlaca: true });
+  assert.deepEqual(kv, { videoUrl: "https://youtu.be/K0hlb4ch" });
+  assert.equal((await api("PUT", `/api/v2/motores/${k._id}`, { token: adm, corpo: kv })).status, 200);
+  assert.equal((await Motor.findById(k._id).lean()).videoUrl, "https://youtu.be/K0hlb4ch");
 
   assert.equal((await api("DELETE", `/api/v2/motores/${id}`, { token: adm })).status, 200);
   assert.equal(await Motor.countDocuments({ _id: id }), 0);
+});
+
+test("linkDoYoutube: aceita os jeitos de copiar o link e recusa outro site", () => {
+  assert.equal(linkDoYoutube(""), "");
+  assert.equal(linkDoYoutube("   "), "");
+  assert.equal(linkDoYoutube("youtu.be/abc?si=x"), "https://youtu.be/abc?si=x");
+  assert.equal(linkDoYoutube("WWW.YouTube.com/watch?v=AbC"), "https://www.youtube.com/watch?v=AbC");
+  assert.equal(linkDoYoutube("http://m.youtube.com/shorts/x1"), "https://m.youtube.com/shorts/x1");
+  for (const ruim of ["https://vimeo.com/1", "youtube.com", "https://youtube.com/", "javascript:alert(1)", "https://youtube.com.golpe.com/x", "texto qualquer"]) {
+    assert.equal(linkDoYoutube(ruim), null, ruim);
+  }
 });
 
 test("usuário: plano, motores e 404", async () => {

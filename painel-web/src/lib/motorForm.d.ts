@@ -36,6 +36,8 @@ export type FormMotor = {
   bivolt: boolean;
   ligacaoMono: string;
   observacoes: string;
+  /** Link do vídeo do motor no YouTube, como foi digitado. */
+  video: string;
   etiquetas: string[];
   etiquetaNova: string;
   fotoPlaca: string | null;
@@ -55,6 +57,7 @@ export declare const MAX_FOTOS_MOTOR: number;
 export declare const MAX_ETIQUETAS: number;
 export declare const MAX_LETRAS_ETIQUETA: number;
 export declare const CAMPOS_DA_PLACA: string[];
+export declare function linkDoYoutube(texto: unknown): string | null;
 export declare function numeroDe(t: unknown): number;
 export declare function apenasNumero(t: unknown, decimal?: boolean): string;
 export declare function semUnidadeNoFim(x: unknown, unidade: string): string;
