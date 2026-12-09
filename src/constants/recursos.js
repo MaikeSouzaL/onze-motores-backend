@@ -30,6 +30,8 @@ export const RECURSOS = {
   motorPorFoto: { porDia: true, legado: null, padrao: "pago" },
   // Cadastro por vídeo (09/12/2026): o servidor baixa, corta em quadros, transcreve e a IA cadastra o motor. Começa pago: cada leitura custa.
   motorPorVideo: { porDia: true, legado: null, padrao: "pago" },
+  // Cadastro por PDF (09/12/2026): a IA lê o PDF (tabela de fabricante, fichas) e cadastra todos os motores. Começa pago.
+  motorPorPdf: { porDia: true, legado: null, padrao: "pago" },
   fotosMotor: { porDia: true, legado: null, padrao: "livre", segue: "editarMotores" },
   historicoMotor: { porDia: true, legado: null, padrao: "livre" },
   favoritos: { porDia: true, legado: null, padrao: "livre" },

@@ -20,6 +20,7 @@ import {
 } from "../../controllers/v2/motores.js";
 import { lerAnotacaoMotor } from "../../controllers/v2/leituraMotor.js";
 import { lerVideoDoYoutube, lerVideoDoArquivo, obterLeituraVideo, listarLeiturasVideo, escolherNaLeituraVideo } from "../../controllers/v2/cadastroPorVideo.js";
+import { lerPdf, obterLeituraPdf, listarLeiturasPdf } from "../../controllers/v2/cadastroPorPdf.js";
 import { listarAcervo, obterAcervo, pacoteAcervo, versaoDoPacote } from "../../controllers/v2/acervo.js";
 import { editarAcervoPainel, obterAcervoPainel } from "../../controllers/v2/painelAcervo.js";
 import {
@@ -111,6 +112,10 @@ router.get("/motores/ler-video", assinc(listarLeiturasVideo));
 router.get("/motores/ler-video/:id", assinc(obterLeituraVideo));
 // A conta já tinha um motor parecido: atualizar o que já tem, cadastrar outro ou deixar como está.
 router.post("/motores/ler-video/:id/escolha", limitarTaxa({ nome: "lervideoescolha", max: 30 }), assinc(escolherNaLeituraVideo));
+// Cadastro por PDF (09/12/2026): o PDF cru no corpo; a IA cadastra todos os motores dele em segundo plano.
+router.post("/motores/ler-pdf", limitarTaxa({ nome: "lerpdf", max: 10 }), assinc(lerPdf));
+router.get("/motores/ler-pdf", assinc(listarLeiturasPdf));
+router.get("/motores/ler-pdf/:id", assinc(obterLeituraPdf));
 router.get("/motores/:id", assinc(obterMotor));
 router.put("/motores/:id", assinc(atualizarMotor));
 router.delete("/motores/:id", assinc(excluirMotor));

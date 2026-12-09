@@ -43,7 +43,7 @@ export const NAV: Array<{ grupo: string | null; itens: Item[] }> = [
 ];
 
 /** Tela de detalhe acende o item da lista dela no menu. */
-const MENU_DE: Record<string, string> = { usuario: 'usuarios', pedido: 'pedidos', motor: 'motores', ficha: 'motores', 'cadastro-video': 'motores' };
+const MENU_DE: Record<string, string> = { usuario: 'usuarios', pedido: 'pedidos', motor: 'motores', ficha: 'motores', 'cadastro-video': 'motores', 'cadastro-pdf': 'motores' };
 
 function useTema(): [Tema, () => void] {
   const [t, setT] = React.useState<Tema>(temaAtual());

@@ -127,13 +127,26 @@ export const lerLeituraVideo = (id: string) => api.get(`/v2/motores/ler-video/${
 export const listarLeiturasVideo = () => api.get('/v2/motores/ler-video', undefined, { tempo: 20000 });
 
 /** Manda o arquivo CRU (sem JSON nem base64) e avisa o progresso de 0 a 1. Os erros saem como ErroApi, igual aos outros. */
-export async function enviarVideoParaLeitura(arquivo: File, aoProgresso: (fracao: number) => void, cancelar?: AbortSignal): Promise<any> {
+export function enviarVideoParaLeitura(arquivo: File, aoProgresso: (fracao: number) => void, cancelar?: AbortSignal): Promise<any> {
+  return enviarArquivoCru('/api/v2/motores/ler-video/arquivo', arquivo, arquivo.type || 'video/mp4', 'O vídeo é grande demais.', aoProgresso, cancelar);
+}
+
+/* ---------- cadastro por PDF (a IA lê o PDF e o servidor cadastra todos os motores dele) ---------- */
+
+export function enviarPdfParaLeitura(arquivo: File, aoProgresso: (fracao: number) => void, cancelar?: AbortSignal): Promise<any> {
+  return enviarArquivoCru('/api/v2/motores/ler-pdf', arquivo, 'application/pdf', 'O PDF é grande demais.', aoProgresso, cancelar);
+}
+export const lerLeituraPdf = (id: string) => api.get(`/v2/motores/ler-pdf/${encodeURIComponent(id)}`, undefined, { tempo: 20000 });
+export const listarLeiturasPdf = () => api.get('/v2/motores/ler-pdf', undefined, { tempo: 20000 });
+
+/** O envio cru do vídeo e do PDF: o arquivo no corpo, o nome no cabeçalho e o progresso de 0 a 1. */
+async function enviarArquivoCru(caminho: string, arquivo: File, tipo: string, grande: string, aoProgresso: (fracao: number) => void, cancelar?: AbortSignal): Promise<any> {
   const token = await pegarToken();
-  const url = new URL('/api/v2/motores/ler-video/arquivo', location.origin).toString();
+  const url = new URL(caminho, location.origin).toString();
   return new Promise((ok, falha) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
-    xhr.setRequestHeader('Content-Type', arquivo.type || 'video/mp4');
+    xhr.setRequestHeader('Content-Type', tipo);
     xhr.setRequestHeader('X-Nome-Arquivo', encodeURIComponent(arquivo.name));
     xhr.setRequestHeader('Accept', 'application/json');
     if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
@@ -159,7 +172,7 @@ export async function enviarVideoParaLeitura(arquivo: File, aoProgresso: (fracao
       const msg =
         (typeof dados?.message === 'string' && dados.message) ||
         (typeof dados?.error === 'string' && dados.error) ||
-        (xhr.status === 413 ? 'O vídeo é grande demais.' : xhr.status >= 500 ? 'O servidor teve um problema. Tente de novo.' : 'Não foi possível concluir.');
+        (xhr.status === 413 ? grande : xhr.status >= 500 ? 'O servidor teve um problema. Tente de novo.' : 'Não foi possível concluir.');
       falha(new ErroApi(msg, { status: xhr.status, codigo: dados?.codigo ?? '', dados }));
     };
     cancelar?.addEventListener('abort', () => xhr.abort(), { once: true });

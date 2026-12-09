@@ -21,6 +21,7 @@ import {
   transcricaoEmTexto,
 } from '../utils/leituraVideo.js';
 import { INSTRUCAO_MINIATURA, TEXTO_MINIATURA } from '../utils/miniaturaMotor.js';
+import { INSTRUCAO_PDF, TEXTO_PDF } from '../utils/leituraPdf.js';
 
 // Vídeo leva tempo: cada chamada espera até 6 min e o pedido todo (com os modelos reserva) até 12 min.
 const TEMPO_POR_CHAMADA_MS = 6 * 60_000;
@@ -178,6 +179,13 @@ export async function escolherFotoDoMotor({ imagens = [] }) {
   partes.push({ text: TEXTO_MINIATURA });
   const r = await chamada({ tipo: 'miniatura', sistema: INSTRUCAO_MINIATURA, partes });
   return jsonDa(r, 'Não conseguimos escolher a foto do motor.');
+}
+
+/** Cadastro por PDF: a IA lê o PDF inteiro (base64) e devolve { obj: { motores: [...] }, modelo }. */
+export async function lerMotoresDoPdf({ base64 }) {
+  const partes = [{ inlineData: { mimeType: 'application/pdf', data: base64 } }, { text: TEXTO_PDF }];
+  const r = await chamada({ tipo: 'pdf', sistema: INSTRUCAO_PDF, partes });
+  return jsonDa(r, 'Não conseguimos ler este PDF.');
 }
 
 /**

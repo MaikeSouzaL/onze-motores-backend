@@ -12,6 +12,7 @@ import { enviarPrecosPendentes } from "./services/playPrecos.service.js";
 import { iniciarExclusoesAgendadas } from "./services/exclusaoAgendada.service.js";
 import { corrigirIndicesFavoritos } from "./services/indicesFavoritos.service.js";
 import { retomarLeiturasDeVideo } from "./services/cadastroPorVideo.service.js";
+import { retomarLeiturasDePdf } from "./services/cadastroPorPdf.service.js";
 
 // Importar serviço de backup (CommonJS)
 import { createRequire } from "module";
@@ -27,6 +28,7 @@ async function createApp() {
     startMotorWatcher(); // Watcher de mudanças
     // Cadastro por vídeo: o que estava na fila volta para a fila; o que estava no meio vira erro (o servidor reiniciou).
     retomarLeiturasDeVideo().catch((e) => console.error("[VIDEO] retomada das leituras falhou:", e?.message || e));
+    retomarLeiturasDePdf().catch((e) => console.error("[PDF] retomada das leituras falhou:", e?.message || e));
     await iniciarReconferenciaPlay(); // Reconsulta as assinaturas da Google Play a cada 6 h (só com credencial)
     // Preço do admin que ainda não foi para a Play (credencial nova, ou falha no último envio): manda agora.
     enviarPrecosPendentes().catch((e) => console.error("[GOOGLE_PLAY] envio dos preços pendentes falhou:", e?.message || e));

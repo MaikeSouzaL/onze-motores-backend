@@ -46,6 +46,13 @@ export const RECURSOS: Record<string, Recurso> = {
     grupo: 'Motores',
     unidade: ['leitura', 'leituras', 'a'],
   },
+  motorPorPdf: {
+    titulo: 'Cadastro por PDF',
+    texto:
+      'Mandar um PDF com dados de rebobinagem (tabela do fabricante, fichas, catálogo): o servidor lê o documento e cadastra todos os motores dele de uma vez. O que a conta já tem não é cadastrado de novo. Cada leitura usa o Gemini, do Google, ligado no servidor.',
+    grupo: 'Motores',
+    unidade: ['leitura', 'leituras', 'a'],
+  },
   fotosMotor: { titulo: 'Fotos do motor', texto: 'Pôr e tirar fotos do motor e da placa.', grupo: 'Motores', unidade: ['foto', 'fotos', 'a'], segue: 'editarMotores' },
   historicoMotor: { titulo: 'Histórico do motor', texto: 'Os reparos e as entradas na oficina de cada motor.', grupo: 'Motores', unidade: ['histórico', 'históricos', 'o'] },
   favoritos: { titulo: 'Favoritos', texto: 'Marcar motores e fichas como favoritos.', grupo: 'Motores', unidade: ['favorito', 'favoritos', 'o'] },
