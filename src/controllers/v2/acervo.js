@@ -5,21 +5,28 @@ import { negarSemPermissao } from "../../services/plano.service.js";
 import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
 import { regexContem, escapeRegExp, inteiroLimitado } from "../../utils/seguranca.js";
 import { separarPotencia, FOLGA_POTENCIA } from "../../utils/buscaPotencia.js";
+import { condicoesDasMedidas, expressaoDaDistancia, medidaDaUrl, medidasDosFiltros } from "../../utils/buscaMedidas.js";
 
 function erro(res, status, codigo, message, extra = {}) {
   return res.status(status).json({ success: false, codigo, message, ...extra });
 }
 
-/** Filtro do Mongo para o acervo a partir dos filtros já saneados. */
-export function montarFiltroAcervo({ q, marca, fase, polos, ranhuras }, favoritosIds = null) {
+/**
+ * Filtro do Mongo para o acervo a partir dos filtros já saneados. Medidas do pacote ("90x70" na busca, ou
+ * comprimento e diâmetro da folha "Achar pelas medidas") viram faixas com 3% de folga (utils/buscaMedidas.js).
+ */
+export function montarFiltroAcervo({ q, marca, fase, polos, ranhuras, comprimento, diametro }, favoritosIds = null) {
   const filtro = {};
   if (fase) filtro.fase = fase;
   if (polos) filtro.polos = polos;
   if (ranhuras) filtro.ranhuras = ranhuras;
   if (marca) filtro.marca = regexContem(marca, 60);
-  const { termos: todos, potenciaCv } = separarPotencia(q || "");
+  const { resto, medidas } = medidasDosFiltros({ q: q || "", comprimento, diametro });
+  const { termos: todos, potenciaCv } = separarPotencia(resto);
   const termos = todos.slice(0, 6);
-  if (termos.length) filtro.$and = termos.map((t) => ({ busca: new RegExp(escapeRegExp(t.slice(0, 40))) }));
+  const e = termos.map((t) => ({ busca: new RegExp(escapeRegExp(t.slice(0, 40))) }));
+  if (medidas) e.push(...condicoesDasMedidas(medidas));
+  if (e.length) filtro.$and = e;
   if (potenciaCv) filtro.potenciaCv = { $gte: potenciaCv * (1 - FOLGA_POTENCIA), $lte: potenciaCv * (1 + FOLGA_POTENCIA) };
   if (favoritosIds) filtro.chave = { $in: favoritosIds };
   return filtro;
@@ -38,7 +45,29 @@ export function lerFiltros(qs) {
     fase: [1, 3].includes(Number(qs.fase)) ? Number(qs.fase) : null,
     polos: inteiro(qs.polos),
     ranhuras: inteiro(qs.ranhuras),
+    // Medidas do pacote em mm (folha "Achar pelas medidas"): ?pacote=90&diametro=70.
+    comprimento: medidaDaUrl(qs.pacote),
+    diametro: medidaDaUrl(qs.diametro),
   };
+}
+
+/**
+ * Uma página de fichas. Com medidas do pacote na busca e sem ordem escolhida (marca ou potência), a ficha de
+ * medida mais perto vem primeiro.
+ */
+export function paginaDoAcervo(filtro, { filtros, ordemEscolhida, ordem, pular, limite }) {
+  const { medidas } = medidasDosFiltros({ q: filtros.q || "", comprimento: filtros.comprimento, diametro: filtros.diametro });
+  if (!medidas || ordemEscolhida === "marca" || ordemEscolhida === "potencia") {
+    return AcervoMotor.find(filtro).select("-busca -textoOcr").sort(ordenacaoAcervo(ordem)).skip(pular).limit(limite).lean();
+  }
+  return AcervoMotor.aggregate([
+    { $match: filtro },
+    { $addFields: { _distancia: expressaoDaDistancia(medidas) } },
+    { $sort: { _distancia: 1, marca: 1, potenciaCv: 1, chave: 1 } },
+    { $skip: pular },
+    { $limit: limite },
+    { $project: { busca: 0, textoOcr: 0, _distancia: 0 } },
+  ]);
 }
 
 /** GET /api/v2/acervo?q=&fase=&polos=&ranhuras=&marca=&favoritos=1&ordem=&pagina=&limite= */
@@ -54,16 +83,12 @@ export async function listarAcervo(req, res) {
   if (qs.favoritos === "1" || qs.favoritos === "true") {
     favIds = (await FavoritoAcervo.find({ uid }).select("acervoId").lean()).map((f) => f.acervoId);
   }
-  const filtro = montarFiltroAcervo(lerFiltros(qs), favIds);
+  const filtros = lerFiltros(qs);
+  const filtro = montarFiltroAcervo(filtros, favIds);
 
   const [total, docs] = await Promise.all([
     AcervoMotor.countDocuments(filtro),
-    AcervoMotor.find(filtro)
-      .select("-busca -textoOcr")
-      .sort(ordenacaoAcervo(ordem))
-      .skip((pagina - 1) * limite)
-      .limit(limite)
-      .lean(),
+    paginaDoAcervo(filtro, { filtros, ordemEscolhida: qs.ordem, ordem, pular: (pagina - 1) * limite, limite }),
   ]);
   const favs = new Set(
     (await FavoritoAcervo.find({ uid, acervoId: { $in: docs.map((d) => d.chave) } }).select("acervoId").lean()).map(

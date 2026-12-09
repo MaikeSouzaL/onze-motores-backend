@@ -1109,3 +1109,63 @@ test("empresa guarda a foto do carimbo e a escolha de carimbar à mão; recusa o
     await Empresa.deleteMany({ uid: "alice" });
   }
 });
+
+test("busca pelas medidas do pacote (90x70): motores da conta, acervo e painel", async () => {
+  await User.create({ uid: "mede", email: "mede@t.com" });
+  const t = fb("mede", "mede@t.com");
+  const adm = fb("adm", "adm@t.com");
+  await Motor.create([
+    { uid: "mede", marca: "WEG", modelo: "56H 90x70", pacote: "90mm", diametro: "70mm" },
+    { uid: "mede", marca: "Eberle", modelo: "B56", pacote: "92 mm", diametro: "71mm" }, // dentro dos 3%
+    { uid: "mede", marca: "Voges", modelo: "Trocado", pacote: "70mm", diametro: "90mm" }, // ordem trocada
+    { uid: "mede", marca: "Kohlbach", modelo: "G56H 90×70", pacote: "", diametro: "" }, // só escrito no nome
+    { uid: "mede", marca: "WEG", modelo: "Outro", pacote: "120mm", diametro: "70mm", observacoes: "fio 1×24" },
+  ]);
+  const nomes = (r) => r.json.meus.itens.map((i) => `${i.marca} ${i.modelo}`);
+  const motores = (q) => api("GET", `/api/v2/motores?mostrar=meus&${q}`, { token: t });
+  try {
+    // A medida mais perto primeiro; a ordem trocada e a só escrita no nome vêm depois.
+    const esperado = ["WEG 56H 90x70", "Eberle B56", "Voges Trocado", "Kohlbach G56H 90×70"];
+    assert.deepEqual(nomes(await motores("q=90x70")), esperado);
+    assert.deepEqual(nomes(await motores(`q=${encodeURIComponent("90 × 70 mm")}`)), esperado);
+    assert.deepEqual(nomes(await motores(`q=${encodeURIComponent("90mm x 70mm")}`)), esperado);
+    assert.deepEqual(nomes(await motores("q=weg%2090x70")), ["WEG 56H 90x70"]);
+    assert.deepEqual(nomes(await motores("q=90x70&ordem=marca")), ["Eberle B56", "Kohlbach G56H 90×70", "Voges Trocado", "WEG 56H 90x70"]);
+    // Fio "1x24" continua busca de texto (e acha o "1×24" anotado).
+    assert.deepEqual(nomes(await motores("q=1x24")), ["WEG Outro"]);
+    // Folha "Achar pelas medidas": campos com nome, na ordem certa.
+    assert.deepEqual(nomes(await motores("pacote=90&diametro=70")), ["WEG 56H 90x70", "Eberle B56"]);
+    assert.deepEqual(nomes(await motores("pacote=120")), ["WEG Outro"]);
+    assert.deepEqual(nomes(await motores("diametro=70")).sort(), ["Eberle B56", "WEG 56H 90x70", "WEG Outro"]);
+    assert.equal((await motores("q=200x200")).json.meus.total, 0);
+
+    // Acervo: medidas em número (comprimento e diâmetro interno), com 3% de folga.
+    await AcervoMotor.updateOne({ marca: "WEG", potenciaCv: 5 }, { $set: { comprimento: 90, diametroInterno: 70, diametroExterno: 150 } });
+    await AcervoMotor.updateOne({ marca: "WEG", potenciaCv: 1.5 }, { $set: { comprimento: 89, diametroInterno: 70 } });
+    await AcervoMotor.updateOne({ marca: "Hercules" }, { $set: { comprimento: 70, diametroInterno: 91 } });
+    const fichas = (r) => r.json.itens.map((i) => `${i.marca} ${i.potenciaCv}`);
+    assert.deepEqual(fichas(await api("GET", "/api/v2/acervo?q=90x70", { token: t })), ["WEG 5", "WEG 1.5", "Hercules 10"]);
+    assert.deepEqual(fichas(await api("GET", "/api/v2/acervo?q=90x70&ordem=marca", { token: t })), ["Hercules 10", "WEG 1.5", "WEG 5"]);
+    assert.deepEqual(fichas(await api("GET", "/api/v2/acervo?pacote=90&diametro=70", { token: t })), ["WEG 5", "WEG 1.5"]);
+    // Terceiro número = diâmetro externo: só conta onde a ficha tem essa medida.
+    assert.deepEqual(fichas(await api("GET", "/api/v2/acervo?q=90x70x120", { token: t })), ["WEG 1.5", "Hercules 10"]);
+    const unif = await api("GET", "/api/v2/motores?q=90x70", { token: t });
+    assert.deepEqual(nomes(unif), esperado);
+    assert.deepEqual(unif.json.acervo.itens.map((i) => `${i.marca} ${i.potenciaCv}`), ["WEG 5", "WEG 1.5", "Hercules 10"]);
+    assert.deepEqual(
+      (await api("GET", "/api/v2/motores?mostrar=acervo&pacote=90&diametro=70", { token: t })).json.acervo.itens.map((i) => i.potenciaCv),
+      [5, 1.5],
+    );
+
+    // Painel: motores das contas pela medida (a mais perto primeiro) e o acervo logo depois.
+    const painel = await api("GET", "/api/v2/admin/painel/motores?q=90x70&uid=mede", { token: adm });
+    assert.equal(painel.status, 200);
+    assert.deepEqual(painel.json.data.itens.map((i) => `${i.marca} ${i.modelo}`), esperado);
+    const painelTodos = await api("GET", "/api/v2/admin/painel/motores?q=90x70&origem=acervo", { token: adm });
+    assert.deepEqual(painelTodos.json.data.itens.map((i) => `${i.marca} ${i.potenciaCv}`), ["WEG 5", "WEG 1.5", "Hercules 10"]);
+  } finally {
+    await Motor.deleteMany({ uid: "mede" });
+    await User.deleteMany({ uid: "mede" });
+    await AcervoMotor.updateMany({ marca: { $in: ["WEG", "Hercules"] } }, { $unset: { comprimento: 1, diametroInterno: 1, diametroExterno: 1 } });
+  }
+});

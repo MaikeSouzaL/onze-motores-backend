@@ -8,8 +8,9 @@ import { negarSemPermissao, negarLimiteMotores, negarRecursoPago } from "../../s
 import { paraItemV2, EXPR_TEM_DESENHO_ANTIGO } from "../../utils/motorNormalizacao.js";
 import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
 import { regexContem, normalizarTexto, inteiroLimitado } from "../../utils/seguranca.js";
-import { montarFiltroAcervo, ordenacaoAcervo } from "./acervo.js";
+import { montarFiltroAcervo, paginaDoAcervo } from "./acervo.js";
 import { separarPotencia, mesmaPotencia } from "../../utils/buscaPotencia.js";
+import { distanciaDasMedidas, medidaDaUrl, medidasDosFiltros, medidasEscritas, numeroDaMedida, textoComMedidas } from "../../utils/buscaMedidas.js";
 import { uidsEmExclusao } from "../../services/exclusaoAgendada.service.js";
 import { pedirMiniatura } from "../../services/miniaturaMotor.service.js";
 
@@ -57,12 +58,24 @@ async function lerMotoresCadastrados(uid, deTodos) {
   });
 }
 
+// "×" e "*" viram "x": "1x24" acha o fio anotado como "1×24", e "130x100" acha o "56H 130×100" do nome.
 function textoBusca(item) {
-  return normalizarTexto(
+  return textoComMedidas(
     [item.marca, item.modelo, item.potencia, item.voltagem, item.rotacao, item.observacoes, ...(item.tags || [])]
       .filter(Boolean)
       .join(" ")
   );
+}
+
+/**
+ * Busca pelas medidas do pacote num motor cadastrado (pacote e diâmetro são texto, como "130mm"): a distância
+ * (0 = igual; ordem trocada soma 1), ou 3 quando as medidas só aparecem escritas no nome ou nas observações; null
+ * quando não confere.
+ */
+function distanciaDoMotor(m, medidas) {
+  const d = distanciaDasMedidas({ comprimento: numeroDaMedida(m.pacote), diametro: numeroDaMedida(m.diametro) }, medidas);
+  if (d !== null) return d;
+  return medidasEscritas(textoBusca(m), medidas) ? 3 : null;
 }
 
 function ordenarMeus(itens, ordem) {
@@ -96,6 +109,9 @@ export async function listarMotores(req, res) {
     fase: [1, 3].includes(Number(qs.fase)) ? Number(qs.fase) : null,
     polos: Number.isInteger(Number(qs.polos)) && Number(qs.polos) > 0 ? Number(qs.polos) : null,
     ranhuras: Number.isInteger(Number(qs.ranhuras)) && Number(qs.ranhuras) > 0 ? Number(qs.ranhuras) : null,
+    // Medidas do pacote em mm (folha "Achar pelas medidas"): ?pacote=90&diametro=70. Na busca: "90x70".
+    comprimento: medidaDaUrl(qs.pacote),
+    diametro: medidaDaUrl(qs.diametro),
   };
   const soFavoritos = qs.favoritos === "1" || qs.favoritos === "true";
 
@@ -118,8 +134,11 @@ export async function listarMotores(req, res) {
   if (mostrar !== "acervo") {
     const deTodos = veMotoresDeTodos(req) && mostrar !== "meus";
     let itens = await lerMotoresCadastrados(uid, deTodos);
-    const { termos, potenciaCv } = separarPotencia(filtros.q);
+    const { resto, medidas } = medidasDosFiltros(filtros);
+    const { termos: termosBrutos, potenciaCv } = separarPotencia(resto);
+    const termos = termosBrutos.map(textoComMedidas);
     const marcaN = normalizarTexto(filtros.marca);
+    const distancia = new Map();
     itens = itens.filter((m) => {
       if (filtros.fase && m.fase !== filtros.fase) return false;
       if (filtros.polos && m.polos !== filtros.polos) return false;
@@ -128,9 +147,16 @@ export async function listarMotores(req, res) {
       if (termos.length && !termos.every((t) => textoBusca(m).includes(t))) return false;
       if (potenciaCv && !mesmaPotencia(m.potenciaCv, potenciaCv)) return false;
       if (favMotores && !favMotores.has(m.id)) return false;
+      if (medidas) {
+        const d = distanciaDoMotor(m, medidas);
+        if (d === null) return false;
+        distancia.set(m.id, d);
+      }
       return true;
     });
-    ordenarMeus(itens, ordem);
+    // Busca por medidas sem ordem escolhida: a medida mais perto primeiro (empate fica na ordem de alteração).
+    if (medidas && ordem === "recentes") itens.sort((a, b) => distancia.get(a.id) - distancia.get(b.id));
+    else ordenarMeus(itens, ordem);
     resposta.meus.total = itens.length;
     // O app troca "Seus motores" por "Motores cadastrados" e mostra quantos são seus.
     resposta.meus.deTodos = deTodos;
@@ -145,12 +171,7 @@ export async function listarMotores(req, res) {
     const filtro = montarFiltroAcervo(filtros, soFavoritos ? favAcervo : null);
     const [total, docs] = await Promise.all([
       AcervoMotor.countDocuments(filtro),
-      AcervoMotor.find(filtro)
-        .select("-busca -textoOcr")
-        .sort(ordenacaoAcervo(ordem))
-        .skip((pagina - 1) * limite)
-        .limit(limite)
-        .lean(),
+      paginaDoAcervo(filtro, { filtros, ordemEscolhida: ordem === "recentes" ? null : ordem, ordem, pular: (pagina - 1) * limite, limite }),
     ]);
     const favs = soFavoritos
       ? new Set(favAcervo)

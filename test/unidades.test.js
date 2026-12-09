@@ -251,3 +251,21 @@ test("Drive em modo local: envio grava em disco; renomear e apagar id do Drive n
     arm.definirProvedorArmazenamento(null);
   }
 });
+test("busca pelas medidas do pacote: o que vira medida e o que continua texto", async () => {
+  const { separarMedidas, numeroDaMedida, distanciaDasMedidas, medidasEscritas, textoComMedidas } = await import("../src/utils/buscaMedidas.js");
+  const med = (q) => separarMedidas(q).medidas;
+  assert.deepEqual([med("90x70").comprimento, med("90x70").diametro], [90, 70]);
+  assert.deepEqual([med("Ø70 x 90").comprimento, med("Ø70 x 90").diametro], [90, 70]); // o Ø marca o diâmetro
+  assert.equal(med("99,9x75").comprimento, 99.9);
+  assert.equal(med("90x70x120").externo, 120);
+  assert.equal(separarMedidas("weg 90×70 mm 1 cv").resto, "weg 1 cv");
+  for (const q of ["1x24", "2 x 25", "1/2 cv", "motor 90", ""]) assert.equal(med(q), null, q);
+  assert.deepEqual(["130mm", "130 mm", "99,9mm", "100mm24", "", null, 0].map(numeroDaMedida), [130, 130, 99.9, 100, null, null, null]);
+  const m = med("90x70");
+  assert.equal(distanciaDasMedidas({ comprimento: 90, diametro: 70 }, m), 0);
+  assert.equal(distanciaDasMedidas({ comprimento: 70, diametro: 90 }, m), 1);
+  assert.equal(distanciaDasMedidas({ comprimento: 94, diametro: 70 }, m), null); // fora dos 3%
+  assert.equal(distanciaDasMedidas({ comprimento: 70, diametro: 90 }, { ...m, ordemLivre: false }), null);
+  assert.equal(medidasEscritas(textoComMedidas("G56H 90 × 70"), m), true);
+  assert.equal(medidasEscritas(textoComMedidas("G56H 190x70"), m), false);
+});

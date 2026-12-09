@@ -27,7 +27,8 @@ import { diaDeHoje } from "../../constants/recursos.js";
 import { regexContem, inteiroLimitado } from "../../utils/seguranca.js";
 import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
 import { miniaturaDoMotor } from "../../utils/motorNormalizacao.js";
-import { lerFiltros as lerFiltrosAcervo, montarFiltroAcervo, ordenacaoAcervo } from "./acervo.js";
+import { lerFiltros as lerFiltrosAcervo, montarFiltroAcervo, paginaDoAcervo } from "./acervo.js";
+import { distanciaDasMedidas, medidasEscritas, numeroDaMedida, separarMedidas, textoComMedidas } from "../../utils/buscaMedidas.js";
 import { admobConfigurado, concluirAutorizacao, desconectarAdmob, lerState, resumoAdmob, urlDeAutorizacao } from "../../services/admob.service.js";
 import { acessoDaConta, controleLigado, ehDono } from "../../services/acessoPainel.service.js";
 
@@ -181,6 +182,18 @@ export async function resumoPainel(req, res) {
 
 const idValido = (id) => typeof id === "string" && /^[0-9a-fA-F]{24}$/.test(id) && mongoose.isValidObjectId(id);
 
+/** Motores das contas com as medidas do pacote buscadas, do mais perto ao mais longe (no máximo 5000 lidos). */
+async function motoresPelasMedidas(filtro, medidas, campos) {
+  const docs = await Motor.find(filtro).select(`${campos} pacote diametro observacoes tags`).sort({ updatedAt: -1 }).limit(5000).lean();
+  const comDistancia = [];
+  for (const d of docs) {
+    let dist = distanciaDasMedidas({ comprimento: numeroDaMedida(d.pacote), diametro: numeroDaMedida(d.diametro) }, medidas);
+    if (dist === null && medidasEscritas(textoComMedidas([d.modelo, d.observacoes, ...(d.tags || [])].filter(Boolean).join(" ")), medidas)) dist = 3;
+    if (dist !== null) comDistancia.push({ d, dist });
+  }
+  return comDistancia.sort((a, b) => a.dist - b.dist).map((x) => x.d);
+}
+
 /**
  * GET /api/v2/admin/painel/motores?origem=todos|contas|acervo&q=&dono=todos|admin&uid=&pagina=&limite=
  *   (só para o acervo: &marca=&fase=&polos=&ranhuras=)
@@ -199,36 +212,26 @@ export async function listarMotoresPainel(req, res) {
   const filtro = {};
   if (soAdmin) filtro.uid = req.user.uid;
   else if (doUid) filtro.uid = doUid;
-  if (q) {
-    const re = regexContem(q);
+  // "90x70" na busca: medidas do pacote (comprimento × diâmetro), como no app (utils/buscaMedidas.js).
+  const { resto, medidas } = separarMedidas(q);
+  if (resto) {
+    const re = regexContem(resto);
     filtro.$or = [{ marca: re }, { modelo: re }, { potencia: re }, { voltagem: re }, { rotacao: re }, { observacoes: re }, { tags: re }];
   }
-  const filtroAcervo = montarFiltroAcervo({ ...lerFiltrosAcervo(req.query), q });
+  const filtrosAcervo = { ...lerFiltrosAcervo(req.query), q };
+  const filtroAcervo = montarFiltroAcervo(filtrosAcervo);
+  const CAMPOS = "uid marca modelo potencia rotacao voltagem fase frequencia totalFotos fotoPlacaUrl fotosMotorUrls miniaturaUrl fotosSemMotor bobinagem.fases bobinagem.polos bobinagem.ranhuras createdAt updatedAt";
+  // Pacote e diâmetro dos motores das contas são texto ("130mm"): com medidas, a conta é feita aqui, a mais perto primeiro.
+  const porMedida = comContas && medidas ? await motoresPelasMedidas(filtro, medidas, CAMPOS) : null;
   const [totalContas, totalAcervo] = await Promise.all([
-    comContas ? Motor.countDocuments(filtro) : 0,
+    comContas ? (porMedida ? porMedida.length : Motor.countDocuments(filtro)) : 0,
     comAcervo ? AcervoMotor.countDocuments(filtroAcervo) : 0,
   ]);
   const pular = (pagina - 1) * limite;
-  const docs =
-    comContas && pular < totalContas
-      ? await Motor.find(filtro)
-          .select("uid marca modelo potencia rotacao voltagem fase frequencia totalFotos fotoPlacaUrl fotosMotorUrls miniaturaUrl fotosSemMotor bobinagem.fases bobinagem.polos bobinagem.ranhuras createdAt updatedAt")
-          .sort({ updatedAt: -1 })
-          .skip(pular)
-          .limit(limite)
-          .lean()
-      : [];
+  const docs = !comContas || pular >= totalContas ? [] : porMedida ? porMedida.slice(pular, pular + limite) : await Motor.find(filtro).select(CAMPOS).sort({ updatedAt: -1 }).skip(pular).limit(limite).lean();
   // O resto da página vem do acervo, logo depois do último motor das contas.
   const falta = limite - docs.length;
-  const fichas =
-    comAcervo && falta > 0
-      ? await AcervoMotor.find(filtroAcervo)
-          .select("-busca -textoOcr")
-          .sort(ordenacaoAcervo("marca"))
-          .skip(Math.max(0, pular - totalContas))
-          .limit(falta)
-          .lean()
-      : [];
+  const fichas = comAcervo && falta > 0 ? await paginaDoAcervo(filtroAcervo, { filtros: filtrosAcervo, ordemEscolhida: null, ordem: "marca", pular: Math.max(0, pular - totalContas), limite: falta }) : [];
   const total = totalContas + totalAcervo;
   const donos = await User.find({ uid: { $in: [...new Set(docs.map((d) => d.uid))] } })
     .select("uid name email role")

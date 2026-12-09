@@ -198,7 +198,7 @@ export default function Motores() {
   const ferramentas = (
     <div className="mb-4 grid gap-3">
       <BarraFerramentas className="mb-0">
-        <Busca valor={campos.q} aoDigitar={(q) => mudar({ q })} placeholder={campos.origem === 'acervo' ? 'Marca, carcaça, potência ou aplicação' : 'Marca, modelo, potência, tensão ou etiqueta'} />
+        <Busca valor={campos.q} aoDigitar={(q) => mudar({ q })} placeholder={campos.origem === 'acervo' ? 'Marca, carcaça, potência ou pacote 90x70' : 'Marca, modelo, potência ou pacote 90x70'} />
         {dados ? <span className="num text-[13px] text-mudo">{textoDoTotal(dados, filtro)}</span> : null}
       </BarraFerramentas>
       <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
