@@ -45,6 +45,11 @@ const motorSchema = new mongoose.Schema(
     videoUrl: { type: String, trim: true }, // Link do vídeo do motor no YouTube (pedido do dono em 09/12/2026)
     // Cadastrado pela IA a partir de um vídeo (cadastro por vídeo, 09/12/2026): a leitura guarda a transcrição e os tempos.
     leituraVideoId: { type: mongoose.Schema.Types.ObjectId, ref: "LeituraVideo" },
+    // Miniatura da lista (pedido do dono em 09/12/2026): a foto do motor em si, nunca o selo. A IA escolhe em segundo
+    // plano (services/miniaturaMotor.service.js); a regra que vale para a lista é miniaturaDoMotor (utils/motorNormalizacao.js).
+    miniaturaUrl: { type: String }, // uma das fotosMotorUrls
+    miniaturaEm: { type: Date }, // quando a IA olhou as fotos
+    fotosSemMotor: [{ type: String }], // fotos que a IA viu e não mostram o motor (selo, papel, pessoa)
     
     // PDF do Motor (armazenado no Google Drive)
     pdfMotorUrl: { type: String }, // URL do PDF do motor

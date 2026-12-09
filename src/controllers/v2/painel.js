@@ -26,6 +26,7 @@ import { podeDevolver } from "../../services/stripeCobranca.service.js";
 import { diaDeHoje } from "../../constants/recursos.js";
 import { regexContem, inteiroLimitado } from "../../utils/seguranca.js";
 import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
+import { miniaturaDoMotor } from "../../utils/motorNormalizacao.js";
 import { lerFiltros as lerFiltrosAcervo, montarFiltroAcervo, ordenacaoAcervo } from "./acervo.js";
 import { admobConfigurado, concluirAutorizacao, desconectarAdmob, lerState, resumoAdmob, urlDeAutorizacao } from "../../services/admob.service.js";
 import { acessoDaConta, controleLigado, ehDono } from "../../services/acessoPainel.service.js";
@@ -211,7 +212,7 @@ export async function listarMotoresPainel(req, res) {
   const docs =
     comContas && pular < totalContas
       ? await Motor.find(filtro)
-          .select("uid marca modelo potencia rotacao voltagem fase frequencia totalFotos fotoPlacaUrl fotosMotorUrls bobinagem.fases bobinagem.polos bobinagem.ranhuras createdAt updatedAt")
+          .select("uid marca modelo potencia rotacao voltagem fase frequencia totalFotos fotoPlacaUrl fotosMotorUrls miniaturaUrl fotosSemMotor bobinagem.fases bobinagem.polos bobinagem.ranhuras createdAt updatedAt")
           .sort({ updatedAt: -1 })
           .skip(pular)
           .limit(limite)
@@ -247,8 +248,8 @@ export async function listarMotoresPainel(req, res) {
       polos: d.bobinagem?.polos ?? null,
       ranhuras: d.bobinagem?.ranhuras ?? null,
       fotos: d.totalFotos ?? 0,
-      // Miniatura da lista: a foto da placa ou, sem ela, a primeira foto do motor.
-      foto: d.fotoPlacaUrl || d.fotosMotorUrls?.find(Boolean) || null,
+      // Miniatura da lista: a foto do motor em si, nunca a do selo (pedido do dono em 09/12/2026).
+      foto: miniaturaDoMotor(d),
       criadoEm: d.createdAt,
       atualizadoEm: d.updatedAt,
       dono: { uid: d.uid, nome: dono?.name ?? null, email: dono?.email ?? null, admin: dono?.role === "admin", eu: d.uid === req.user.uid },

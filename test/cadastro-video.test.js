@@ -16,6 +16,8 @@ import { definirFonteCertificados } from '../src/services/firebaseAuth.service.j
 import { ErroLeituraIA } from '../src/services/leituraIA.service.js';
 import { definirChamadaGemini } from '../src/services/leituraVideo.service.js';
 import { esperarLeiturasDeVideo, retomarLeiturasDeVideo } from '../src/services/cadastroPorVideo.service.js';
+import { esperarMiniaturas } from '../src/services/miniaturaMotor.service.js';
+import { obterProvedorArmazenamento, urlDoArquivo } from '../src/services/armazenamento.service.js';
 import { ferramentasDeVideo, motivoDoYtdlp } from '../src/services/videoFerramentas.service.js';
 import {
   amostrarQuadros,
@@ -121,12 +123,16 @@ const MOTOR = {
 };
 
 let pedidos = [];
+// Os pedidos da miniatura da lista rodam em segundo plano: ficam à parte para não se misturar com os da leitura.
+let pedidosMiniatura = [];
 let respostas = {};
 const padrao = () => ({
   transcricao: async () => JSON.stringify(TRANSCRICAO),
   motor: async () => '```json\n' + JSON.stringify(MOTOR) + '\n```',
   link: async () => JSON.stringify({ ...MOTOR, ...TRANSCRICAO, fotosMotor: [], fotosPlaca: [] }),
   dados: async () => JSON.stringify({ motor: {} }),
+  // Sem capa e sem foto marcada: a IA não decide e fica a miniatura que já estava.
+  miniatura: async () => JSON.stringify({ capa: null, semMotor: [] }),
 });
 
 before(async () => {
@@ -137,7 +143,7 @@ before(async () => {
   definirFonteCertificados(emissor.fonte);
   respostas = padrao();
   definirChamadaGemini(async (p) => {
-    pedidos.push(p);
+    (p.tipo === 'miniatura' ? pedidosMiniatura : pedidos).push(p);
     return { texto: await respostas[p.tipo](p), modelo: 'gemini-falso' };
   });
   await User.create(['ana', 'beto', 'caio', 'dani', 'adm'].map((uid) => ({ uid, email: `${uid}@t.com`, name: uid, ...(uid === 'adm' ? { role: 'admin' } : {}) })));
@@ -198,6 +204,7 @@ before(async () => {
 
 after(async () => {
   await esperarLeiturasDeVideo();
+  await esperarMiniaturas();
   servidor.closeAllConnections();
   miniaturas.closeAllConnections();
   await new Promise((ok) => miniaturas.close(ok));
@@ -615,7 +622,9 @@ test('vídeo da galeria de novo: lê de perto as imagens com dados escritos; a c
 });
 
 test('link do YouTube: sem poder baixar, a IA assiste pelo link e cadastra com a miniatura e as imagens do YouTube; o mesmo vídeo de novo dá 409', async () => {
+  await esperarMiniaturas();
   pedidos = [];
+  pedidosMiniatura = [];
   let recusouCorte = false;
   respostas.link = async (p) => {
     // Primeiro pedido com o corte nos 30 min: a IA recusa (vídeo mais curto); o segundo vai sem corte.
@@ -683,6 +692,17 @@ test('link do YouTube: sem poder baixar, a IA assiste pelo link e cadastra com a
     assert.deepEqual(m.fotosMotorUrls, [l.fotos[0].url, l.fotos[1].url]);
     assert.equal(m.totalFotos, 3);
     assert.match(m.observacoes, /a partir do vídeo "Rebobinagem do WEG 1 cv"/);
+    // Miniatura da lista: a imagem que a IA viu mostrando o motor, nem a capa do YouTube nem o selo. Depois a IA compara
+    // as fotos do motor (a capa e a imagem 1; o selo não vai) e, sem decidir, fica a que estava.
+    assert.equal(m.miniaturaUrl, l.fotos[1].url);
+    await esperarMiniaturas();
+    assert.deepEqual(
+      pedidosMiniatura.map((p) => p.partes.filter((x) => x.inlineData).map((x) => x.inlineData.data)),
+      [[MINIATURA.toString('base64'), IMAGENS_DO_YOUTUBE['maxres1.jpg'].toString('base64')]],
+    );
+    const visto = (await api('GET', `/api/v2/motores/${m._id}`, { token: fb('dani') })).json.motor;
+    assert.equal(visto.miniatura, l.fotos[1].url);
+    assert.deepEqual(visto.fotos, [l.fotos[1].url, l.fotos[0].url, l.fotos[2].url]);
 
     const deNovo = await pedirLink('dani', 'https://www.youtube.com/watch?v=bbbbbbbbbbb');
     assert.deepEqual([deNovo.status, deNovo.json.codigo, deNovo.json.motorId], [409, 'VIDEO_JA_CADASTRADO', String(m._id)]);
@@ -692,6 +712,76 @@ test('link do YouTube: sem poder baixar, a IA assiste pelo link e cadastra com a
     assert.equal(lista.json.leituras.length, 1);
     assert.equal(lista.json.leituras[0].transcricao, undefined);
     assert.equal(lista.json.leituras[0].motorId, String(m._id));
+  } finally {
+    respostas = padrao();
+  }
+});
+
+test('miniatura da lista: a IA escolhe a foto que mostra o motor, nunca o selo, sem mexer na data; foto nova faz olhar de novo', async () => {
+  const provedor = obterProvedorArmazenamento();
+  const guardar = async (byte) => urlDoArquivo((await provedor.enviar({ buffer: jpegFalso(byte), mime: 'image/jpeg', nome: `teste-${byte}.jpg` })).id);
+  const [placa, selo, motor1, motor2] = [await guardar(31), await guardar(32), await guardar(33), await guardar(34)];
+  await esperarMiniaturas();
+  pedidosMiniatura = [];
+  // Com 3 fotos, a 3 mostra o motor e a 1 é o selo; com 2, nenhuma mostra o motor.
+  respostas.miniatura = async (p) => JSON.stringify(p.partes.filter((x) => x.inlineData).length === 3 ? { capa: 3, semMotor: [1] } : { capa: null, semMotor: [1, 2] });
+  try {
+    const criado = await api('POST', '/api/v2/motores', { token: fb('ana'), corpo: { marca: 'WEG', modelo: 'Miniatura', fotoPlacaUrl: placa, fotosMotorUrls: [selo, motor1, motor2] } });
+    assert.equal(criado.status, 201, JSON.stringify(criado.json));
+    const id = criado.json.motor.id;
+    // Antes de a IA olhar: a primeira foto do motor; a da placa nunca, e fica por último.
+    assert.equal(criado.json.motor.miniatura, selo);
+    assert.deepEqual(criado.json.motor.fotos, [selo, motor1, motor2, placa]);
+    const antes = (await Motor.findById(id).lean()).updatedAt;
+
+    await esperarMiniaturas();
+    assert.equal(pedidosMiniatura.length, 1);
+    const [pedido] = pedidosMiniatura;
+    assert.deepEqual(
+      pedido.partes.filter((x) => x.text).map((x) => x.text),
+      ['Foto 1:', 'Foto 2:', 'Foto 3:', 'Escolha a foto de capa deste motor e devolva o JSON.'],
+    );
+    assert.deepEqual(
+      pedido.partes.filter((x) => x.inlineData).map((x) => x.inlineData.data),
+      [32, 33, 34].map((b) => jpegFalso(b).toString('base64')),
+    );
+    assert.match(pedido.sistema, /NÃO serve de capa/);
+    const doc = await Motor.findById(id).lean();
+    assert.equal(doc.miniaturaUrl, motor2);
+    assert.deepEqual(doc.fotosSemMotor, [selo]);
+    assert.equal(doc.updatedAt.getTime(), antes.getTime(), 'a escolha não muda a ordem da lista');
+
+    const visto = (await api('GET', `/api/v2/motores/${id}`, { token: fb('ana') })).json.motor;
+    assert.equal(visto.miniatura, motor2);
+    assert.deepEqual(visto.fotos, [motor2, motor1, selo, placa]);
+    assert.equal(visto.miniaturaUrl, undefined);
+    assert.equal(visto.fotosSemMotor, undefined);
+    const lista = await api('GET', '/api/v2/motores?mostrar=meus&q=Miniatura', { token: fb('ana') });
+    assert.equal(lista.json.meus.itens.find((m) => m.id === id)?.miniatura, motor2);
+    const painel = await api('GET', '/api/v2/admin/painel/motores?q=Miniatura', { token: fb('adm') });
+    assert.equal(painel.status, 200, JSON.stringify(painel.json));
+    assert.equal(painel.json.data.itens.find((m) => m.id === id)?.foto, motor2);
+
+    // As mesmas fotos de novo: ninguém olha outra vez.
+    let r = await api('PUT', `/api/v2/motores/${id}`, { token: fb('ana'), corpo: { observacoes: 'só o texto', fotosMotorUrls: [selo, motor1, motor2] } });
+    assert.equal(r.status, 200);
+    await esperarMiniaturas();
+    assert.equal(pedidosMiniatura.length, 1);
+
+    // Saiu a foto escolhida: na hora vale a primeira que não é o selo; a IA olha de novo e diz que nenhuma mostra o motor.
+    r = await api('PUT', `/api/v2/motores/${id}`, { token: fb('ana'), corpo: { fotosMotorUrls: [selo, motor1] } });
+    assert.equal(r.json.motor.miniatura, motor1);
+    await esperarMiniaturas();
+    assert.equal(pedidosMiniatura.length, 2);
+    const depois = (await api('GET', `/api/v2/motores/${id}`, { token: fb('ana') })).json.motor;
+    assert.equal(depois.miniatura, null);
+    assert.deepEqual(depois.fotos, [selo, motor1, placa]);
+
+    // Só a foto da placa: sem miniatura.
+    const soPlaca = await api('POST', '/api/v2/motores', { token: fb('ana'), corpo: { marca: 'WEG', modelo: 'Só placa', fotoPlacaUrl: placa } });
+    assert.equal(soPlaca.json.motor.miniatura, null);
+    await esperarMiniaturas();
+    assert.equal(pedidosMiniatura.length, 2);
   } finally {
     respostas = padrao();
   }
@@ -720,7 +810,9 @@ test('a conta já tem um motor parecido: pergunta; atualizar junta os dados e as
     assert.equal(l.etapa, 'Você já tem um motor parecido: escolha o que fazer');
     assert.equal(l.parecido.motorId, String(m1._id));
     assert.deepEqual(l.parecido.resumo, { marca: 'WEG', potencia: '1 cv', fase: 'Trifásico', canal: '36' });
-    assert.equal(l.parecido.foto, m1.fotosMotorUrls[0]);
+    // O cartão mostra a miniatura da lista do motor: a foto do motor (a imagem 1 do YouTube), não a capa do vídeo.
+    assert.equal(l.parecido.foto, m1.fotosMotorUrls[1]);
+    assert.equal(l.parecido.foto, m1.miniaturaUrl);
     assert.deepEqual(
       l.parecido.mudancas.map((m) => [m.campo, m.rotulo, m.antes, m.depois]),
       [

@@ -20,6 +20,7 @@ import {
   TEXTO_VIDEO,
   transcricaoEmTexto,
 } from '../utils/leituraVideo.js';
+import { INSTRUCAO_MINIATURA, TEXTO_MINIATURA } from '../utils/miniaturaMotor.js';
 
 // Vídeo leva tempo: cada chamada espera até 6 min e o pedido todo (com os modelos reserva) até 12 min.
 const TEMPO_POR_CHAMADA_MS = 6 * 60_000;
@@ -166,6 +167,17 @@ export async function lerDadosDasImagens({ imagens = [] }) {
   partes.push({ text: TEXTO_DADOS_NAS_IMAGENS });
   const r = await chamada({ tipo: 'dados', sistema: INSTRUCAO_DADOS_NAS_IMAGENS, partes });
   return jsonDa(r, 'Não conseguimos ler os dados nas imagens do vídeo.');
+}
+
+/**
+ * Miniatura da lista (pedido do dono em 09/12/2026): com as fotos do motor ([{ numero, mime, base64 }]), a IA diz qual
+ * mostra melhor o motor em si e quais não mostram o motor (o selo, papel, pessoa). Devolve { obj: { capa, semMotor }, modelo }.
+ */
+export async function escolherFotoDoMotor({ imagens = [] }) {
+  const partes = imagens.flatMap((i) => [{ text: `Foto ${i.numero}:` }, { inlineData: { mimeType: i.mime || 'image/jpeg', data: i.base64 } }]);
+  partes.push({ text: TEXTO_MINIATURA });
+  const r = await chamada({ tipo: 'miniatura', sistema: INSTRUCAO_MINIATURA, partes });
+  return jsonDa(r, 'Não conseguimos escolher a foto do motor.');
 }
 
 /**

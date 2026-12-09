@@ -22,6 +22,8 @@ import UsoDiario from '../models/UsoDiario.js';
 import { validar, motorCriarSchema } from '../validators/v2.validator.js';
 import { obterProvedorArmazenamento, urlDoArquivo } from './armazenamento.service.js';
 import { ErroLeituraIA } from './leituraIA.service.js';
+import { pedirMiniatura } from './miniaturaMotor.service.js';
+import { miniaturaDoMotor } from '../utils/motorNormalizacao.js';
 import { assistirPeloLink, entenderMotor, lerDadosDasImagens, transcreverAudio } from './leituraVideo.service.js';
 import { ErroVideo, baixarDoYoutube, baixarImagensDoYoutube, baixarMiniatura, cortarEmQuadros, extrairAudio, medirVideo, melhorQuadroPerto } from './videoFerramentas.service.js';
 import { ESTADOS_ATIVOS, amostrarQuadros, escolherFotos, juntarDadosDasImagens, leituraDoVideo, linkDoVideo, motorParecido, mudancasDoMotor, observacaoDoVideo } from '../utils/leituraVideo.js';
@@ -214,14 +216,19 @@ async function cadastrar(l, lido) {
   if (!valor || !Object.keys(valor).length) throw new ErroVideo('sem-motor', 'Não encontramos dados de motor neste vídeo.');
   if (valor.bobinagem === null) delete valor.bobinagem;
   const totalFotos = (valor.fotosMotorUrls?.length || 0) + (valor.fotoPlacaUrl ? 1 : 0);
-  const motor = await Motor.create({ ...valor, uid: l.uid, leituraVideoId: l._id, ...(totalFotos ? { totalFotos } : {}) });
+  // Miniatura da lista: já começa com o quadro que a IA viu mostrando o motor (a capa do YouTube pode ser outra coisa);
+  // depois a IA compara todas as fotos e pode trocar.
+  const doMotor = l.fotos.find((f) => f.tipo === 'motor' && valor.fotosMotorUrls?.includes(f.url))?.url;
+  const motor = await Motor.create({ ...valor, uid: l.uid, leituraVideoId: l._id, ...(totalFotos ? { totalFotos } : {}), ...(doMotor ? { miniaturaUrl: doMotor } : {}) });
+  if (motor.fotosMotorUrls?.length) pedirMiniatura(motor._id);
   return motor._id;
 }
 
 /* ---------- o motor que a conta já tem (pedido do dono em 09/12/2026) ---------- */
 
 const RESUMO = ['marca', 'modelo', 'potencia', 'rotacao', 'voltagem', 'fase', 'canal'];
-const capaDoMotor = (m) => m.fotosMotorUrls?.[0] || m.fotoPlacaUrl || undefined;
+// No cartão "você já tem este motor": a miniatura da lista e, sem ela, o selo (ajuda a reconhecer o motor).
+const capaDoMotor = (m) => miniaturaDoMotor(m) || m.fotoPlacaUrl || undefined;
 
 /** O motor da conta que parece o do vídeo (ou que já tem este mesmo vídeo do YouTube), com o que mudaria nele. */
 async function acharParecido(l, motorLido) {
@@ -273,6 +280,9 @@ async function atualizarComVideo(l, lido, motorId) {
   const atuais = m.fotosMotorUrls ?? [];
   const novas = [...l.fotos.filter((f) => f.tipo !== 'placa').map((f) => f.url), ...placas].filter((u) => !atuais.includes(u));
   if (novas.length) $set.fotosMotorUrls = [...atuais, ...novas].slice(0, 30);
+  // O motor ainda não tinha foto do motor para a lista: vale o quadro do vídeo que mostra o motor.
+  const doMotor = l.fotos.find((f) => f.tipo === 'motor' && $set.fotosMotorUrls?.includes(f.url))?.url;
+  if (doMotor && !miniaturaDoMotor(m)) $set.miniaturaUrl = doMotor;
   if ($set.fotoPlacaUrl || $set.fotosMotorUrls) $set.totalFotos = ($set.fotosMotorUrls ?? atuais).length + (fotoPlaca ? 1 : 0);
   if (l.videoId && !m.videoUrl) $set.videoUrl = linkDoVideo(l.videoId);
   const nota = observacaoDoVideo({ titulo: l.origem === 'youtube' ? l.titulo : '', nomeArquivo: l.nomeArquivo, duvidas: lido.duvidas ?? [], atualizado: true });
@@ -280,6 +290,7 @@ async function atualizarComVideo(l, lido, motorId) {
   $set.observacoes = [m.observacoes, doVideo, nota].filter(Boolean).join('\n\n').slice(0, 5000);
   $set.leituraVideoId = l._id;
   await Motor.updateOne({ _id: m._id }, { $set, $inc: { versao: 1 } }, { runValidators: true });
+  if ($set.fotosMotorUrls) pedirMiniatura(m._id);
   return m._id;
 }
 

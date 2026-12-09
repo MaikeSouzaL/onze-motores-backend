@@ -543,7 +543,9 @@ test("v2 motores: criar, listar, detalhar, atualizar, limite do plano e excluir"
   assert.equal(itemAntigo.tipo, "gerador");
   assert.equal(itemAntigo.potenciaKva, 15);
   assert.equal(itemAntigo.polos, 2);
-  assert.deepEqual(itemAntigo.fotos, ["https://x/a.jpg", "https://x/b.jpg"]);
+  // A foto do motor primeiro e a da placa por último: o app usa a primeira como miniatura da lista (nunca o selo).
+  assert.deepEqual(itemAntigo.fotos, ["https://x/b.jpg", "https://x/a.jpg"]);
+  assert.equal(itemAntigo.miniatura, "https://x/b.jpg");
   assert.equal(JSON.stringify(lista.json).includes("esquemaLigacao"), false);
 
   // filtros dos meus

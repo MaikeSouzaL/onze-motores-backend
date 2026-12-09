@@ -11,6 +11,7 @@ import { regexContem, normalizarTexto, inteiroLimitado } from "../../utils/segur
 import { montarFiltroAcervo, ordenacaoAcervo } from "./acervo.js";
 import { separarPotencia, mesmaPotencia } from "../../utils/buscaPotencia.js";
 import { uidsEmExclusao } from "../../services/exclusaoAgendada.service.js";
+import { pedirMiniatura } from "../../services/miniaturaMotor.service.js";
 
 const MAX_MEUS_EM_MEMORIA = 5000;
 
@@ -230,6 +231,8 @@ export async function criarMotor(req, res) {
     dados.totalFotos = (dados.fotosMotorUrls?.length || 0) + (dados.fotoPlacaUrl ? 1 : 0);
   }
   const motor = await Motor.create(dados);
+  // A IA escolhe, em segundo plano, a foto que mostra o motor para a miniatura da lista.
+  if (motor.fotosMotorUrls?.length) pedirMiniatura(motor._id);
   return res.status(201).json({ motor: motorParaResposta(motor) });
 }
 
@@ -263,6 +266,9 @@ export async function atualizarMotor(req, res) {
   if (Object.keys($unset).length) update.$unset = $unset;
 
   const motor = await Motor.findByIdAndUpdate(existente._id, update, { new: true, runValidators: true });
+  // Fotos do motor mudaram: a IA olha de novo para escolher a miniatura.
+  const mudaram = $set.fotosMotorUrls && JSON.stringify($set.fotosMotorUrls) !== JSON.stringify(existente.fotosMotorUrls ?? []);
+  if (mudaram && $set.fotosMotorUrls.length) pedirMiniatura(motor._id);
   return res.status(200).json({ motor: motorParaResposta(motor) });
 }
 

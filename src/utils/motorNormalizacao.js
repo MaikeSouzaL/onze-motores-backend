@@ -74,8 +74,24 @@ export function lerPotencia(texto) {
 
 /** Fotos: placa primeiro, depois as demais, sem vazias nem repetidas. */
 export function juntarFotos(motor) {
-  const lista = [motor.fotoPlacaUrl, ...(Array.isArray(motor.fotosMotorUrls) ? motor.fotosMotorUrls : [])];
+  // A miniatura primeiro, as fotos que a IA viu sem o motor depois das outras e a placa por último: o app (também as
+  // versões antigas) usa a primeira como miniatura da lista.
+  const outras = Array.isArray(motor.fotosMotorUrls) ? motor.fotosMotorUrls : [];
+  const semMotor = new Set(Array.isArray(motor.fotosSemMotor) ? motor.fotosSemMotor : []);
+  const lista = [miniaturaDoMotor(motor), ...outras.filter((u) => !semMotor.has(u)), ...outras.filter((u) => semMotor.has(u)), motor.fotoPlacaUrl];
   return [...new Set(lista.filter((u) => typeof u === "string" && u.trim()))];
+}
+
+/**
+ * Miniatura da lista de motores (pedido do dono em 09/12/2026): uma foto do motor em si, nunca a do selo (fotoPlacaUrl).
+ * Vale a que a IA escolheu, se ainda está entre as fotos; senão, a primeira foto que a IA não marcou como sem motor (foto
+ * nova, que a IA ainda não viu, conta como do motor). Sem nenhuma: null, e a lista mostra o ícone.
+ */
+export function miniaturaDoMotor(motor) {
+  const fotos = (Array.isArray(motor?.fotosMotorUrls) ? motor.fotosMotorUrls : []).filter((u) => typeof u === "string" && u.trim());
+  if (motor?.miniaturaUrl && fotos.includes(motor.miniaturaUrl)) return motor.miniaturaUrl;
+  const semMotor = new Set(Array.isArray(motor?.fotosSemMotor) ? motor.fotosSemMotor : []);
+  return fotos.find((u) => !semMotor.has(u)) ?? null;
 }
 
 /**
@@ -84,7 +100,8 @@ export function juntarFotos(motor) {
  * Conflito de nome: `fase` normalizada (1|3) substitui a crua, que sai em `faseTexto`.
  */
 export function paraItemV2(doc, temDesenhoAntigo) {
-  const { _id, __v, esquemaLigacao, servicoImagem, ...resto } = doc;
+  // A escolha da miniatura é interna: sai só o resultado, em `miniatura`.
+  const { _id, __v, esquemaLigacao, servicoImagem, miniaturaUrl, miniaturaEm, fotosSemMotor, ...resto } = doc;
   const pot = lerPotencia(doc.potencia);
   const id = String(doc.id || _id);
   return {
@@ -100,6 +117,7 @@ export function paraItemV2(doc, temDesenhoAntigo) {
     potenciaKva: pot.potenciaKva,
     tipo: pot.tipo,
     fotos: juntarFotos(doc),
+    miniatura: miniaturaDoMotor(doc),
     temDesenhoAntigo: !!temDesenhoAntigo,
   };
 }

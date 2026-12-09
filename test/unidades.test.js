@@ -1,7 +1,8 @@
 import "./_suporte/ambiente.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { lerPotencia, polosDeRotacao, ranhurasDeCanal, faseDeTexto, juntarFotos } from "../src/utils/motorNormalizacao.js";
+import { lerPotencia, polosDeRotacao, ranhurasDeCanal, faseDeTexto, juntarFotos, miniaturaDoMotor, paraItemV2 } from "../src/utils/motorNormalizacao.js";
+import { lerEscolhaDaMiniatura } from "../src/utils/miniaturaMotor.js";
 import { escapeRegExp, acharOperadorMongo } from "../src/utils/seguranca.js";
 import { calcularEstadoPlano } from "../src/utils/planoUtils.js";
 import { respostasDeErroSeguras } from "../src/middleware/hardening.js";
@@ -52,8 +53,31 @@ test("polos pela rotação e ranhuras pelo canal", () => {
   assert.equal(faseDeTexto("Monofásico"), 1);
 });
 
-test("fotos: placa primeiro, sem duplicadas", () => {
-  assert.deepEqual(juntarFotos({ fotoPlacaUrl: "a", fotosMotorUrls: ["b", "a", ""] }), ["a", "b"]);
+test("fotos: a miniatura primeiro, as sem motor depois das outras, a placa por último, sem duplicadas", () => {
+  assert.deepEqual(juntarFotos({ fotoPlacaUrl: "a", fotosMotorUrls: ["b", "a", ""] }), ["b", "a"]);
+  assert.deepEqual(juntarFotos({ fotoPlacaUrl: "p", fotosMotorUrls: ["s", "m1", "m2"], fotosSemMotor: ["s"], miniaturaUrl: "m2" }), ["m2", "m1", "s", "p"]);
+  assert.deepEqual(juntarFotos({ fotoPlacaUrl: "p" }), ["p"]);
+});
+
+test("miniatura da lista: a que a IA escolheu; senão a primeira foto com o motor; nunca a da placa", () => {
+  assert.equal(miniaturaDoMotor({ fotoPlacaUrl: "p" }), null);
+  assert.equal(miniaturaDoMotor({ fotoPlacaUrl: "p", fotosMotorUrls: ["", "m1", "m2"] }), "m1");
+  assert.equal(miniaturaDoMotor({ fotosMotorUrls: ["m1", "m2"], miniaturaUrl: "m2" }), "m2");
+  // A escolhida saiu das fotos: vale a primeira que a IA não marcou como sem motor.
+  assert.equal(miniaturaDoMotor({ fotosMotorUrls: ["s", "m3"], miniaturaUrl: "m2", fotosSemMotor: ["s"] }), "m3");
+  assert.equal(miniaturaDoMotor({ fotosMotorUrls: ["s"], fotosSemMotor: ["s"] }), null);
+  assert.equal(miniaturaDoMotor(null), null);
+  const item = paraItemV2({ _id: "x", fotosMotorUrls: ["m"], miniaturaUrl: "m", fotosSemMotor: [], miniaturaEm: new Date() }, false);
+  assert.equal(item.miniatura, "m");
+  assert.deepEqual([item.miniaturaUrl, item.fotosSemMotor, item.miniaturaEm], [undefined, undefined, undefined]);
+});
+
+test("resposta da IA da miniatura: só números das fotos enviadas; capa marcada sem motor não vale", () => {
+  assert.deepEqual(lerEscolhaDaMiniatura({ capa: 2, semMotor: [1, "3", 9, 1] }, [1, 2, 3]), { capa: 2, semMotor: [1, 3] });
+  assert.deepEqual(lerEscolhaDaMiniatura({ capa: "1", semMotor: [1] }, [1, 2]), { capa: null, semMotor: [1] });
+  assert.deepEqual(lerEscolhaDaMiniatura({ capa: 7 }, [1, 2]), { capa: null, semMotor: [] });
+  assert.deepEqual(lerEscolhaDaMiniatura(null, [1]), { capa: null, semMotor: [] });
+  assert.deepEqual(lerEscolhaDaMiniatura({ capa: 1.5, semMotor: "1" }, [1]), { capa: null, semMotor: [] });
 });
 
 test("escapeRegExp neutraliza metacaracteres; operadores Mongo são achados", () => {
