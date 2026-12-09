@@ -4,13 +4,8 @@
  */
 import { validar, motorCriarSchema, bobinagemSchema } from "../validators/v2.validator.js";
 
-export const INSTRUCAO_SISTEMA = `Você lê fotos de anotações feitas à mão (caderno, papel, ficha) por rebobinadores de motores elétricos no Brasil e devolve os dados do motor em JSON.
-Regras:
-- Copie o que está escrito. Não invente valores que não estão na foto.
-- Campo que não aparece na foto: deixe de fora.
-- Responda SÓ com um objeto JSON, sem nenhum texto antes ou depois.
-
-Campos de texto (como está escrito, com a unidade quando houver):
+/** Os campos do motor que a IA preenche, com o formato de cada um (a foto e o vídeo usam os mesmos). */
+export const CAMPOS_PARA_IA = `Campos de texto (como está escrito, com a unidade quando houver):
 - "marca": fabricante (ex.: WEG, Eberle, Kohlbach, Voges, Arno, Siemens).
 - "modelo": modelo ou carcaça (ex.: "W22", "90L").
 - "potencia": ex.: "1 cv", "0,75 kW", "1/2 hp".
@@ -39,7 +34,15 @@ Se der para entender, preencha também "bobinagem" só com números:
   "fios": [{ "quantidade": fios em paralelo, "awg": número } ou { "quantidade": n, "mm": diâmetro }],
   "ligacao": texto, "gruposPorFase": número, "bobinasPorGrupo": número,
   "auxiliar": { "passos": [...], "espiras": [...], "fios": [...], "capacitor": texto } }
-Os polos podem vir da rotação quando não estiverem escritos (cerca de 3600 rpm = 2, 1800 = 4, 1200 = 6, 900 = 8).
+Os polos podem vir da rotação quando não estiverem escritos (cerca de 3600 rpm = 2, 1800 = 4, 1200 = 6, 900 = 8).`;
+
+export const INSTRUCAO_SISTEMA = `Você lê fotos de anotações feitas à mão (caderno, papel, ficha) por rebobinadores de motores elétricos no Brasil e devolve os dados do motor em JSON.
+Regras:
+- Copie o que está escrito. Não invente valores que não estão na foto.
+- Campo que não aparece na foto: deixe de fora.
+- Responda SÓ com um objeto JSON, sem nenhum texto antes ou depois.
+
+${CAMPOS_PARA_IA}
 
 Também:
 - "duvidas": lista com o nome dos campos que você leu com dúvida (letra difícil, borrada ou cortada).

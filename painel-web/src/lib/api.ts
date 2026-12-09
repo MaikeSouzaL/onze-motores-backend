@@ -117,6 +117,52 @@ export const salvarFichaAcervo = (id: string, corpo: Record<string, unknown>) =>
 export const criarMotor = (corpo: unknown) => api.post('/v2/motores', corpo);
 /** Cadastro pela foto da anotação (IA): devolve os campos lidos ({ motor, duvidas, maisDeUmMotor }); não grava nada. A IA pode levar até um minuto e meio. */
 export const lerAnotacao = (base64: string) => api.post('/v2/motores/ler-anotacao', { base64, mime: 'image/jpeg' }, { tempo: 120000 });
+/* ---------- cadastro por vídeo (link do YouTube ou arquivo; a leitura roda no servidor) ---------- */
+
+export const iniciarLeituraVideo = (url: string) => api.post('/v2/motores/ler-video', { url }, { tempo: 60000 });
+export const lerLeituraVideo = (id: string) => api.get(`/v2/motores/ler-video/${encodeURIComponent(id)}`, undefined, { tempo: 20000 });
+export const listarLeiturasVideo = () => api.get('/v2/motores/ler-video', undefined, { tempo: 20000 });
+
+/** Manda o arquivo CRU (sem JSON nem base64) e avisa o progresso de 0 a 1. Os erros saem como ErroApi, igual aos outros. */
+export async function enviarVideoParaLeitura(arquivo: File, aoProgresso: (fracao: number) => void, cancelar?: AbortSignal): Promise<any> {
+  const token = await pegarToken();
+  const url = new URL('/api/v2/motores/ler-video/arquivo', location.origin).toString();
+  return new Promise((ok, falha) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.setRequestHeader('Content-Type', arquivo.type || 'video/mp4');
+    xhr.setRequestHeader('X-Nome-Arquivo', encodeURIComponent(arquivo.name));
+    xhr.setRequestHeader('Accept', 'application/json');
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.timeout = 0;
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) aoProgresso(Math.min(1, e.loaded / e.total));
+    };
+    xhr.onerror = () => falha(new ErroApi('Sem conexão com o servidor.', { semRede: true }));
+    xhr.ontimeout = () => falha(new ErroApi('O servidor demorou para responder. Tente de novo.', { semRede: true }));
+    xhr.onabort = () => falha(new ErroApi('Envio cancelado.', { semRede: true }));
+    xhr.onload = () => {
+      let dados: any = null;
+      try {
+        dados = JSON.parse(xhr.responseText);
+      } catch {
+        dados = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        aoProgresso(1);
+        return ok(dados);
+      }
+      if (xhr.status === 401) aoSessaoInvalida();
+      const msg =
+        (typeof dados?.message === 'string' && dados.message) ||
+        (typeof dados?.error === 'string' && dados.error) ||
+        (xhr.status === 413 ? 'O vídeo é grande demais.' : xhr.status >= 500 ? 'O servidor teve um problema. Tente de novo.' : 'Não foi possível concluir.');
+      falha(new ErroApi(msg, { status: xhr.status, codigo: dados?.codigo ?? '', dados }));
+    };
+    cancelar?.addEventListener('abort', () => xhr.abort(), { once: true });
+    xhr.send(arquivo);
+  });
+}
 export const atualizarMotor = (id: string, corpo: unknown) => api.put(`/v2/motores/${encodeURIComponent(id)}`, corpo);
 export const excluirMotor = (id: string) => api.del(`/v2/motores/${encodeURIComponent(id)}`);
 export const enviarArquivo = (corpo: unknown) => api.post('/v2/arquivos', corpo, { tempo: 60000 });

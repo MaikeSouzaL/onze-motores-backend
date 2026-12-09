@@ -19,6 +19,7 @@ import {
   excluirMotor,
 } from "../../controllers/v2/motores.js";
 import { lerAnotacaoMotor } from "../../controllers/v2/leituraMotor.js";
+import { lerVideoDoYoutube, lerVideoDoArquivo, obterLeituraVideo, listarLeiturasVideo } from "../../controllers/v2/cadastroPorVideo.js";
 import { listarAcervo, obterAcervo, pacoteAcervo, versaoDoPacote } from "../../controllers/v2/acervo.js";
 import { editarAcervoPainel, obterAcervoPainel } from "../../controllers/v2/painelAcervo.js";
 import {
@@ -103,6 +104,11 @@ router.get("/motores", assinc(listarMotores));
 router.post("/motores", assinc(criarMotor));
 // Cadastrar motor pela foto da anotação (IA): devolve os campos lidos, não grava.
 router.post("/motores/ler-anotacao", limitarTaxa({ nome: "lernota", max: 10 }), assinc(lerAnotacaoMotor));
+// Cadastro por vídeo (link do YouTube ou arquivo da galeria): a leitura anda em segundo plano e cadastra o motor sozinha.
+router.post("/motores/ler-video", limitarTaxa({ nome: "lervideo", max: 10 }), assinc(lerVideoDoYoutube));
+router.post("/motores/ler-video/arquivo", limitarTaxa({ nome: "lervideoarquivo", max: 10 }), assinc(lerVideoDoArquivo));
+router.get("/motores/ler-video", assinc(listarLeiturasVideo));
+router.get("/motores/ler-video/:id", assinc(obterLeituraVideo));
 router.get("/motores/:id", assinc(obterMotor));
 router.put("/motores/:id", assinc(atualizarMotor));
 router.delete("/motores/:id", assinc(excluirMotor));

@@ -39,6 +39,12 @@ export const RECURSOS: Record<string, Recurso> = {
     grupo: 'Motores',
     unidade: ['leitura', 'leituras', 'a'],
   },
+  motorPorVideo: {
+    titulo: 'Cadastro por vídeo',
+    texto: 'Mandar o link do YouTube ou um vídeo da galeria: o servidor baixa, corta em quadros, transcreve e a IA cadastra o motor sozinha, com a foto tirada do vídeo. Cada leitura usa a IA do Google (Gemini) ligada no servidor.',
+    grupo: 'Motores',
+    unidade: ['leitura', 'leituras', 'a'],
+  },
   fotosMotor: { titulo: 'Fotos do motor', texto: 'Pôr e tirar fotos do motor e da placa.', grupo: 'Motores', unidade: ['foto', 'fotos', 'a'], segue: 'editarMotores' },
   historicoMotor: { titulo: 'Histórico do motor', texto: 'Os reparos e as entradas na oficina de cada motor.', grupo: 'Motores', unidade: ['histórico', 'históricos', 'o'] },
   favoritos: { titulo: 'Favoritos', texto: 'Marcar motores e fichas como favoritos.', grupo: 'Motores', unidade: ['favorito', 'favoritos', 'o'] },

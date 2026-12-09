@@ -1,0 +1,365 @@
+/**
+ * Cadastro por vídeo (pedido do dono em 09/12/2026), em segundo plano:
+ *  1. baixar o vídeo do YouTube (yt-dlp) ou usar o arquivo recebido da galeria;
+ *  2. cortar em quadros (um a cada 2 s e a cada troca de cena) e separar o áudio (ffmpeg);
+ *  3. transcrever o áudio inteiro, com os tempos (Gemini);
+ *  4. a IA junta título, descrição, transcrição e quadros e entende o motor (Gemini);
+ *  5. tirar a foto do motor e da placa do próprio vídeo, nos tempos que a IA escolheu, e cadastrar o motor.
+ * Se o YouTube não deixar o servidor baixar (ou faltar o programa), a IA assiste pelo link: sai o motor, sem foto.
+ *
+ * Fila em memória, com no máximo VIDEO_IA_JUNTOS leituras ao mesmo tempo (padrão 2). Quando o servidor reinicia, a
+ * leitura que estava na fila volta para a fila e a que estava no meio vira erro (e devolve o acesso do dia).
+ */
+import { promises as fs, createReadStream } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import LeituraVideo from '../models/LeituraVideo.js';
+import Motor from '../models/Motor.js';
+import Arquivo from '../models/Arquivo.js';
+import UsoDiario from '../models/UsoDiario.js';
+import { validar, motorCriarSchema } from '../validators/v2.validator.js';
+import { obterProvedorArmazenamento, urlDoArquivo } from './armazenamento.service.js';
+import { ErroLeituraIA } from './leituraIA.service.js';
+import { assistirPeloLink, entenderMotor, transcreverAudio } from './leituraVideo.service.js';
+import { ErroVideo, baixarDoYoutube, baixarMiniatura, cortarEmQuadros, extrairAudio, medirVideo, melhorQuadroPerto } from './videoFerramentas.service.js';
+import { ESTADOS_ATIVOS, amostrarQuadros, leituraDoVideo, linkDoVideo, observacaoDoVideo } from '../utils/leituraVideo.js';
+
+export const RECURSO_VIDEO = 'motorPorVideo';
+
+const numeroDoEnv = (nome, padrao, min, max) => {
+  const n = Number(process.env[nome]);
+  return Number.isFinite(n) && n >= min && n <= max ? n : padrao;
+};
+/** Tamanho máximo do arquivo de vídeo (VIDEO_IA_MAX_MB, padrão 1024 MB). */
+export const limiteDeBytes = () => numeroDoEnv('VIDEO_IA_MAX_MB', 1024, 1, 4096) * 1024 * 1024;
+/** Duração máxima do vídeo (VIDEO_IA_MAX_MINUTOS, padrão 30 min). */
+export const limiteDeSegundos = () => numeroDoEnv('VIDEO_IA_MAX_MINUTOS', 30, 1, 120) * 60;
+/** Pasta de trabalho (VIDEO_IA_PASTA): cada leitura usa uma subpasta, apagada no fim. */
+export const pastaDeTrabalho = () => process.env.VIDEO_IA_PASTA || path.join(os.tmpdir(), 'onze-video-ia');
+
+// Quadros que vão para a IA: até 100, somando até 14 MB (o pedido ao Gemini com tudo junto fica abaixo de 20 MB).
+const MAX_QUADROS_IA = 100;
+const MAX_BYTES_QUADROS = 14 * 1024 * 1024;
+
+/* ---------- fila ---------- */
+
+let rodando = 0;
+const fila = [];
+let esperando = [];
+
+function avisarSeVazia() {
+  if (rodando || fila.length) return;
+  const lista = esperando;
+  esperando = [];
+  for (const ok of lista) ok();
+}
+
+function proxima() {
+  const juntos = numeroDoEnv('VIDEO_IA_JUNTOS', 2, 1, 8);
+  while (rodando < juntos && fila.length) {
+    const id = fila.shift();
+    rodando++;
+    processarLeitura(id)
+      .catch((e) => console.error('[cadastroPorVideo] leitura falhou fora do previsto:', e?.message || e))
+      .finally(() => {
+        rodando--;
+        proxima();
+        avisarSeVazia();
+      });
+  }
+}
+
+/** Põe a leitura na fila (ela começa assim que houver vaga). */
+export function enfileirarLeitura(id) {
+  fila.push(String(id));
+  setImmediate(proxima);
+}
+
+/** Testes: espera a fila esvaziar e as leituras em andamento terminarem. */
+export function esperarLeiturasDeVideo() {
+  if (!rodando && !fila.length) return Promise.resolve();
+  return new Promise((ok) => esperando.push(ok));
+}
+
+/* ---------- uma leitura ---------- */
+
+async function mudar(l, estado) {
+  l.estado = estado;
+  l.etapaDesde = new Date();
+  l.fracao = undefined;
+  if (!l.iniciadoEm) l.iniciadoEm = l.etapaDesde;
+  await l.save();
+}
+
+/** Quanto a etapa de agora já andou (0 a 1), gravado no máximo a cada 2 s, para a barra de % das telas. */
+function marcadorDeAndamento(l) {
+  let ultimo = 0;
+  let maior = 0;
+  return (fracao) => {
+    if (!Number.isFinite(fracao)) return;
+    maior = Math.max(maior, Math.min(1, fracao));
+    const agora = Date.now();
+    if (agora - ultimo < 2000) return;
+    ultimo = agora;
+    LeituraVideo.updateOne({ _id: l._id }, { $set: { fracao: Math.round(maior * 1000) / 1000 } }).catch(() => undefined);
+  };
+}
+
+async function emBase64(arquivo) {
+  return (await fs.readFile(arquivo)).toString('base64');
+}
+
+/** Devolve o acesso do dia (plano gratuito com N por dia) quando a leitura não cadastrou o motor. */
+async function devolverUso(l) {
+  if (!l.diaDoUso) return;
+  await UsoDiario.updateOne({ uid: l.uid, dia: l.diaDoUso, recurso: RECURSO_VIDEO, total: { $gt: 0 } }, { $inc: { total: -1 } }).catch(() => undefined);
+  l.diaDoUso = undefined;
+}
+
+const MSG_IA = {
+  'ia-desligada': 'A IA do Google (Gemini) não está ligada no servidor.',
+  'pedido-recusado': 'A IA não conseguiu abrir este vídeo. Se é do YouTube, ele precisa ser público ou não listado.',
+};
+
+async function falhar(l, e) {
+  let codigo = 'ERRO_INTERNO';
+  let mensagem = 'Algo deu errado ao ler o vídeo. Tente de novo.';
+  if (e instanceof ErroVideo) {
+    codigo = e.codigo.toUpperCase().replace(/-/g, '_');
+    mensagem = e.message;
+  } else if (e instanceof ErroLeituraIA) {
+    codigo = e.codigo === 'ia-desligada' ? 'IA_DESLIGADA' : e.codigo === 'nao-entendi' ? 'IA_NAO_ENTENDEU' : e.codigo === 'pedido-recusado' ? 'VIDEO_RECUSADO' : 'IA_FALHOU';
+    mensagem = MSG_IA[e.codigo] ?? e.message;
+  } else {
+    console.error('[cadastroPorVideo] erro ao ler o vídeo:', e?.stack || e?.message || e);
+  }
+  l.etapaDoErro = ESTADOS_ATIVOS.includes(l.estado) ? l.estado : 'na-fila';
+  l.estado = 'erro';
+  l.erro = { codigo, mensagem };
+  l.terminadoEm = new Date();
+  await devolverUso(l);
+  await l.save();
+}
+
+/** Grava o quadro como foto (no banco, como as fotos enviadas pelo app) e devolve a URL. */
+async function guardarFoto(l, buffer, tipo) {
+  const provedor = obterProvedorArmazenamento();
+  if (!buffer?.length || !provedor.disponivel()) return null;
+  const nome = `${Date.now()}_video-${tipo}.jpg`;
+  try {
+    const { id } = await provedor.enviar({ buffer, mime: 'image/jpeg', nome });
+    const url = urlDoArquivo(id);
+    await Arquivo.create({ uid: l.uid, driveId: id, url, finalidade: tipo === 'placa' ? 'motor-placa' : 'motor-foto', mime: 'image/jpeg', tamanho: buffer.length, nome });
+    return url;
+  } catch (e) {
+    console.warn('[cadastroPorVideo] não deu para guardar a foto do vídeo:', e?.message || e);
+    return null;
+  }
+}
+
+/**
+ * Fotos do motor e da etiqueta (placa) nos tempos que a IA escolheu, até 3 de cada, a melhor primeiro: em cada tempo,
+ * o quadro mais nítido de meio segundo antes e depois, na resolução do vídeo. Se a IA não escolheu foto do motor,
+ * vai um quadro do meio do vídeo (o motor sempre ganha uma capa).
+ */
+async function tirarFotos(l, arquivo, lido, pasta, quadros) {
+  const placa = lido.fotosPlaca ?? [];
+  let motor = (lido.fotosMotor ?? []).filter((t) => !placa.some((p) => Math.abs(p - t) < 1));
+  if (!motor.length && !placa.length && quadros.length) motor = [quadros[Math.floor(quadros.length / 2)].tempo];
+  const pedidos = [...motor.map((tempo) => ({ tipo: 'motor', tempo })), ...placa.map((tempo) => ({ tipo: 'placa', tempo }))];
+  const fotos = [];
+  for (const [i, p] of pedidos.entries()) {
+    const buffer = await melhorQuadroPerto(arquivo, p.tempo, path.join(pasta, `foto-${i}`));
+    const url = await guardarFoto(l, buffer, p.tipo);
+    if (url) fotos.push({ url, tempo: p.tempo, tipo: p.tipo });
+  }
+  return fotos;
+}
+
+/** Grava o motor na conta de quem pediu (ou liga a leitura ao motor que já tem este vídeo). */
+async function cadastrar(l, lido) {
+  if (l.videoId) {
+    const existente = await Motor.findOne({ uid: l.uid, videoUrl: new RegExp(l.videoId.replace(/[-]/g, '\\-')) })
+      .select('_id')
+      .lean();
+    if (existente) {
+      l.jaExistia = true;
+      return existente._id;
+    }
+  }
+  const atuais = await Motor.countDocuments({ uid: l.uid });
+  if (l.limiteMotores !== null && l.limiteMotores !== undefined && atuais >= l.limiteMotores) {
+    throw new ErroVideo('limite-motores', 'Sua conta chegou ao limite de motores do plano. Apague um motor ou assine para cadastrar mais.');
+  }
+  // A etiqueta mais legível vai para a foto da placa; as fotos do motor vêm primeiro (a primeira é a capa) e as
+  // outras da etiqueta depois delas.
+  const placas = l.fotos.filter((f) => f.tipo === 'placa');
+  const placa = placas[0];
+  const outras = [...l.fotos.filter((f) => f.tipo === 'motor'), ...placas.slice(1)].map((f) => f.url);
+  // Vídeo da galeria: a nota cita o nome do arquivo (o título que a IA deu não é o nome do vídeo).
+  const nota = observacaoDoVideo({ titulo: l.origem === 'youtube' ? l.titulo : '', nomeArquivo: l.nomeArquivo, duvidas: lido.duvidas });
+  const dados = {
+    ...lido.motor,
+    observacoes: [lido.motor.observacoes, nota].filter(Boolean).join('\n\n').slice(0, 5000),
+    ...(l.videoId ? { videoUrl: linkDoVideo(l.videoId) } : {}),
+    ...(placa ? { fotoPlacaUrl: placa.url } : {}),
+    ...(outras.length ? { fotosMotorUrls: outras } : {}),
+  };
+  // A mesma validação do POST /api/v2/motores: o que não passar fica de fora (nunca trava o cadastro inteiro).
+  let { valor, erro } = validar(motorCriarSchema, dados);
+  if (erro) {
+    const ruins = new Set(erro.map((x) => String(x.campo).split('.')[0]));
+    ({ valor } = validar(motorCriarSchema, Object.fromEntries(Object.entries(dados).filter(([k]) => !ruins.has(k)))));
+  }
+  if (!valor || !Object.keys(valor).length) throw new ErroVideo('sem-motor', 'A IA não achou dados de motor neste vídeo.');
+  if (valor.bobinagem === null) delete valor.bobinagem;
+  const totalFotos = (valor.fotosMotorUrls?.length || 0) + (valor.fotoPlacaUrl ? 1 : 0);
+  const motor = await Motor.create({ ...valor, uid: l.uid, leituraVideoId: l._id, ...(totalFotos ? { totalFotos } : {}) });
+  return motor._id;
+}
+
+function aplicarLeitura(l, lido, { comTranscricao }) {
+  if (lido.titulo && !l.titulo) l.titulo = lido.titulo;
+  if (comTranscricao) l.transcricao = lido.transcricao;
+  l.textosNaTela = lido.textosNaTela;
+  l.cenas = lido.cenas;
+  l.evidencias = lido.evidencias;
+  l.duvidas = lido.duvidas;
+  l.maisDeUmMotor = lido.maisDeUmMotor;
+}
+
+/**
+ * O YouTube não deixou baixar: a IA assiste pelo link, sem quadros. A única foto possível é a miniatura pública do
+ * vídeo, e só entra se a IA disser que ela mostra o motor ou a etiqueta.
+ */
+async function peloLink(l) {
+  l.via = 'link';
+  l.puladas = ['baixando', 'cortando', 'transcrevendo'];
+  await mudar(l, 'entendendo');
+  const miniatura = await baixarMiniatura(l.videoId);
+  const r = await assistirPeloLink({ url: linkDoVideo(l.videoId), maxSegundos: limiteDeSegundos(), miniatura: miniatura?.toString('base64') });
+  l.modelo = r.modelo;
+  const lido = leituraDoVideo(r.obj);
+  aplicarLeitura(l, lido, { comTranscricao: true });
+  if (lido.naoEMotor || !Object.keys(lido.motor).length) throw new ErroVideo('sem-motor', 'A IA não achou dados de motor neste vídeo.');
+  await mudar(l, 'cadastrando');
+  if (miniatura && lido.miniatura) {
+    const url = await guardarFoto(l, miniatura, lido.miniatura);
+    if (url) l.fotos = [{ url, tempo: 0, tipo: lido.miniatura }];
+  }
+  l.motorId = await cadastrar(l, lido);
+}
+
+/** Lê uma leitura da fila do começo ao fim. Nunca lança: o erro fica gravado na leitura. */
+export async function processarLeitura(id) {
+  const l = await LeituraVideo.findById(id);
+  if (!l || l.estado !== 'na-fila') return;
+  const pasta = path.join(pastaDeTrabalho(), String(l._id));
+  try {
+    await fs.mkdir(pasta, { recursive: true });
+    let arquivo = l.arquivoTemp;
+    let info = {};
+    if (l.origem === 'youtube') {
+      await mudar(l, 'baixando');
+      try {
+        info = await baixarDoYoutube(linkDoVideo(l.videoId), pasta, { maxSegundos: limiteDeSegundos(), maxBytes: limiteDeBytes(), aoAndar: marcadorDeAndamento(l) });
+      } catch (e) {
+        if (e instanceof ErroVideo && ['youtube-bloqueou', 'download-falhou', 'ferramenta-faltando'].includes(e.codigo)) {
+          console.warn(`[cadastroPorVideo] sem download (${e.codigo}): a IA assiste pelo link`);
+          await peloLink(l);
+          l.estado = 'pronto';
+          l.terminadoEm = new Date();
+          await l.save();
+          return;
+        }
+        throw e;
+      }
+      arquivo = info.arquivo;
+      if (info.titulo) l.titulo = info.titulo;
+      if (info.duracao) l.duracao = info.duracao;
+    }
+    l.via = 'download';
+
+    await mudar(l, 'cortando');
+    const { duracao, temAudio } = await medirVideo(arquivo);
+    if (duracao > limiteDeSegundos() + 5) throw new ErroVideo('video-longo', `O vídeo passa de ${Math.round(limiteDeSegundos() / 60)} minutos. Mande um vídeo mais curto.`);
+    l.duracao = duracao;
+    await l.save();
+    // O corte passa o vídeo inteiro: o tempo do último quadro mostra quanto já andou (o áudio vem depois, rápido).
+    const andou = marcadorDeAndamento(l);
+    const quadros = await cortarEmQuadros(arquivo, path.join(pasta, 'quadros'), { aoAndar: (t) => andou((0.9 * t) / duracao) });
+    l.quadros = quadros.length;
+    const audio = temAudio ? await extrairAudio(arquivo, path.join(pasta, 'audio.mp3')) : null;
+
+    await mudar(l, 'transcrevendo');
+    if (audio) {
+      const t = await transcreverAudio({ base64: await emBase64(audio), mime: 'audio/mp3' });
+      l.transcricao = leituraDoVideo({ transcricao: t.obj.transcricao }, { duracao }).transcricao;
+      l.modelo = t.modelo;
+    } else {
+      l.puladas = [...(l.puladas ?? []), 'transcrevendo'];
+    }
+
+    await mudar(l, 'entendendo');
+    const paraIA = [];
+    let bytes = 0;
+    for (const q of amostrarQuadros(quadros, MAX_QUADROS_IA)) {
+      const base64 = await emBase64(q.arquivo);
+      if (bytes + base64.length > MAX_BYTES_QUADROS) continue;
+      bytes += base64.length;
+      paraIA.push({ tempo: q.tempo, base64 });
+    }
+    const r = await entenderMotor({ titulo: info.titulo, descricao: info.descricao, transcricao: l.transcricao, quadros: paraIA });
+    l.modelo = r.modelo;
+    const lido = leituraDoVideo(r.obj, { duracao });
+    aplicarLeitura(l, lido, { comTranscricao: false });
+    if (lido.naoEMotor || !Object.keys(lido.motor).length) throw new ErroVideo('sem-motor', 'A IA não achou dados de motor neste vídeo.');
+
+    await mudar(l, 'cadastrando');
+    l.fotos = await tirarFotos(l, arquivo, lido, pasta, quadros);
+    l.motorId = await cadastrar(l, lido);
+    l.estado = 'pronto';
+    l.terminadoEm = new Date();
+    await l.save();
+  } catch (e) {
+    await falhar(l, e).catch((x) => console.error('[cadastroPorVideo] não deu para gravar o erro:', x?.message || x));
+  } finally {
+    await fs.rm(pasta, { recursive: true, force: true }).catch(() => undefined);
+    if (l.arquivoTemp) {
+      await fs.rm(l.arquivoTemp, { force: true }).catch(() => undefined);
+      await LeituraVideo.updateOne({ _id: l._id }, { $unset: { arquivoTemp: '' } }).catch(() => undefined);
+    }
+  }
+}
+
+/* ---------- ao ligar o servidor ---------- */
+
+/** Leitura do YouTube que estava na fila volta para a fila; a que estava no meio (ou de arquivo que sumiu) vira erro. */
+export async function retomarLeiturasDeVideo() {
+  const paradas = await LeituraVideo.find({ estado: { $in: ESTADOS_ATIVOS } });
+  for (const l of paradas) {
+    const arquivoExiste = l.arquivoTemp
+      ? await fs.stat(l.arquivoTemp).then(
+          () => true,
+          () => false,
+        )
+      : false;
+    if (l.estado === 'na-fila' && (l.origem === 'youtube' || arquivoExiste)) {
+      enfileirarLeitura(l._id);
+      continue;
+    }
+    l.etapaDoErro = l.estado;
+    l.estado = 'erro';
+    l.erro = { codigo: 'SERVIDOR_REINICIOU', mensagem: 'O servidor reiniciou no meio da leitura. Mande o vídeo de novo.' };
+    l.terminadoEm = new Date();
+    await devolverUso(l);
+    await l.save();
+    if (l.arquivoTemp) await fs.rm(l.arquivoTemp, { force: true }).catch(() => undefined);
+  }
+  if (paradas.length) console.log(`[cadastroPorVideo] ${paradas.length} leitura(s) de vídeo retomada(s) ou encerrada(s) ao ligar`);
+}
+
+/** Lê o arquivo recebido em pedaços (para conferir o começo, sem carregar tudo na memória). */
+export function abrirArquivoRecebido(caminho) {
+  return createReadStream(caminho);
+}

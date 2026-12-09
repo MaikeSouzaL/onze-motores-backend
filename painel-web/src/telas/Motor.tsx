@@ -5,9 +5,10 @@
  * texto e o painel mostra sem mexer.
  */
 import * as React from 'react';
-import { Check, Copy, FileText, ImagePlus, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { Check, Clapperboard, Copy, FileText, ImagePlus, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { criarMotor, atualizarMotor, excluirMotor, enviarArquivo, lerAnotacao, lerMotor } from '@/lib/api';
 import { dataBR, fotoReduzida, mensagemDeErro, plural } from '@/lib/util';
+import { listaDeDuvidas } from '@/lib/leituraVideo';
 import {
   CAMADAS,
   NOME_PARTIDA,
@@ -112,41 +113,6 @@ function arquivoEmBase64(arquivo: File): Promise<string> {
 const nomeDoArquivo = (arquivo: File, padrao: string) => (arquivo.name || padrao).replace(/[\\/]/g, '-').slice(0, 120);
 
 /* ---------- cadastro pela foto da anotação (IA, pedido do dono em 06/12/2026) ---------- */
-
-/** Nome de cada campo do servidor como aparece no cadastro (o mesmo do app, cadastro/leituraFoto.ts). */
-const NOME_DO_CAMPO_LIDO: Record<string, string> = {
-  marca: 'marca',
-  modelo: 'modelo',
-  potencia: 'potência',
-  rotacao: 'rotação',
-  voltagem: 'tensão',
-  frequencia: 'frequência',
-  fase: 'fases',
-  amperagem: 'corrente',
-  ip: 'IP',
-  pacote: 'pacote',
-  diametro: 'diâmetro',
-  canal: 'ranhuras',
-  area: 'área da ranhura',
-  condutorPorRanhura: 'condutores por ranhura',
-  gruposPorFase: 'grupos por fase',
-  bobinasPorGrupo: 'bobinas por grupo',
-  passe: 'passo',
-  espiras: 'espiras',
-  bitolaFio: 'fio',
-  ligacao: 'ligação',
-  possuiAuxiliar: 'bobina auxiliar',
-  auxiliar: 'bobina auxiliar',
-  observacoes: 'observações',
-  bobinagem: 'enrolamento',
-};
-
-/** "espiras e passo", ou null quando a IA não teve dúvida. */
-function listaDeDuvidas(duvidas: readonly string[]): string | null {
-  const nomes = [...new Set(duvidas.map((d) => NOME_DO_CAMPO_LIDO[d]).filter((n): n is string => !!n))];
-  if (!nomes.length) return null;
-  return nomes.length === 1 ? nomes[0] : `${nomes.slice(0, -1).join(', ')} e ${nomes[nomes.length - 1]}`;
-}
 
 /** Erro da leitura com o motivo de verdade (o admin precisa saber se falta ligar a IA ou pôr créditos). */
 function mensagemDaLeitura(e: any): string {
@@ -1102,6 +1068,15 @@ export default function Motor() {
             Ver a pessoa
           </a>
         ) : null}
+      </Aviso>,
+    );
+  if (!novo && m?.leituraVideoId)
+    avisos.push(
+      <Aviso key="video" icone={<Clapperboard className="size-[18px]" aria-hidden />}>
+        Cadastrado pela IA a partir de um vídeo.{' '}
+        <a href={`#/cadastro-video/${encodeURIComponent(String(m.leituraVideoId))}`} className="text-texto underline underline-offset-2">
+          Ver a leitura do vídeo
+        </a>
       </Aviso>,
     );
   if (de) avisos.push(<Aviso key="copia">Cópia de outro motor, sem as fotos e o PDF. Confira os dados e cadastre.</Aviso>);

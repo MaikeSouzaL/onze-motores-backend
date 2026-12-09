@@ -4,7 +4,7 @@
  * (quem tiver "Motores de outras contas" ligado vê); a ficha do acervo abre em "ficha/<id>" e pode ser corrigida.
  */
 import * as React from 'react';
-import { ChevronLeft, ChevronRight, Cog, Plus, RefreshCw, Search, Sparkles, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Clapperboard, Cog, Plus, RefreshCw, Search, Sparkles, X } from 'lucide-react';
 import { listarMotores } from '@/lib/api';
 import { dataBR, dataCurta, fotoReduzida, mensagemDeErro, numero } from '@/lib/util';
 import { useRoteador } from '@/roteador';
@@ -181,6 +181,9 @@ export default function Motores() {
           </Botao>
           <Botao icone={<Sparkles />} href="#/motor/novo?ia=1">
             Cadastrar pela foto (IA)
+          </Botao>
+          <Botao icone={<Clapperboard />} href="#/cadastro-video">
+            Cadastro por vídeo
           </Botao>
           <Botao tipo="primario" icone={<Plus />} href="#/motor/novo">
             Adicionar motor

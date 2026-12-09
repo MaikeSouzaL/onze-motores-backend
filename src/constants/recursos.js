@@ -28,6 +28,8 @@ export const RECURSOS = {
   duplicarMotor: { porDia: true, legado: null, padrao: "livre", segue: "cadastrarMotores" },
   // Cadastrar motor pela foto da anotação (IA do opencode.ai ou do DeepSeek, 06/12/2026). Começa só para quem assina: cada leitura custa.
   motorPorFoto: { porDia: true, legado: null, padrao: "pago" },
+  // Cadastro por vídeo (09/12/2026): o servidor baixa, corta em quadros, transcreve e a IA cadastra o motor. Começa pago: cada leitura custa.
+  motorPorVideo: { porDia: true, legado: null, padrao: "pago" },
   fotosMotor: { porDia: true, legado: null, padrao: "livre", segue: "editarMotores" },
   historicoMotor: { porDia: true, legado: null, padrao: "livre" },
   favoritos: { porDia: true, legado: null, padrao: "livre" },

@@ -43,6 +43,8 @@ const motorSchema = new mongoose.Schema(
     fotosMotorUrls: [{ type: String }], // Array de URLs de outras fotos
     servicoImagem: { type: String }, // Imagem do serviço/desenho
     videoUrl: { type: String, trim: true }, // Link do vídeo do motor no YouTube (pedido do dono em 09/12/2026)
+    // Cadastrado pela IA a partir de um vídeo (cadastro por vídeo, 09/12/2026): a leitura guarda a transcrição e os tempos.
+    leituraVideoId: { type: mongoose.Schema.Types.ObjectId, ref: "LeituraVideo" },
     
     // PDF do Motor (armazenado no Google Drive)
     pdfMotorUrl: { type: String }, // URL do PDF do motor
