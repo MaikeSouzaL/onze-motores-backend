@@ -19,6 +19,7 @@ import { esperarLeiturasDeVideo, retomarLeiturasDeVideo } from '../src/services/
 import { ferramentasDeVideo, motivoDoYtdlp } from '../src/services/videoFerramentas.service.js';
 import {
   amostrarQuadros,
+  escolherFotos,
   etapasDaLeitura,
   idDoYoutube,
   leituraDoVideo,
@@ -44,9 +45,12 @@ import { criarEmissor } from './_suporte/firebase.js';
 const BANCO = 'onze-motores-test-video';
 const PASTA = process.env.VIDEO_IA_PASTA;
 let servidor;
-// Faz as vezes do site de miniaturas do YouTube: só o vídeo bbbbbbbbbbb tem miniatura.
+// Faz as vezes do site de imagens do YouTube: só o vídeo bbbbbbbbbbb tem imagens (a miniatura, a 1 em 1280 px e a 2
+// só em 480 px; a 3 não existe).
 let miniaturas;
-const MINIATURA = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(6000, 7)]);
+const jpegFalso = (byte) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(6000, byte)]);
+const MINIATURA = jpegFalso(7);
+const IMAGENS_DO_YOUTUBE = { 'maxresdefault.jpg': MINIATURA, 'maxres1.jpg': jpegFalso(1), 'hq2.jpg': jpegFalso(2) };
 let base;
 let video = null; // Buffer do vídeo de teste (null sem ffmpeg)
 const emissor = criarEmissor();
@@ -141,9 +145,10 @@ before(async () => {
   base = `http://127.0.0.1:${servidor.address().port}`;
   miniaturas = await new Promise((ok) => {
     const s = http.createServer((req, res) => {
-      if (req.url === '/vi/bbbbbbbbbbb/maxresdefault.jpg') {
+      const nome = req.url.startsWith('/vi/bbbbbbbbbbb/') ? req.url.slice('/vi/bbbbbbbbbbb/'.length) : '';
+      if (IMAGENS_DO_YOUTUBE[nome]) {
         res.writeHead(200, { 'Content-Type': 'image/jpeg' });
-        return res.end(MINIATURA);
+        return res.end(IMAGENS_DO_YOUTUBE[nome]);
       }
       res.writeHead(404, { 'Content-Type': 'image/jpeg' }).end(Buffer.alloc(1097));
     });
@@ -283,10 +288,43 @@ test('resposta da IA vira a leitura: transcrição em ordem, campos do motor val
   assert.deepEqual(l.fotosPlaca, [4, 9]);
   // O jeito antigo (uma foto só) ainda vale.
   assert.deepEqual(leituraDoVideo({ motor: { marca: 'WEG' }, fotoMotor: 3, fotoPlaca: null }).fotosMotor, [3]);
+  // Pelo link: só as imagens do YouTube que mostram o motor ou o selo, uma vez cada.
+  assert.deepEqual(
+    leituraDoVideo({
+      motor: { marca: 'WEG' },
+      imagensDoYoutube: [
+        { numero: '2', mostra: 'etiqueta' },
+        { numero: 1, mostra: 'outro' },
+        { numero: 2, mostra: 'motor' },
+        { numero: 3, mostra: 'Motor' },
+        { numero: 40, mostra: 'motor' },
+      ],
+    }).imagensDoYoutube,
+    [
+      { numero: 2, mostra: 'selo' },
+      { numero: 3, mostra: 'motor' },
+    ],
+  );
+  // As 3 fotos: a capa (miniatura), o motor e o selo; o selo nítido escolhe primeiro (o quadro do motor colado nele sai).
+  const fotos = (c) => escolherFotos(c).map((f) => `${f.tipo}:${f.tempo ?? f.numero ?? ''}`);
+  assert.deepEqual(fotos({ fotosMotor: [6, 8], fotosPlaca: [4, 9] }), ['motor:6', 'motor:8', 'placa:4']);
+  assert.deepEqual(fotos({ comMiniatura: true, fotosMotor: [6, 8], fotosPlaca: [6.5, 9] }), ['miniatura:', 'motor:8', 'placa:6.5']);
+  assert.deepEqual(
+    fotos({
+      comMiniatura: true,
+      imagens: [
+        { numero: 2, mostra: 'selo' },
+        { numero: 1, mostra: 'motor' },
+      ],
+    }),
+    ['miniatura:', 'motor:1', 'placa:2'],
+  );
+  assert.deepEqual(fotos({ fotosMotor: [6, 8, 10], fotosPlaca: [] }), ['motor:6', 'motor:8', 'motor:10']);
+  assert.deepEqual(fotos({ comMiniatura: true }), ['miniatura:']);
   assert.equal(leituraDoVideo({ naoEMotor: true, titulo: 'Receita de bolo' }).naoEMotor, true);
 
   const nota = observacaoDoVideo({ titulo: 'Rebobinagem', duvidas: ['espiras', 'bitolaFio'], quando: new Date('2026-12-09T15:00:00Z') });
-  assert.equal(nota, 'Cadastrado pela IA a partir do vídeo "Rebobinagem" em 09/12/2026. Confira os dados. A IA ficou em dúvida em: espiras, fio.');
+  assert.equal(nota, 'Cadastrado automaticamente a partir do vídeo "Rebobinagem" em 09/12/2026. Confira os dados. Ficamos em dúvida em: espiras, fio.');
 
   const pelaLink = etapasDaLeitura({ origem: 'youtube', estado: 'pronto', puladas: ['baixando', 'cortando', 'transcrevendo'] });
   assert.deepEqual(
@@ -395,7 +433,6 @@ test('vídeo da galeria: corta em quadros, transcreve, a IA entende e o motor é
       ['motor', 6],
       ['motor', 8],
       ['placa', 4],
-      ['placa', 9],
     ],
   );
   assert.equal(l.progresso, 100);
@@ -418,13 +455,13 @@ test('vídeo da galeria: corta em quadros, transcreve, a IA entende e o motor é
   assert.equal(m.fase, 'Trifásico');
   assert.equal(String(m.leituraVideoId), l.id);
   assert.equal(m.videoUrl, undefined);
-  // A etiqueta mais legível é a foto da placa; as do motor vêm primeiro (a primeira é a capa), a outra etiqueta depois.
+  // O selo mais legível é a foto da placa; as do motor vêm primeiro (a primeira é a capa). No máximo 3 fotos.
   assert.equal(m.fotoPlacaUrl, l.fotos[2].url);
-  assert.deepEqual(m.fotosMotorUrls, [l.fotos[0].url, l.fotos[1].url, l.fotos[3].url]);
-  assert.equal(m.totalFotos, 4);
-  assert.match(m.observacoes, /^Cadastrado pela IA a partir do vídeo \(Motor WEG 1cv\.mp4\) em \d{2}\/\d{2}\/\d{4}\. Confira os dados\. A IA ficou em dúvida em: espiras\.$/);
+  assert.deepEqual(m.fotosMotorUrls, [l.fotos[0].url, l.fotos[1].url]);
+  assert.equal(m.totalFotos, 3);
+  assert.match(m.observacoes, /^Cadastrado automaticamente a partir do vídeo \(Motor WEG 1cv\.mp4\) em \d{2}\/\d{2}\/\d{4}\. Confira os dados\. Ficamos em dúvida em: espiras\.$/);
   // As fotos estão guardadas e abrem.
-  assert.equal(await Arquivo.countDocuments({ uid: 'ana', finalidade: { $in: ['motor-placa', 'motor-foto'] } }), 4);
+  assert.equal(await Arquivo.countDocuments({ uid: 'ana', finalidade: { $in: ['motor-placa', 'motor-foto'] } }), 3);
   const foto = await fetch(l.fotos[0].url.replace(/^https?:\/\/[^/]+/, base));
   assert.equal(foto.status, 200);
   assert.equal(foto.headers.get('content-type'), 'image/jpeg');
@@ -442,7 +479,7 @@ test('vídeo da galeria: corta em quadros, transcreve, a IA entende e o motor é
   assert.equal((await verLeitura('beto', 'nao-e-id')).status, 404);
 });
 
-test('link do YouTube: sem poder baixar, a IA assiste pelo link e cadastra (sem foto); o mesmo vídeo de novo dá 409', async () => {
+test('link do YouTube: sem poder baixar, a IA assiste pelo link e cadastra com a miniatura e as imagens do YouTube; o mesmo vídeo de novo dá 409', async () => {
   pedidos = [];
   let recusouCorte = false;
   respostas.link = async (p) => {
@@ -451,7 +488,17 @@ test('link do YouTube: sem poder baixar, a IA assiste pelo link e cadastra (sem 
       recusouCorte = true;
       throw new ErroLeituraIA('pedido-recusado', 'A IA não conseguiu abrir este vídeo.', 422, { trocar: false });
     }
-    return JSON.stringify({ ...MOTOR, ...TRANSCRICAO, fotosMotor: [], fotosPlaca: [], miniatura: 'motor' });
+    return JSON.stringify({
+      ...MOTOR,
+      ...TRANSCRICAO,
+      fotosMotor: [],
+      fotosPlaca: [],
+      imagensDoYoutube: [
+        { numero: 2, mostra: 'selo' },
+        { numero: 1, mostra: 'motor' },
+        { numero: 3, mostra: 'motor' },
+      ],
+    });
   };
   try {
     const r = await pedirLink('dani', 'https://youtu.be/bbbbbbbbbbb?si=x');
@@ -467,13 +514,26 @@ test('link do YouTube: sem poder baixar, a IA assiste pelo link e cadastra (sem 
       ['pulado', 'pulado', 'pulado', 'feito', 'feito'],
     );
     assert.equal(l.transcricao.length, 2);
-    // A miniatura do YouTube mostra o motor (disse a IA): vira a capa.
+    // A miniatura vira a capa; das imagens do YouTube entram a do motor (1) e a do selo (2). A 3 não existe no YouTube.
     assert.deepEqual(
-      l.fotos.map((f) => [f.tipo, f.tempo]),
-      [['motor', 0]],
+      l.fotos.map((f) => [f.tipo, f.tempo ?? null]),
+      [
+        ['miniatura', null],
+        ['motor', null],
+        ['placa', null],
+      ],
     );
-    const imagem = pedidos[0].partes.find((x) => x.inlineData);
-    assert.deepEqual([imagem.inlineData.mimeType, imagem.inlineData.data], ['image/jpeg', MINIATURA.toString('base64')]);
+    // A IA recebeu as imagens 1 e 2 do YouTube, numeradas (a 2 na de 480 px, a maior que havia).
+    assert.deepEqual(
+      pedidos[0].partes.filter((x) => x.text?.startsWith('Imagem')).map((x) => x.text),
+      ['Imagem 1 do YouTube:', 'Imagem 2 do YouTube:'],
+    );
+    assert.deepEqual(
+      pedidos[0].partes.filter((x) => x.inlineData).map((x) => x.inlineData.data),
+      [IMAGENS_DO_YOUTUBE['maxres1.jpg'].toString('base64'), IMAGENS_DO_YOUTUBE['hq2.jpg'].toString('base64')],
+    );
+    const capa = await fetch(l.fotos[0].url.replace(/^https?:\/\/[^/]+/, base));
+    assert.deepEqual(Buffer.from(await capa.arrayBuffer()), MINIATURA);
     assert.deepEqual(
       pedidos.map((p) => [p.tipo, p.partes[0].fileData.fileUri, p.partes[0].videoMetadata?.endOffset]),
       [
@@ -484,8 +544,9 @@ test('link do YouTube: sem poder baixar, a IA assiste pelo link e cadastra (sem 
     const m = await Motor.findById(l.motorId).lean();
     assert.equal(m.uid, 'dani');
     assert.equal(m.videoUrl, 'https://www.youtube.com/watch?v=bbbbbbbbbbb');
-    assert.equal(m.fotoPlacaUrl, undefined);
-    assert.deepEqual(m.fotosMotorUrls, [l.fotos[0].url]);
+    assert.equal(m.fotoPlacaUrl, l.fotos[2].url);
+    assert.deepEqual(m.fotosMotorUrls, [l.fotos[0].url, l.fotos[1].url]);
+    assert.equal(m.totalFotos, 3);
     assert.match(m.observacoes, /a partir do vídeo "Rebobinagem do WEG 1 cv"/);
 
     const deNovo = await pedirLink('dani', 'https://www.youtube.com/watch?v=bbbbbbbbbbb');

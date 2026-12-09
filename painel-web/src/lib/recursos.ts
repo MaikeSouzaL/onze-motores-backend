@@ -41,7 +41,8 @@ export const RECURSOS: Record<string, Recurso> = {
   },
   motorPorVideo: {
     titulo: 'Cadastro por vídeo',
-    texto: 'Mandar o link do YouTube ou um vídeo da galeria: o servidor baixa, corta em quadros, transcreve e a IA cadastra o motor sozinha, com a foto tirada do vídeo. Cada leitura usa a IA do Google (Gemini) ligada no servidor.',
+    texto:
+      'Mandar o link do YouTube ou um vídeo da galeria: o servidor baixa, separa as imagens, ouve o que é falado, analisa o vídeo e cadastra o motor sozinho, com as fotos tiradas do vídeo. Cada leitura usa o Gemini, do Google, ligado no servidor.',
     grupo: 'Motores',
     unidade: ['leitura', 'leituras', 'a'],
   },

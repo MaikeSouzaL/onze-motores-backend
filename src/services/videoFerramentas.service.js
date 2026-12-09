@@ -98,7 +98,7 @@ export function motivoDoYtdlp(texto) {
 const MENSAGENS_DOWNLOAD = {
   'youtube-bloqueou': 'O YouTube não deixou o servidor baixar este vídeo agora.',
   'video-privado': 'Este vídeo é privado. Deixe ele público ou não listado no YouTube, ou mande o arquivo do vídeo.',
-  'video-longo': 'O vídeo é longo demais para a IA.',
+  'video-longo': 'O vídeo é longo demais.',
   'video-grande': 'O vídeo é grande demais.',
   'video-indisponivel': 'O YouTube diz que este vídeo não está disponível. Confira o link.',
   'download-falhou': 'Não deu para baixar o vídeo do YouTube agora.',
@@ -179,12 +179,12 @@ async function baixarNaAltura(url, pasta, { maxSegundos, maxBytes, aoAndar, temp
 }
 
 /**
- * A miniatura pública do vídeo no YouTube (a maior que houver: 1280, 640 ou 480 px), ou null. É uma imagem comum do
- * site de imagens do YouTube, sem login nem nada especial. YOUTUBE_MINIATURA_URL troca o endereço (testes).
+ * Uma imagem pública do vídeo no site de imagens do YouTube (a primeira dos nomes que existir), ou null. São imagens
+ * comuns, sem login nem nada especial. YOUTUBE_MINIATURA_URL troca o endereço (testes).
  */
-export async function baixarMiniatura(videoId) {
+async function imagemDoYoutube(videoId, nomes) {
   const base = (process.env.YOUTUBE_MINIATURA_URL || 'https://i.ytimg.com/vi').replace(/\/+$/, '');
-  for (const nome of ['maxresdefault', 'sddefault', 'hqdefault']) {
+  for (const nome of nomes) {
     try {
       const r = await fetch(`${base}/${encodeURIComponent(videoId)}/${nome}.jpg`, { signal: AbortSignal.timeout(15_000) });
       if (!r.ok) continue;
@@ -196,6 +196,22 @@ export async function baixarMiniatura(videoId) {
     }
   }
   return null;
+}
+
+/** A miniatura (capa) do vídeo no YouTube, a maior que houver (1280, 640 ou 480 px), ou null. */
+export const baixarMiniatura = (videoId) => imagemDoYoutube(videoId, ['maxresdefault', 'sddefault', 'hqdefault']);
+
+/**
+ * As 3 imagens que o próprio YouTube tira do vídeo (perto de 1/4, 1/2 e 3/4 dele), a maior de cada (até 1280 px):
+ * [{ numero, buffer }]. Servem de foto quando o servidor não consegue baixar o vídeo.
+ */
+export async function baixarImagensDoYoutube(videoId) {
+  const saida = [];
+  for (const numero of [1, 2, 3]) {
+    const buffer = await imagemDoYoutube(videoId, [`maxres${numero}`, `sd${numero}`, `hq${numero}`]);
+    if (buffer) saida.push({ numero, buffer });
+  }
+  return saida;
 }
 
 /** Duração (segundos) e se o arquivo tem imagem e som. Arquivo que não é vídeo: ErroVideo("nao-e-video"). */

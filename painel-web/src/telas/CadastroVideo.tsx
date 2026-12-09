@@ -12,6 +12,7 @@ import {
   formatarTempo,
   leituraTerminou,
   porcentagemDaLeitura,
+  rotuloDaFoto,
   linkNoTempo,
   listaDeDuvidas,
   mensagemAoComecar,
@@ -142,7 +143,7 @@ function Comecar() {
       <Cabecalho
         migalha={[{ texto: 'Motores', href: '#/motores' }, { texto: 'Cadastro por vídeo' }]}
         titulo="Cadastro por vídeo"
-        texto="Mande o link do YouTube ou um vídeo do computador. O servidor assiste, ouve e a IA cadastra o motor sozinha, com a foto do motor e da placa tiradas do vídeo."
+        texto="Mande o link do YouTube ou um vídeo do computador. Nós assistimos, ouvimos a explicação e cadastramos o motor sozinhos, com 3 fotos: a capa, o motor e o selo colado na carcaça, quando ele aparece."
         acoes={
           <Botao icone={<RefreshCw />} onClick={carregarLista} disabled={ocupado}>
             Atualizar
@@ -410,8 +411,8 @@ function VerLeitura({ id }: { id: string }) {
         {pronto && l.via === 'link' ? (
           <Aviso tipo="alerta">
             {fotos.length
-              ? 'O YouTube não deixou baixar este vídeo. A IA assistiu pelo link, e a única foto é a miniatura do vídeo. Se quiser mais fotos, baixe o vídeo e envie o arquivo.'
-              : 'O YouTube não deixou baixar este vídeo. A IA assistiu pelo link, por isso o motor ficou sem foto. Se quiser as fotos, baixe o vídeo e envie o arquivo.'}
+              ? 'O YouTube não deixou baixar este vídeo. Analisamos o vídeo pelo link, e as fotos são a miniatura e as imagens do vídeo no YouTube. Para fotos melhores, baixe o vídeo e envie o arquivo.'
+              : 'O YouTube não deixou baixar este vídeo. Analisamos o vídeo pelo link, por isso o motor ficou sem foto. Se quiser as fotos, baixe o vídeo e envie o arquivo.'}
           </Aviso>
         ) : null}
         <Aviso>{EXPLICACAO}</Aviso>
@@ -481,10 +482,10 @@ function VerLeitura({ id }: { id: string }) {
 
         {pronto ? (
           <div className="mt-4 grid gap-3">
-            {l.maisDeUmMotor ? <Aviso tipo="alerta">O vídeo mostrava mais de um motor: a IA cadastrou só o primeiro. Para os outros, mande um vídeo de cada.</Aviso> : null}
+            {l.maisDeUmMotor ? <Aviso tipo="alerta">O vídeo mostrava mais de um motor: cadastramos só o primeiro. Para os outros, mande um vídeo de cada.</Aviso> : null}
             {duvidas ? (
               <Aviso tipo="alerta" icone={<AlertTriangle className="size-[18px]" aria-hidden />}>
-                A IA leu com dúvida: {duvidas}. Abra o motor e confira esses campos.
+                Ficamos em dúvida em: {duvidas}. Abra o motor e confira esses campos.
               </Aviso>
             ) : null}
             {l.motorId ? (
@@ -507,16 +508,16 @@ function VerLeitura({ id }: { id: string }) {
                 <li key={`${f.url}-${i}`} className="min-w-0">
                   <button
                     type="button"
-                    onClick={() => verFoto(f.url, f.tipo === 'placa' ? 'Foto da etiqueta do motor' : 'Foto do motor')}
+                    onClick={() => verFoto(f.url, f.tipo === 'placa' ? 'Foto do selo do motor' : 'Foto do motor')}
                     className="block w-full cursor-pointer overflow-hidden rounded-xl border border-borda bg-superficie p-0 text-left hover:border-borda-forte"
-                    aria-label={`Ver a foto ${f.tipo === 'placa' ? 'da etiqueta do motor' : 'do motor'}`}
+                    aria-label={`Ver a foto ${f.tipo === 'placa' ? 'do selo do motor' : 'do motor'}`}
                   >
                     <Foto src={f.url} alt="" className="aspect-[4/3] w-full" />
                   </button>
                   <p className="m-0 mt-1.5 flex items-center justify-between gap-2 text-[13px] text-texto2">
-                    {/* A primeira foto do motor é a capa; a etiqueta colada no motor vira a foto da placa. */}
-                    <span>{f.tipo === 'placa' ? 'Etiqueta' : f.url === fotos.find((x) => x.tipo === 'motor')?.url ? 'Capa' : 'Motor'}</span>
-                    {l.via === 'link' ? <span className="text-mudo">miniatura do vídeo</span> : tempo(f.tempo)}
+                    {/* A capa (miniatura ou a primeira do motor), o motor e o selo colado na carcaça (vira a foto da placa). */}
+                    <span>{rotuloDaFoto(f, fotos).nome}</span>
+                    {typeof f.tempo === 'number' ? tempo(f.tempo) : <span className="text-mudo">{rotuloDaFoto(f, fotos).deOnde}</span>}
                   </p>
                 </li>
               ))}
@@ -527,7 +528,7 @@ function VerLeitura({ id }: { id: string }) {
             </Cartao>
           )}
 
-          <Secao titulo="De onde a IA tirou os dados" extra={`${evidencias.length} ${evidencias.length === 1 ? 'trecho' : 'trechos'}`} />
+          <Secao titulo="De onde veio cada dado" extra={`${evidencias.length} ${evidencias.length === 1 ? 'trecho' : 'trechos'}`} />
           {evidencias.length ? (
             <Cartao>
               <ul className="m-0 list-none divide-y divide-borda p-0">
@@ -547,7 +548,7 @@ function VerLeitura({ id }: { id: string }) {
             </Cartao>
           ) : (
             <Cartao>
-              <Vazio titulo="Sem trechos guardados" texto="A IA não marcou de onde tirou cada dado." />
+              <Vazio titulo="Sem trechos guardados" texto="Não ficou marcado de onde veio cada dado." />
             </Cartao>
           )}
         </>

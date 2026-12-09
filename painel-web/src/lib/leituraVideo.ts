@@ -29,7 +29,8 @@ export type Leitura = {
   evidencias?: { campo: string; tempo: number; fonte: FonteEvidencia; trecho: string }[];
   duvidas?: string[];
   maisDeUmMotor?: boolean;
-  fotos?: { url: string; tempo: number; tipo: 'placa' | 'motor' }[];
+  /** A miniatura do YouTube (capa), o motor e o selo (placa). Sem tempo: imagem do YouTube. */
+  fotos?: { url: string; tempo?: number; tipo: 'miniatura' | 'motor' | 'placa' }[];
   motorId?: string;
   criadoEm?: string;
   terminadoEm?: string;
@@ -70,9 +71,9 @@ export const leituraTerminou = (estado: unknown): boolean => estado === 'pronto'
 const ESTADOS: Record<string, string> = {
   'na-fila': 'Na fila',
   baixando: 'Baixando o vídeo',
-  cortando: 'Cortando em quadros',
-  transcrevendo: 'Transcrevendo o áudio',
-  entendendo: 'A IA está entendendo',
+  cortando: 'Separando as imagens',
+  transcrevendo: 'Ouvindo o que é falado',
+  entendendo: 'Analisando o vídeo',
   cadastrando: 'Cadastrando o motor',
   pronto: 'Motor cadastrado',
   erro: 'Deu erro',
@@ -98,6 +99,17 @@ export function textoDoQueFalta(segundos: unknown): string | null {
   if (segundos < 60) return 'Falta menos de 1 minuto';
   const minutos = Math.round(segundos / 60);
   return minutos === 1 ? 'Falta cerca de 1 minuto' : `Falta cerca de ${minutos} minutos`;
+}
+
+/**
+ * Nome e origem de cada foto tirada do vídeo: a capa (a miniatura do YouTube ou, sem ela, a primeira do motor), o motor
+ * e o selo colado na carcaça. A origem é o tempo no vídeo, a miniatura ou uma imagem que o YouTube tirou do vídeo.
+ */
+export function rotuloDaFoto(f: { url: string; tempo?: number | null; tipo: string }, fotos: readonly { url: string; tipo: string }[]): { nome: string; deOnde: string } {
+  const capa = fotos.find((x) => x.tipo === 'miniatura') ?? fotos.find((x) => x.tipo !== 'placa');
+  const nome = f.tipo === 'placa' ? 'Selo' : f.url === capa?.url ? 'Capa' : 'Motor';
+  const deOnde = typeof f.tempo === 'number' && Number.isFinite(f.tempo) ? formatarTempo(f.tempo) : f.tipo === 'miniatura' ? 'miniatura do vídeo' : 'imagem do YouTube';
+  return { nome, deOnde };
 }
 
 /** O que aparece como nome da leitura na lista. */
@@ -137,7 +149,7 @@ export function mensagemAoComecar(e: { status?: number; codigo?: string; message
     case 'MUITAS_LEITURAS':
       return 'Já há 3 vídeos sendo lidos. Espere um terminar para mandar outro.';
     case 'IA_DESLIGADA':
-      return 'A IA do Google (Gemini) não está ligada no servidor. Para ligar, rode no servidor bash scripts/ligar-gemini.sh.';
+      return 'O cadastro por vídeo precisa do Gemini ligado no servidor. Para ligar, rode no servidor bash scripts/ligar-gemini.sh.';
     case 'ARQUIVO_GRANDE':
       return 'O vídeo é grande demais. O limite é 1 GB. Escolha um vídeo menor.';
     case 'NAO_E_VIDEO':

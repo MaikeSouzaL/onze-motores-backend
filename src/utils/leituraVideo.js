@@ -29,29 +29,34 @@ __TRANSCRICAO__- "textosNaTela": legendas e textos escritos que aparecem na imag
 - "cenas": o que a imagem mostra de importante (placa, anotação, bobina, medida, ligação): [{ "tempo": 30, "descricao": "..." }].
 - "motor": os dados do motor, com os campos abaixo.
 - "evidencias": para cada campo de "motor" que você preencheu, onde achou: [{ "campo": "potencia", "tempo": 45, "fonte": "fala" ou "tela" ou "imagem", "trecho": "o que foi dito, o que estava escrito ou o que se vê" }].
-- "fotosMotor": até 3 tempos (segundos) dos melhores momentos para fotografar o motor: ele aparece inteiro, parado, nítido e bem iluminado. O melhor primeiro (vira a capa do motor); de ângulos diferentes quando houver. [] se o motor não aparece.
-- "fotosPlaca": até 3 tempos (segundos) em que a placa ou etiqueta de identificação colada no motor (marca, potência, rotação, tensão, corrente) aparece mais legível, de perto e sem reflexo. A mais legível primeiro. [] se ela não aparece.
-- "duvidas": nomes dos campos de "motor" com dúvida (áudio ruim, imagem borrada, valores diferentes em momentos diferentes).
+__FOTOS__- "duvidas": nomes dos campos de "motor" com dúvida (áudio ruim, imagem borrada, valores diferentes em momentos diferentes).
 - "maisDeUmMotor": true quando o vídeo traz dados de mais de um motor (preencha só o principal).
 - Se o vídeo não trouxer dados de motor elétrico: { "naoEMotor": true, "titulo": "..." }.
 
 Campos de "motor":
 ${CAMPOS_PARA_IA}`;
 
+// As fotos do motor (pedido do dono, 09/12/2026): no máximo 3, a capa (a miniatura do YouTube, quando há), o motor em
+// si e o selo colado do lado de fora da carcaça, se ele aparece no vídeo.
+const FOTOS_DOS_QUADROS = `- "fotosMotor": até 3 tempos (segundos) dos melhores momentos para fotografar o motor em si: ele aparece inteiro, parado, nítido e bem iluminado. O melhor primeiro; de ângulos diferentes quando houver. [] se o motor não aparece.
+- "fotosPlaca": até 3 tempos (segundos) em que o selo do motor (a plaqueta ou etiqueta de identificação colada do lado de fora da carcaça, com marca, potência, rotação, tensão e corrente) aparece nítido e legível, de perto e sem reflexo. O mais legível primeiro. [] se o selo não aparece no vídeo.
+`;
+const FOTOS_DO_LINK = `- "imagensDoYoutube": para cada imagem do YouTube que você recebeu (elas vêm numeradas), o que ela mostra: [{ "numero": 1, "mostra": "motor" }]. "motor": o motor em si aparece inteiro ou quase, nítido. "selo": o selo colado do lado de fora da carcaça (plaqueta ou etiqueta com marca, potência, rotação, tensão e corrente) aparece nítido e legível. "outro": nenhum dos dois. [] se não recebeu imagens.
+`;
+
 /** O servidor baixou o vídeo, cortou em quadros e transcreveu: a IA recebe a transcrição e os quadros. */
 export const INSTRUCAO_VIDEO = `Você entende vídeos em que rebobinadores de motores elétricos no Brasil mostram e explicam os dados de rebobinagem de um motor, e devolve tudo em JSON.
 Você recebe o título e a descrição do vídeo (quando houver), a transcrição completa do que é falado (com os tempos em segundos) e os quadros do vídeo, cada um com o tempo em segundos em que aparece.
 Olhe cada quadro com atenção (placa do motor, anotações, bobinas, medidas, legendas e textos na tela) e leia a transcrição inteira.
-${REGRAS_E_SAIDA.replace('__TRANSCRICAO__', '')}`;
+${REGRAS_E_SAIDA.replace('__TRANSCRICAO__', '').replace('__FOTOS__', FOTOS_DOS_QUADROS)}`;
 
 /** O YouTube não deixou o servidor baixar: a IA do Google assiste pelo link e transcreve ela mesma. */
 export const INSTRUCAO_VIDEO_PELO_LINK = `Você assiste vídeos do YouTube em que rebobinadores de motores elétricos no Brasil mostram e explicam os dados de rebobinagem de um motor, e devolve tudo em JSON.
 Assista o vídeo inteiro: olhe as imagens (placa do motor, anotações, bobinas, medidas, legendas e textos na tela) e escute tudo o que é falado.
 ${REGRAS_E_SAIDA.replace(
   '__TRANSCRICAO__',
-  '- "transcricao": tudo o que é falado, do começo ao fim, palavra por palavra, em trechos de uma ou duas frases: [{ "inicio": 0, "fim": 4.5, "texto": "..." }].\n' +
-    '- "miniatura": se você recebeu a miniatura do vídeo, o que ela mostra: "motor" (o motor aparece inteiro ou quase, nítido), "placa" (a etiqueta de identificação colada no motor, legível) ou "outro".\n',
-)}`;
+  '- "transcricao": tudo o que é falado, do começo ao fim, palavra por palavra, em trechos de uma ou duas frases: [{ "inicio": 0, "fim": 4.5, "texto": "..." }].\n',
+).replace('__FOTOS__', FOTOS_DO_LINK)}`;
 
 export const TEXTO_VIDEO = 'Entenda o motor deste vídeo e devolva o JSON.';
 
@@ -196,9 +201,58 @@ export function leituraDoVideo(obj, { duracao } = {}) {
     maisDeUmMotor: lidos.maisDeUmMotor === true,
     fotosMotor: temposDasFotos(o.fotosMotor, o.fotoMotor),
     fotosPlaca: temposDasFotos(o.fotosPlaca, o.fotoPlaca),
-    // Pelo link: a miniatura do YouTube serve de foto quando mostra o motor ou a etiqueta.
-    miniatura: o.miniatura === 'motor' || o.miniatura === 'placa' ? o.miniatura : null,
+    // Pelo link: o que cada imagem do YouTube mostra (só as do motor e as do selo servem de foto).
+    imagensDoYoutube: imagensDe(o.imagensDoYoutube),
   };
+}
+
+/** As imagens do YouTube que a IA disse mostrar o motor ou o selo: [{ numero, mostra: 'motor' | 'selo' }]. */
+function imagensDe(lista) {
+  if (!Array.isArray(lista)) return [];
+  const saida = [];
+  for (const i of lista.slice(0, 10)) {
+    const numero = Number.parseInt(i?.numero, 10);
+    const m = String(i?.mostra ?? '').toLowerCase();
+    const mostra = m === 'motor' ? 'motor' : ['selo', 'placa', 'etiqueta'].includes(m) ? 'selo' : null;
+    if (!mostra || !(numero >= 1 && numero <= 10) || saida.some((x) => x.numero === numero)) continue;
+    saida.push({ numero, mostra });
+  }
+  return saida;
+}
+
+/**
+ * As fotos que vão para o motor, no máximo 3 e nesta ordem: a capa (a miniatura do YouTube, quando há), o motor em si e
+ * o selo colado do lado de fora da carcaça; sobrando lugar, outra do motor e depois outra do selo. Cada uma vem de um
+ * quadro do vídeo (`tempo`), de uma imagem do YouTube (`numero`) ou da miniatura. Dois quadros a menos de 1 s um do
+ * outro contam como a mesma foto. Array.prototype.sort é estável: dentro do mesmo tipo fica a ordem da IA.
+ */
+export function escolherFotos({ comMiniatura = false, fotosMotor = [], fotosPlaca = [], imagens = [] } = {}) {
+  const motores = [
+    ...fotosMotor.map((tempo) => ({ de: 'quadro', tempo, tipo: 'motor' })),
+    ...imagens.filter((i) => i.mostra === 'motor').map((i) => ({ de: 'youtube', numero: i.numero, tipo: 'motor' })),
+  ];
+  const selos = [
+    ...fotosPlaca.map((tempo) => ({ de: 'quadro', tempo, tipo: 'placa' })),
+    ...imagens.filter((i) => i.mostra === 'selo').map((i) => ({ de: 'youtube', numero: i.numero, tipo: 'placa' })),
+  ];
+  const escolhidas = comMiniatura ? [{ de: 'miniatura', tipo: 'miniatura' }] : [];
+  const repetida = (f) => escolhidas.some((e) => e.de === f.de && (f.de === 'quadro' ? Math.abs(e.tempo - f.tempo) < 1 : f.de === 'youtube' && e.numero === f.numero));
+  const pegar = (lista) => {
+    while (lista.length) {
+      const f = lista.shift();
+      if (repetida(f)) continue;
+      escolhidas.push(f);
+      return true;
+    }
+    return false;
+  };
+  // O selo nítido é o mais importante: ele escolhe primeiro (um quadro do motor colado nele fica de fora).
+  pegar(selos);
+  pegar(motores);
+  while (escolhidas.length < 3 && (motores.length || selos.length)) if (!pegar(motores)) pegar(selos);
+  // Na ordem da ficha: a capa, as do motor e por último as do selo.
+  const ordem = { miniatura: 0, motor: 1, placa: 2 };
+  return escolhidas.slice(0, 3).sort((x, y) => ordem[x.tipo] - ordem[y.tipo]);
 }
 
 /* ---------- quadros ---------- */
@@ -237,9 +291,9 @@ const ORDEM = ['baixando', 'cortando', 'transcrevendo', 'entendendo', 'cadastran
 const TEXTO_DO_ESTADO = {
   'na-fila': 'Na fila: já vai começar',
   baixando: 'Baixando o vídeo',
-  cortando: 'Cortando o vídeo em quadros',
-  transcrevendo: 'Transcrevendo o áudio',
-  entendendo: 'A IA está entendendo o motor',
+  cortando: 'Separando as imagens do vídeo',
+  transcrevendo: 'Ouvindo o que é falado',
+  entendendo: 'Analisando o vídeo',
   cadastrando: 'Cadastrando o motor',
   pronto: 'Motor cadastrado',
 };
@@ -255,9 +309,9 @@ export function textoDaEtapa(l) {
 export function etapasDaLeitura(l) {
   const titulos = {
     baixando: l.origem === 'arquivo' ? 'Receber o vídeo' : 'Baixar o vídeo',
-    cortando: 'Cortar em quadros',
-    transcrevendo: 'Transcrever o áudio',
-    entendendo: 'Entender o motor',
+    cortando: 'Separar as imagens',
+    transcrevendo: 'Ouvir o que é falado',
+    entendendo: 'Analisar o vídeo',
     cadastrando: 'Cadastrar o motor',
   };
   const puladas = new Set(l.puladas ?? []);
@@ -358,5 +412,5 @@ export function observacaoDoVideo({ titulo, nomeArquivo, duvidas = [], quando = 
   const data = quando.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
   const deOnde = titulo ? ` "${titulo}"` : nomeArquivo ? ` (${nomeArquivo})` : '';
   const nomes = [...new Set(duvidas.map((d) => ROTULOS[d] ?? d))];
-  return `Cadastrado pela IA a partir do vídeo${deOnde} em ${data}. Confira os dados.${nomes.length ? ` A IA ficou em dúvida em: ${nomes.join(', ')}.` : ''}`;
+  return `Cadastrado automaticamente a partir do vídeo${deOnde} em ${data}. Confira os dados.${nomes.length ? ` Ficamos em dúvida em: ${nomes.join(', ')}.` : ''}`;
 }

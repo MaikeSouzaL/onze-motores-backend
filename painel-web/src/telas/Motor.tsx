@@ -1073,7 +1073,7 @@ export default function Motor() {
   if (!novo && m?.leituraVideoId)
     avisos.push(
       <Aviso key="video" icone={<Clapperboard className="size-[18px]" aria-hidden />}>
-        Cadastrado pela IA a partir de um vídeo.{' '}
+        Cadastrado automaticamente a partir de um vídeo.{' '}
         <a href={`#/cadastro-video/${encodeURIComponent(String(m.leituraVideoId))}`} className="text-texto underline underline-offset-2">
           Ver a leitura do vídeo
         </a>

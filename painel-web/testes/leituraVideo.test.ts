@@ -10,11 +10,29 @@ import {
   mensagemAoComecar,
   porcentagemDaLeitura,
   rotuloDaFonte,
+  rotuloDaFoto,
   rotuloDoCampo,
   tamanhoLegivel,
   textoDoQueFalta,
   tituloDaLeitura,
 } from '@/lib/leituraVideo';
+
+describe('nome das fotos', () => {
+  it('capa, motor e selo', () => {
+    const fotos = [
+      { url: 'a', tipo: 'miniatura' as const },
+      { url: 'b', tipo: 'motor' as const },
+      { url: 'c', tempo: 4, tipo: 'placa' as const },
+    ];
+    expect(fotos.map((f) => rotuloDaFoto(f, fotos))).toEqual([
+      { nome: 'Capa', deOnde: 'miniatura do vídeo' },
+      { nome: 'Motor', deOnde: 'imagem do YouTube' },
+      { nome: 'Selo', deOnde: '0:04' },
+    ]);
+    const semMiniatura = [{ url: 'x', tempo: 6, tipo: 'motor' as const }];
+    expect(rotuloDaFoto(semMiniatura[0], semMiniatura).nome).toBe('Capa');
+  });
+});
 
 describe('porcentagem e quanto falta', () => {
   it('usa a do servidor, não volta para trás e só chega a 100 no pronto', () => {

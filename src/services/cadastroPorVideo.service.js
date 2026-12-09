@@ -21,8 +21,8 @@ import { validar, motorCriarSchema } from '../validators/v2.validator.js';
 import { obterProvedorArmazenamento, urlDoArquivo } from './armazenamento.service.js';
 import { ErroLeituraIA } from './leituraIA.service.js';
 import { assistirPeloLink, entenderMotor, transcreverAudio } from './leituraVideo.service.js';
-import { ErroVideo, baixarDoYoutube, baixarMiniatura, cortarEmQuadros, extrairAudio, medirVideo, melhorQuadroPerto } from './videoFerramentas.service.js';
-import { ESTADOS_ATIVOS, amostrarQuadros, leituraDoVideo, linkDoVideo, observacaoDoVideo } from '../utils/leituraVideo.js';
+import { ErroVideo, baixarDoYoutube, baixarImagensDoYoutube, baixarMiniatura, cortarEmQuadros, extrairAudio, medirVideo, melhorQuadroPerto } from './videoFerramentas.service.js';
+import { ESTADOS_ATIVOS, amostrarQuadros, escolherFotos, leituraDoVideo, linkDoVideo, observacaoDoVideo } from '../utils/leituraVideo.js';
 
 export const RECURSO_VIDEO = 'motorPorVideo';
 
@@ -117,8 +117,8 @@ async function devolverUso(l) {
 }
 
 const MSG_IA = {
-  'ia-desligada': 'A IA do Google (Gemini) não está ligada no servidor.',
-  'pedido-recusado': 'A IA não conseguiu abrir este vídeo. Se é do YouTube, ele precisa ser público ou não listado.',
+  'ia-desligada': 'O cadastro por vídeo ainda não está ligado no servidor.',
+  'pedido-recusado': 'Não conseguimos abrir este vídeo. Se é do YouTube, ele precisa ser público ou não listado.',
 };
 
 async function falhar(l, e) {
@@ -158,22 +158,30 @@ async function guardarFoto(l, buffer, tipo) {
 }
 
 /**
- * Fotos do motor e da etiqueta (placa) nos tempos que a IA escolheu, até 3 de cada, a melhor primeiro: em cada tempo,
- * o quadro mais nítido de meio segundo antes e depois, na resolução do vídeo. Se a IA não escolheu foto do motor,
- * vai um quadro do meio do vídeo (o motor sempre ganha uma capa).
+ * Grava as fotos escolhidas (escolherFotos), na ordem: a miniatura do YouTube, a imagem do YouTube pelo número ou, de
+ * um quadro do vídeo, o mais nítido de meio segundo antes e depois do tempo, na resolução do vídeo.
  */
-async function tirarFotos(l, arquivo, lido, pasta, quadros) {
-  const placa = lido.fotosPlaca ?? [];
-  let motor = (lido.fotosMotor ?? []).filter((t) => !placa.some((p) => Math.abs(p - t) < 1));
-  if (!motor.length && !placa.length && quadros.length) motor = [quadros[Math.floor(quadros.length / 2)].tempo];
-  const pedidos = [...motor.map((tempo) => ({ tipo: 'motor', tempo })), ...placa.map((tempo) => ({ tipo: 'placa', tempo }))];
+async function guardarEscolhidas(l, escolhidas, { arquivo, pasta, miniatura, imagens = [] }) {
   const fotos = [];
-  for (const [i, p] of pedidos.entries()) {
-    const buffer = await melhorQuadroPerto(arquivo, p.tempo, path.join(pasta, `foto-${i}`));
-    const url = await guardarFoto(l, buffer, p.tipo);
-    if (url) fotos.push({ url, tempo: p.tempo, tipo: p.tipo });
+  for (const [i, e] of escolhidas.entries()) {
+    const buffer =
+      e.de === 'miniatura' ? miniatura : e.de === 'youtube' ? imagens.find((x) => x.numero === e.numero)?.buffer : await melhorQuadroPerto(arquivo, e.tempo, path.join(pasta, `foto-${i}`));
+    const url = await guardarFoto(l, buffer, e.tipo);
+    if (url) fotos.push({ url, ...(e.de === 'quadro' ? { tempo: e.tempo } : {}), tipo: e.tipo });
   }
   return fotos;
+}
+
+/**
+ * As 3 fotos do motor tiradas do vídeo baixado: a capa (a miniatura do YouTube, quando há), o motor em si e o selo,
+ * nos tempos que a IA escolheu. Sem nada escolhido nem miniatura, vai um quadro do meio do vídeo (o motor sempre
+ * ganha uma capa).
+ */
+async function tirarFotos(l, arquivo, lido, pasta, quadros, miniatura) {
+  let fotosMotor = lido.fotosMotor ?? [];
+  const fotosPlaca = lido.fotosPlaca ?? [];
+  if (!miniatura && !fotosMotor.length && !fotosPlaca.length && quadros.length) fotosMotor = [quadros[Math.floor(quadros.length / 2)].tempo];
+  return guardarEscolhidas(l, escolherFotos({ comMiniatura: !!miniatura, fotosMotor, fotosPlaca }), { arquivo, pasta, miniatura });
 }
 
 /** Grava o motor na conta de quem pediu (ou liga a leitura ao motor que já tem este vídeo). */
@@ -191,11 +199,10 @@ async function cadastrar(l, lido) {
   if (l.limiteMotores !== null && l.limiteMotores !== undefined && atuais >= l.limiteMotores) {
     throw new ErroVideo('limite-motores', 'Sua conta chegou ao limite de motores do plano. Apague um motor ou assine para cadastrar mais.');
   }
-  // A etiqueta mais legível vai para a foto da placa; as fotos do motor vêm primeiro (a primeira é a capa) e as
-  // outras da etiqueta depois delas.
+  // O selo vai para a foto da placa; a capa (miniatura) e as do motor vão para as fotos do motor, a capa primeiro.
   const placas = l.fotos.filter((f) => f.tipo === 'placa');
   const placa = placas[0];
-  const outras = [...l.fotos.filter((f) => f.tipo === 'motor'), ...placas.slice(1)].map((f) => f.url);
+  const outras = [...l.fotos.filter((f) => f.tipo !== 'placa'), ...placas.slice(1)].map((f) => f.url);
   // Vídeo da galeria: a nota cita o nome do arquivo (o título que a IA deu não é o nome do vídeo).
   const nota = observacaoDoVideo({ titulo: l.origem === 'youtube' ? l.titulo : '', nomeArquivo: l.nomeArquivo, duvidas: lido.duvidas });
   const dados = {
@@ -211,7 +218,7 @@ async function cadastrar(l, lido) {
     const ruins = new Set(erro.map((x) => String(x.campo).split('.')[0]));
     ({ valor } = validar(motorCriarSchema, Object.fromEntries(Object.entries(dados).filter(([k]) => !ruins.has(k)))));
   }
-  if (!valor || !Object.keys(valor).length) throw new ErroVideo('sem-motor', 'A IA não achou dados de motor neste vídeo.');
+  if (!valor || !Object.keys(valor).length) throw new ErroVideo('sem-motor', 'Não encontramos dados de motor neste vídeo.');
   if (valor.bobinagem === null) delete valor.bobinagem;
   const totalFotos = (valor.fotosMotorUrls?.length || 0) + (valor.fotoPlacaUrl ? 1 : 0);
   const motor = await Motor.create({ ...valor, uid: l.uid, leituraVideoId: l._id, ...(totalFotos ? { totalFotos } : {}) });
@@ -229,24 +236,27 @@ function aplicarLeitura(l, lido, { comTranscricao }) {
 }
 
 /**
- * O YouTube não deixou baixar: a IA assiste pelo link, sem quadros. A única foto possível é a miniatura pública do
- * vídeo, e só entra se a IA disser que ela mostra o motor ou a etiqueta.
+ * O YouTube não deixou baixar: a IA assiste pelo link, sem quadros. As fotos vêm das imagens públicas do YouTube: a
+ * miniatura vira a capa, e das 3 imagens que o YouTube tira do vídeo entram as que a IA disser que mostram o motor ou
+ * o selo.
  */
 async function peloLink(l) {
   l.via = 'link';
   l.puladas = ['baixando', 'cortando', 'transcrevendo'];
   await mudar(l, 'entendendo');
-  const miniatura = await baixarMiniatura(l.videoId);
-  const r = await assistirPeloLink({ url: linkDoVideo(l.videoId), maxSegundos: limiteDeSegundos(), miniatura: miniatura?.toString('base64') });
+  const [miniatura, imagens] = await Promise.all([baixarMiniatura(l.videoId), baixarImagensDoYoutube(l.videoId)]);
+  const r = await assistirPeloLink({
+    url: linkDoVideo(l.videoId),
+    maxSegundos: limiteDeSegundos(),
+    imagens: imagens.map((i) => ({ numero: i.numero, base64: i.buffer.toString('base64') })),
+  });
   l.modelo = r.modelo;
   const lido = leituraDoVideo(r.obj);
   aplicarLeitura(l, lido, { comTranscricao: true });
-  if (lido.naoEMotor || !Object.keys(lido.motor).length) throw new ErroVideo('sem-motor', 'A IA não achou dados de motor neste vídeo.');
+  if (lido.naoEMotor || !Object.keys(lido.motor).length) throw new ErroVideo('sem-motor', 'Não encontramos dados de motor neste vídeo.');
   await mudar(l, 'cadastrando');
-  if (miniatura && lido.miniatura) {
-    const url = await guardarFoto(l, miniatura, lido.miniatura);
-    if (url) l.fotos = [{ url, tempo: 0, tipo: lido.miniatura }];
-  }
+  const vistas = lido.imagensDoYoutube.filter((i) => imagens.some((x) => x.numero === i.numero));
+  l.fotos = await guardarEscolhidas(l, escolherFotos({ comMiniatura: !!miniatura, imagens: vistas }), { miniatura, imagens });
   l.motorId = await cadastrar(l, lido);
 }
 
@@ -313,10 +323,11 @@ export async function processarLeitura(id) {
     l.modelo = r.modelo;
     const lido = leituraDoVideo(r.obj, { duracao });
     aplicarLeitura(l, lido, { comTranscricao: false });
-    if (lido.naoEMotor || !Object.keys(lido.motor).length) throw new ErroVideo('sem-motor', 'A IA não achou dados de motor neste vídeo.');
+    if (lido.naoEMotor || !Object.keys(lido.motor).length) throw new ErroVideo('sem-motor', 'Não encontramos dados de motor neste vídeo.');
 
     await mudar(l, 'cadastrando');
-    l.fotos = await tirarFotos(l, arquivo, lido, pasta, quadros);
+    const miniatura = l.origem === 'youtube' && l.videoId ? await baixarMiniatura(l.videoId) : null;
+    l.fotos = await tirarFotos(l, arquivo, lido, pasta, quadros, miniatura);
     l.motorId = await cadastrar(l, lido);
     l.estado = 'pronto';
     l.terminadoEm = new Date();

@@ -30,7 +30,7 @@ function configDoGemini() {
   return { ...cfg, base: cfg.base.replace(/\/openai\/?$/, '') };
 }
 
-const MSG_OCUPADA = 'A IA está com muita procura agora. Tente de novo em instantes.';
+const MSG_OCUPADA = 'Estamos analisando muitos vídeos agora. Tente de novo em instantes.';
 
 /** Uma chamada ao Gemini: devolve o texto da resposta. */
 async function chamarUmaVez({ base, chave, modelo }, { sistema, partes, tempoMs }) {
@@ -49,7 +49,7 @@ async function chamarUmaVez({ base, chave, modelo }, { sistema, partes, tempoMs 
   } catch (e) {
     const tempo = e?.name === 'TimeoutError' || e?.name === 'AbortError';
     console.warn(`[leituraVideo] Gemini (${modelo}) ${tempo ? 'demorou demais' : 'não respondeu'}`);
-    throw new ErroLeituraIA('ia-falhou', tempo ? 'A IA demorou demais para responder. Tente de novo.' : 'Não deu para falar com a IA agora. Tente de novo.', 502, {
+    throw new ErroLeituraIA('ia-falhou', tempo ? 'A análise do vídeo demorou demais. Tente de novo.' : 'Não deu para analisar o vídeo agora. Tente de novo.', 502, {
       trocar: true,
       outroModelo: true,
       ocupado: true,
@@ -60,17 +60,18 @@ async function chamarUmaVez({ base, chave, modelo }, { sistema, partes, tempoMs 
     const chaveRecusada = r.status === 401 || ((r.status === 400 || r.status === 403) && /api[ _-]?key/i.test(corpo));
     const ocupado = r.status >= 500 || r.status === 429;
     console.warn(`[leituraVideo] Gemini (${modelo}) respondeu HTTP ${r.status}${chaveRecusada ? ' (chave recusada)' : ''}`);
-    if (chaveRecusada) throw new ErroLeituraIA('ia-desligada', 'A chave da IA no servidor não foi aceita.', 502, { trocar: false });
+    if (chaveRecusada) throw new ErroLeituraIA('ia-desligada', 'O servidor não conseguiu analisar o vídeo: a chave do Gemini não foi aceita.', 502, { trocar: false });
     if (r.status === 400 || r.status === 403) {
       // O pedido em si foi recusado (vídeo privado, longo demais, arquivo que a IA não abre): outro modelo não resolve.
-      throw new ErroLeituraIA('pedido-recusado', 'A IA não conseguiu abrir este vídeo.', 422, { trocar: false });
+      throw new ErroLeituraIA('pedido-recusado', 'Não conseguimos abrir este vídeo.', 422, { trocar: false });
     }
-    const msg = r.status === 429 ? 'A IA atingiu o limite de uso agora. Tente de novo mais tarde.' : r.status >= 500 ? MSG_OCUPADA : 'A IA não conseguiu ler o vídeo agora. Tente de novo.';
+    const msg =
+      r.status === 429 ? 'Chegamos ao limite de vídeos analisados por agora. Tente de novo mais tarde.' : r.status >= 500 ? MSG_OCUPADA : 'Não deu para analisar o vídeo agora. Tente de novo.';
     const outroModelo = ocupado || r.status === 404;
     throw new ErroLeituraIA('ia-falhou', msg, 502, { trocar: outroModelo, outroModelo, ocupado });
   }
   const j = await r.json().catch(() => null);
-  if (j?.promptFeedback?.blockReason) throw new ErroLeituraIA('nao-entendi', 'A IA não quis analisar este vídeo.', 422);
+  if (j?.promptFeedback?.blockReason) throw new ErroLeituraIA('nao-entendi', 'Não foi possível analisar este vídeo.', 422);
   const candidato = j?.candidates?.[0];
   const texto = (candidato?.content?.parts ?? [])
     .filter((p) => !p?.thought && typeof p?.text === 'string')
@@ -78,16 +79,16 @@ async function chamarUmaVez({ base, chave, modelo }, { sistema, partes, tempoMs 
     .join('');
   if (!texto.trim()) {
     if (/SAFETY|RECITATION|PROHIBITED|BLOCKLIST|SPII/i.test(String(candidato?.finishReason ?? ''))) {
-      throw new ErroLeituraIA('nao-entendi', 'A IA não quis analisar este vídeo.', 422);
+      throw new ErroLeituraIA('nao-entendi', 'Não foi possível analisar este vídeo.', 422);
     }
-    throw new ErroLeituraIA('ia-falhou', 'A IA respondeu vazio. Tente de novo.', 502, { trocar: true, outroModelo: true });
+    throw new ErroLeituraIA('ia-falhou', 'A análise do vídeo não trouxe resposta. Tente de novo.', 502, { trocar: true, outroModelo: true });
   }
   return texto;
 }
 
 /** Tenta o modelo principal e os reserva do Gemini até um responder, dentro de TEMPO_TOTAL_MS. */
 async function chamarGemini(pedido) {
-  if (!videoIaLigada()) throw new ErroLeituraIA('ia-desligada', 'A IA do Google (Gemini) ainda não foi ligada no servidor.', 503);
+  if (!videoIaLigada()) throw new ErroLeituraIA('ia-desligada', 'O cadastro por vídeo ainda não está ligado no servidor.', 503);
   const cfg = configDoGemini();
   const fim = Date.now() + TEMPO_TOTAL_MS;
   let ultimo = null;
@@ -102,7 +103,7 @@ async function chamarGemini(pedido) {
       ultimo = e;
     }
   }
-  throw ultimo ?? new ErroLeituraIA('ia-falhou', 'A IA demorou demais para responder. Tente de novo.', 502);
+  throw ultimo ?? new ErroLeituraIA('ia-falhou', 'A análise do vídeo demorou demais. Tente de novo.', 502);
 }
 
 let chamada = chamarGemini;
@@ -121,7 +122,7 @@ function jsonDa(resposta, mensagem) {
 /** O áudio (base64) vira { obj: { transcricao: [...] }, modelo }. */
 export async function transcreverAudio({ base64, mime = 'audio/mp3' }) {
   const r = await chamada({ tipo: 'transcricao', sistema: INSTRUCAO_TRANSCRICAO, partes: [{ inlineData: { mimeType: mime, data: base64 } }, { text: TEXTO_TRANSCRICAO }] });
-  return jsonDa(r, 'A IA não conseguiu transcrever o áudio do vídeo.');
+  return jsonDa(r, 'Não conseguimos ouvir o áudio do vídeo.');
 }
 
 /**
@@ -144,20 +145,20 @@ export async function entenderMotor({ titulo = '', descricao = '', transcricao =
   }
   partes.push({ text: TEXTO_VIDEO });
   const r = await chamada({ tipo: 'motor', sistema: INSTRUCAO_VIDEO, partes });
-  return jsonDa(r, 'A IA não conseguiu entender o vídeo.');
+  return jsonDa(r, 'Não conseguimos entender o vídeo.');
 }
 
 /**
  * O YouTube não deixou baixar: a IA do Google assiste pelo link (até `maxSegundos`) e devolve transcrição e motor de
  * uma vez. Se o corte no tempo máximo for recusado (vídeo mais curto que o corte), tenta o vídeo inteiro.
- * Com a miniatura do vídeo (base64), a IA diz se ela mostra o motor ou a etiqueta (vira a foto do motor).
+ * Com as imagens que o YouTube tira do vídeo ([{ numero, base64 }]), a IA diz quais mostram o motor e o selo.
  */
-export async function assistirPeloLink({ url, maxSegundos, miniatura }) {
-  const daMiniatura = miniatura ? [{ text: 'Miniatura do vídeo no YouTube:' }, { inlineData: { mimeType: 'image/jpeg', data: miniatura } }] : [];
+export async function assistirPeloLink({ url, maxSegundos, imagens = [] }) {
+  const dasImagens = imagens.flatMap((i) => [{ text: `Imagem ${i.numero} do YouTube:` }, { inlineData: { mimeType: 'image/jpeg', data: i.base64 } }]);
   const pedido = (corte) => ({
     tipo: 'link',
     sistema: INSTRUCAO_VIDEO_PELO_LINK,
-    partes: [{ fileData: { fileUri: url }, ...(corte ? { videoMetadata: { endOffset: `${maxSegundos}s` } } : {}) }, ...daMiniatura, { text: TEXTO_VIDEO }],
+    partes: [{ fileData: { fileUri: url }, ...(corte ? { videoMetadata: { endOffset: `${maxSegundos}s` } } : {}) }, ...dasImagens, { text: TEXTO_VIDEO }],
   });
   let r;
   try {
@@ -166,5 +167,5 @@ export async function assistirPeloLink({ url, maxSegundos, miniatura }) {
     if (!(e instanceof ErroLeituraIA) || e.codigo !== 'pedido-recusado') throw e;
     r = await chamada(pedido(false));
   }
-  return jsonDa(r, 'A IA não conseguiu entender o vídeo.');
+  return jsonDa(r, 'Não conseguimos entender o vídeo.');
 }
