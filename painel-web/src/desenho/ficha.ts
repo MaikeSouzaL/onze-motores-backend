@@ -39,6 +39,8 @@ export function fichaTextoDeForm(f: FormMotor): FichaTexto {
   const o: FichaTexto = {
     xtipo: f.fase,
     xBivolt: mono && f.bivolt,
+    // Grupos opostos (de frente) nos ramos ou nas metades do bivolt: a prévia liga como o app.
+    xDist: f.distribuicao === 'opostos' && (mono ? f.bivolt : true) ? 'opostos' : '',
     xObs: f.observacoes,
     xCap: f.capacitor,
     xsb: f.sb,

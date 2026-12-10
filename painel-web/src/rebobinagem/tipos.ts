@@ -27,6 +27,13 @@ export type Rede = 'fn' | 'ff';
 export type TipoEnrolamento = 'mono' | 'conc' | 'polos' | 'imb' | 'imbc' | 'dupla';
 export type CamadaFicha = 'auto' | 'imb' | 'imbc' | 'polos' | 'conc' | 'dupla';
 export type Ligacao = 'D' | 'Y';
+/**
+ * Quais grupos de uma fase vão em cada ramo em paralelo (ou em cada metade do bivolt e das 9/12 pontas):
+ * - 'vizinhos': grupos lado a lado (1 e 2 num ramo, 3 e 4 no outro);
+ * - 'opostos': grupos de frente um para o outro (1 e 3 num ramo, 2 e 4 no outro). Cada ramo fica com polos
+ *   espalhados pela volta toda, e a força no rotor fica igual dos dois lados.
+ */
+export type Distribuicao = 'vizinhos' | 'opostos';
 export type Maquina = 'motor' | 'sub' | 'ger';
 
 /** Lado de uma bobina: cada bobina vai da ranhura `a` à ranhura `b`. */
@@ -122,6 +129,8 @@ export interface EnrolamentoDesenho {
   bobinas: Bobina[];
   grupos: Grupo[];
   ligacao: Ligacao | null;
+  /** Grupos de cada ramo em paralelo: vizinhos (padrão) ou opostos. */
+  distribuicao?: Distribuicao;
   bivolt: boolean;
   partida?: Partida;
   pontas: number;

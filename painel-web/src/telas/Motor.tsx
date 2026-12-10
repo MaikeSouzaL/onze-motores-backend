@@ -479,6 +479,7 @@ function CartaoLigacao({ f, setF }: { f: FormMotor; setF: SetF }) {
           <div className="-mx-5 border-y border-borda">
             <LinhaInterruptor id="bivolt" titulo="Motor bivolt" texto="Duas metades do principal que ligam em série ou em paralelo." ligado={f.bivolt} aoMudar={(bivolt) => setF({ bivolt })} />
           </div>
+          {f.bivolt ? <CampoDistribuicao f={f} setF={setF} rotulo="Grupos de cada metade" /> : null}
           <Campo
             rotulo="Anotação da ligação"
             id="ligacaoMono"
@@ -512,8 +513,26 @@ function CartaoLigacao({ f, setF }: { f: FormMotor; setF: SetF }) {
         <CampoGrupo rotulo="Ramos em paralelo">
           <Segmentado rotulo="Ramos em paralelo" opcoes={RAMOS.map((p) => ({ valor: p, texto: p }))} valor={f.ramos} aoMudar={(ramos) => setF({ ramos })} />
         </CampoGrupo>
+        {f.ramos !== '1' || f.pontas === '9' || f.pontas === '12' ? <CampoDistribuicao f={f} setF={setF} rotulo="Grupos de cada ramo" /> : null}
       </div>
     </Bloco>
+  );
+}
+
+/** Grupos vizinhos (1 e 2 num ramo, 3 e 4 no outro) ou opostos, de frente um para o outro (1 e 3, 2 e 4). Igual ao app. */
+function CampoDistribuicao({ f, setF, rotulo }: { f: FormMotor; setF: SetF; rotulo: string }) {
+  return (
+    <CampoGrupo rotulo={rotulo}>
+      <Segmentado<'vizinhos' | 'opostos'>
+        rotulo={rotulo}
+        opcoes={[
+          { valor: 'vizinhos', texto: 'Vizinhos' },
+          { valor: 'opostos', texto: 'Opostos (de frente)' },
+        ]}
+        valor={f.distribuicao}
+        aoMudar={(distribuicao) => setF({ distribuicao })}
+      />
+    </CampoGrupo>
   );
 }
 

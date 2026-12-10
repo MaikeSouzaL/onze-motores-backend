@@ -240,6 +240,8 @@ export interface FichaTexto {
   xTa?: string;
   xLig?: string;
   xPontas?: string;
+  /** Grupos de cada ramo em paralelo (ou metade do bivolt): 'opostos' (de frente) ou vazio (vizinhos). */
+  xDist?: string;
 }
 
 /** Passos em texto → spans: remove "1:", ignora ≤ 1 e subtrai 1 (HTML:2142). */
@@ -306,6 +308,7 @@ export function fichaTextoParaEntrada(o: FichaTexto): FichaEntrada {
     ramos: +(o.xTa || 1),
     ligacao: (o.xLig || 'D') as Ligacao,
     pontas: +(o.xPontas || 6),
+    ...(o.xDist === 'opostos' ? { distribuicao: 'opostos' as const } : {}),
   };
 }
 

@@ -34,6 +34,8 @@ export type FormMotor = {
   rede: string;
   saida: string;
   bivolt: boolean;
+  /** Grupos de cada ramo em paralelo ou de cada metade do bivolt: vizinhos ou opostos (de frente). */
+  distribuicao: 'vizinhos' | 'opostos';
   ligacaoMono: string;
   observacoes: string;
   /** Link do vídeo do motor no YouTube, como foi digitado. */

@@ -9,6 +9,7 @@ import {
   Aviso,
   Bobina,
   CamadaFicha,
+  Distribuicao,
   ErroCalculo,
   Fio,
   Ligacao,
@@ -69,6 +70,8 @@ export interface FichaEntrada {
   ligacao: Ligacao;
   /** 3, 6, 9, 90 (9 pontas em triângulo) ou 12. */
   pontas: number;
+  /** Grupos de cada ramo em paralelo (e de cada metade do bivolt): vizinhos (padrão) ou opostos, de frente. */
+  distribuicao?: Distribuicao;
 }
 
 export interface ResultadoFicha extends ResultadoEnrolamento {
@@ -263,7 +266,7 @@ export function calcularFicha(F: FichaEntrada): ResultadoFicha | ErroCalculo {
       pontas = 6;
       p9d = false;
       lig = F.ligacao;
-    } else if (a > 1 && !ramosEquilibrados(l, a, Z, p)) {
+    } else if (a > 1 && !ramosEquilibrados(l, a, Z, p, F.distribuicao)) {
       av(
         'ramos_desequilibrados',
         'Com esse enrolamento, ' + a + ' ramos em paralelo ficariam com tensões diferentes e haveria corrente circulando entre eles. Desenhei com 1 ramo' +
@@ -375,6 +378,8 @@ export function calcularFicha(F: FichaEntrada): ResultadoFicha | ErroCalculo {
     Vf,
     tensao: F.tensao,
     ligacao: lig,
+    // Só faz diferença com mais de um ramo (ou as duas metades do bivolt e das 9/12 pontas).
+    distribuicao: a > 1 && F.distribuicao === 'opostos' ? 'opostos' : 'vizinhos',
     frequencia: F.frequencia,
     bivolt: mono && a === 2,
     partida: F.partida,

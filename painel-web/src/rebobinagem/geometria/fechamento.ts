@@ -101,7 +101,7 @@ export function rotuloOpcaoTri(o: OpcaoFechamentoTri): string {
 export function ramosPossiveis(R: EnrolamentoDesenho): number[] {
   if (R.pontas !== 6 && R.pontas !== 3) return [];
   const gp = R.grupos.filter((g) => g.fase === 0).length;
-  const ok = [1, 2, 3, 4, 5, 6, 8, 10, 12].filter((n) => gp % n === 0 && (n === 1 || ramosEquilibrados(R, n, R.Z, R.polos / 2)));
+  const ok = [1, 2, 3, 4, 5, 6, 8, 10, 12].filter((n) => gp % n === 0 && (n === 1 || ramosEquilibrados(R, n, R.Z, R.polos / 2, R.distribuicao)));
   return ok.length < 2 ? [] : ok;
 }
 

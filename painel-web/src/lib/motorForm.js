@@ -126,6 +126,8 @@ export function codificarExtras(e) {
   if (e.rede) partes.push(`rede=${e.rede}`);
   if (e.saida) partes.push(`saida=${e.saida}`);
   if (e.bivolt) partes.push('bivolt=1');
+  // Grupos opostos (de frente) nos ramos em paralelo ou nas metades do bivolt; vizinhos é o padrão (igual ao app).
+  if (e.dist === 'opostos') partes.push('g=o');
   return partes.join(';').slice(0, 60);
 }
 
@@ -142,6 +144,7 @@ export function lerExtras(s) {
     else if (k === 'rede' && (v === 'fn' || v === 'ff')) out.rede = v;
     else if (k === 'saida' && n > 0) out.saida = n;
     else if (k === 'bivolt') out.bivolt = v === '1';
+    else if (k === 'g') out.dist = v === 'o' ? 'opostos' : 'vizinhos';
   }
   return out;
 }
@@ -179,6 +182,7 @@ export function formVazio() {
     rede: 'fn',
     saida: '6',
     bivolt: false,
+    distribuicao: 'vizinhos',
     ligacaoMono: '',
     observacoes: '',
     video: '',
@@ -241,6 +245,7 @@ export function formDeMotor(m) {
   const mono = b.fases === 1;
   const ex = lerExtras(b.ligacao);
   f.fase = mono ? 'mono' : 'tri';
+  f.distribuicao = ex.dist === 'opostos' ? 'opostos' : 'vizinhos';
   f.polos = textoNum(b.polos);
   f.ranhuras = textoNum(b.ranhuras ?? (numeroDe(m.canal) || ''));
   f.camada = CAMADAS.some((c) => c.valor === b.tipoEnrolamento) ? b.tipoEnrolamento : b.camadas === 'dupla' ? 'dupla' : 'auto';
@@ -333,7 +338,7 @@ export function bobinagemDeForm(f, original) {
       b.espiras = inteiros(p.map((x) => x.e));
     }
     b.fios = fioPayload(f.fioPrincipal);
-    b.ligacao = codificarExtras({ partida: f.partida, rede: f.rede, saida: Math.round(numeroDe(f.saida)) || 6, bivolt: f.bivolt });
+    b.ligacao = codificarExtras({ partida: f.partida, rede: f.rede, saida: Math.round(numeroDe(f.saida)) || 6, bivolt: f.bivolt, dist: f.bivolt ? f.distribuicao : 'vizinhos' });
     b.auxiliar = {
       passos: a.length ? inteiros(a.map((x) => x.x)) : undefined,
       espiras: a.length ? inteiros(a.map((x) => x.e)) : undefined,
@@ -345,7 +350,7 @@ export function bobinagemDeForm(f, original) {
     if (ps.length) b.passos = ps;
     if (numeroDe(f.espirasTri) > 0) b.espiras = [Math.round(numeroDe(f.espirasTri))];
     b.fios = fioPayload(f.fioTri);
-    b.ligacao = codificarExtras({ lig: f.ligacao, ramos: Math.round(numeroDe(f.ramos)) || 1, pontas: Math.round(numeroDe(f.pontas)) || 6 });
+    b.ligacao = codificarExtras({ lig: f.ligacao, ramos: Math.round(numeroDe(f.ramos)) || 1, pontas: Math.round(numeroDe(f.pontas)) || 6, dist: f.distribuicao });
   }
   // Grupos e bobinas por grupo vêm do cálculo do app: só continuam valendo se o núcleo e os passos não mudaram.
   if (original) {

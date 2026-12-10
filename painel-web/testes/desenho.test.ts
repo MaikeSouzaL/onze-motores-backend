@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { geometria, ligacaoGrupos, tresD } from '@/rebobinagem';
-import { formVazio, type FormMotor } from '@/lib/motorForm';
+import { codificarExtras, formDeMotor, formVazio, lerExtras, payloadDeForm, type FormMotor } from '@/lib/motorForm';
 import { analisarForm, fichaTextoDeForm, ferroDe, motivoSemDesenho } from '@/desenho/ficha';
 import { visaoDoFechamento } from '@/desenho/fechamento';
 
@@ -133,4 +133,32 @@ describe('vistas do desenho', () => {
       expect(m.vertices.length).toBeGreaterThan(0);
     });
   }
+});
+
+describe('grupos opostos (de frente) nos ramos e nas metades do bivolt', () => {
+  it('ficam gravados como "g=o", voltam ao abrir e a prévia liga 1 com 3, 2 com 4', () => {
+    expect(codificarExtras({ lig: 'D', ramos: 2, pontas: 6, dist: 'opostos' })).toBe('lig=D;ramos=2;pontas=6;g=o');
+    expect(codificarExtras({ lig: 'D', ramos: 2, pontas: 6, dist: 'vizinhos' })).toBe('lig=D;ramos=2;pontas=6');
+    expect(lerExtras('lig=D;ramos=2;pontas=6;g=o').dist).toBe('opostos');
+    // O monofásico mais comprido ainda cabe nos 60 caracteres do servidor.
+    expect(codificarExtras({ partida: 'psc', rede: 'ff', saida: 6, bivolt: true, dist: 'opostos' }).length).toBeLessThanOrEqual(60);
+
+    const f: FormMotor = { ...triCompleto(), camada: 'dupla', passosTri: [], ramos: '2', distribuicao: 'opostos' };
+    const p = payloadDeForm(f);
+    expect(p.bobinagem.ligacao).toBe('lig=D;ramos=2;pontas=6;g=o');
+    expect(formDeMotor(p).distribuicao).toBe('opostos');
+    // Editar no painel sem mexer não apaga a marca (antes o painel regravava sem ela).
+    expect(payloadDeForm(formDeMotor(p)).bobinagem.ligacao).toBe('lig=D;ramos=2;pontas=6;g=o');
+
+    const a = analisarForm(f);
+    if (a.estado !== 'pronto') throw new Error(a.estado);
+    expect(a.R.distribuicao).toBe('opostos');
+    expect(ligacaoGrupos(a.R)[0].map((r) => r.passos.map((x) => x.num))).toEqual([
+      [1, 3],
+      [2, 4],
+    ]);
+    // Monofásico sem bivolt: a marca não vale (não há metades).
+    expect(payloadDeForm({ ...monoCompleto(), bivolt: false, distribuicao: 'opostos' }).bobinagem.ligacao).not.toMatch(/g=o/);
+    expect(payloadDeForm({ ...monoCompleto(), distribuicao: 'opostos' }).bobinagem.ligacao).toMatch(/g=o/);
+  });
 });

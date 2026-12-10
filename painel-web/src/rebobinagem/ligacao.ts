@@ -8,6 +8,7 @@
  * - 3 pontas: fim em estrela interna (`'Y'`) ou triângulo interno (`'i2'`, `'i3'`, `'i1'`);
  * - 9 pontas: Y ou D (`p9d`).
  */
+import { gruposDoRamo } from './enrolamento';
 import { EnrolamentoDesenho } from './tipos';
 
 /** Fim de um ramo: número do cabo, 'Y' (ponto estrela interno) ou 'iN' (junto do cabo N). */
@@ -28,7 +29,7 @@ export interface RamoLigacao {
   passos: PassoRamo[];
 }
 
-export type EntradaLigacao = Pick<EnrolamentoDesenho, 'mono' | 'grupos' | 'ramos' | 'bivolt' | 'pontas' | 'ligacao' | 'p9d'>;
+export type EntradaLigacao = Pick<EnrolamentoDesenho, 'mono' | 'grupos' | 'ramos' | 'bivolt' | 'pontas' | 'ligacao' | 'p9d' | 'distribuicao'>;
 
 const VIZINHA = [2, 3, 1];
 
@@ -42,7 +43,6 @@ export function ligacaoGrupos(R: EntradaLigacao): RamoLigacao[][] {
       if (g.fase === ph) gs.push(i);
     });
     const nb = R.mono ? (ph === 0 ? R.ramos : 1) : R.ramos;
-    const per = gs.length / nb;
     const br: RamoLigacao[] = [];
     for (let b = 0; b < nb; b++) {
       let s: number;
@@ -73,7 +73,8 @@ export function ligacaoGrupos(R: EntradaLigacao): RamoLigacao[][] {
       br.push({
         inicio: s,
         fim: e,
-        passos: gs.slice(b * per, (b + 1) * per).map((gi) => ({ grupo: gi, num: gs.indexOf(gi) + 1, entra: R.grupos[gi].sinal > 0 })),
+        // Grupos vizinhos (1 e 2 | 3 e 4) ou opostos, de frente um para o outro (1 e 3 | 2 e 4).
+        passos: gruposDoRamo(gs, nb, b, R.distribuicao).map((gi) => ({ grupo: gi, num: gs.indexOf(gi) + 1, entra: R.grupos[gi].sinal > 0 })),
       });
     }
     W.push(br);

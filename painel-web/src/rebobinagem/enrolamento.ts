@@ -3,7 +3,7 @@
  * enrolamento e conferências de fases/ramos.
  * Porte de HTML:764-834 e 994-1009 do protótipo.
  */
-import { Bobina, Disposicao, DisposicaoMono, ErroCalculo, Grupo, TipoEnrolamento } from './tipos';
+import { Bobina, Disposicao, DisposicaoMono, Distribuicao, ErroCalculo, Grupo, TipoEnrolamento } from './tipos';
 import { DOIS_PI, maximo, nf } from './util';
 
 const FASE_FAIXA = [0, 2, 1, 0, 2, 1];
@@ -369,18 +369,27 @@ export function conferirIrregular(
   };
 }
 
+/**
+ * Os grupos de uma fase (na ordem em volta do estator) que vão no ramo `b` de `ramos`: vizinhos (um bloco
+ * seguido) ou opostos (um a cada `ramos`, os que ficam de frente).
+ */
+export function gruposDoRamo<T>(grupos: readonly T[], ramos: number, b: number, distribuicao: Distribuicao = 'vizinhos'): T[] {
+  if (distribuicao === 'opostos') return grupos.filter((_, i) => i % ramos === b);
+  const por = grupos.length / ramos;
+  return grupos.slice(b * por, (b + 1) * por);
+}
+
 /** Os `a` ramos em paralelo de cada fase têm a mesma tensão induzida (tolerância de 2 %)? (HTML:826-834) */
-export function ramosEquilibrados(L: Pick<Disposicao, 'bobinas' | 'grupos'>, a: number, Z: number, p: number): boolean {
+export function ramosEquilibrados(L: Pick<Disposicao, 'bobinas' | 'grupos'>, a: number, Z: number, p: number, distribuicao: Distribuicao = 'vizinhos'): boolean {
   for (let h = 0; h < 3; h++) {
     const gs = L.grupos.filter((g) => g.fase === h);
     if (!gs.length) continue;
     if (gs.length % a) return false;
-    const per = gs.length / a;
     const bs: Array<[number, number]> = [];
     for (let b = 0; b < a; b++) {
       let re = 0;
       let im = 0;
-      gs.slice(b * per, (b + 1) * per).forEach((g) =>
+      gruposDoRamo(gs, a, b, distribuicao).forEach((g) =>
         g.bobinas.forEach((ci) => {
           const c = L.bobinas[ci];
           const ta = (c.a * p * DOIS_PI) / Z;
