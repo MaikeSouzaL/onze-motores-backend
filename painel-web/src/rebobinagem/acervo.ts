@@ -4,8 +4,8 @@
  * Porte de HTML:1717-1724, 2115-2166, 2168-2241 e 1958 do protótipo.
  */
 import { AWG_MAX, AWG_MIN, diametroDe, diametroIsolado, escolherFio, TABELA_AWG } from './awg';
-import { calcularFicha, FichaEntrada, ResultadoFicha } from './ficha';
-import { Aviso, ErroCalculo, Fio, Ligacao, Partida, Rede } from './tipos';
+import { calcularFicha, FichaEntrada, paresTri, ResultadoFicha } from './ficha';
+import { Aviso, ErroCalculo, Fio, Ligacao, Partida, PartidaTri, Rede, TipoLigacaoEspecial } from './tipos';
 import { lerCapacitor } from './capacitor';
 import { maximo, nf, normalizarTexto } from './util';
 
@@ -242,6 +242,12 @@ export interface FichaTexto {
   xPontas?: string;
   /** Grupos de cada ramo em paralelo (ou metade do bivolt): 'opostos' (de frente) ou vazio (vizinhos). */
   xDist?: string;
+  /** Trifásico: partida (yd, sp, pw, soft, inv; vazio = direta). */
+  xPartidaTri?: string;
+  /** Duas velocidades (dc, dv, 2e), Steinmetz (st) ou polo sombreado (ps). */
+  xEspecial?: string;
+  /** Dois enrolamentos: polos da outra velocidade. */
+  xPolos2?: string;
 }
 
 /** Passos em texto → spans: remove "1:", ignora ≤ 1 e subtrai 1 (HTML:2142). */
@@ -263,14 +269,18 @@ function num(x: unknown): number {
   return isFinite(v) ? v : 0;
 }
 
+/**
+ * Passos e espiras do trifásico em texto: "30" vale para todas as bobinas; "30, 28, 26" com três passos dá as
+ * espiras de cada bobina, na ordem em que os passos foram escritos.
+ */
+function paresTriTexto(tp: number[], xTe: unknown) {
+  const es = lerInteiros(xTe);
+  return paresTri(tp, tp.length > 1 && es.length === tp.length ? es : [Math.round(num(xTe))]);
+}
+
 /** Converte a ficha em texto para a entrada numérica de `calcularFicha` (`fichaF`/`readFicha`). */
 export function fichaTextoParaEntrada(o: FichaTexto): FichaEntrada {
   const tp = lerPassosTexto(o.xTp);
-  const tpU: number[] = [];
-  tp.forEach((x) => {
-    if (tpU.indexOf(x) < 0) tpU.push(x);
-  });
-  tpU.sort((a, b) => b - a);
   return {
     nome: String(o.xNome || '').trim(),
     obs: String(o.xObs || '').trim(),
@@ -300,8 +310,7 @@ export function fichaTextoParaEntrada(o: FichaTexto): FichaEntrada {
     bivolt: !!o.xBivolt,
     rede: (o.xRede || 'fn') as Rede,
     saida: +(o.xSaida || 6),
-    passosTri: tpU,
-    espirasTri: Math.round(num(o.xTe)),
+    ...paresTriTexto(tp, o.xTe),
     awgTri: Math.round(num(o.xTawg)),
     fiosTri: +(o.xTk || 1),
     camada: (o.xTcam || 'auto') as FichaEntrada['camada'],
@@ -309,6 +318,9 @@ export function fichaTextoParaEntrada(o: FichaTexto): FichaEntrada {
     ligacao: (o.xLig || 'D') as Ligacao,
     pontas: +(o.xPontas || 6),
     ...(o.xDist === 'opostos' ? { distribuicao: 'opostos' as const } : {}),
+    ...(o.xtipo === 'tri' && ['yd', 'sp', 'pw', 'soft', 'inv'].includes(String(o.xPartidaTri)) ? { partidaTri: o.xPartidaTri as PartidaTri } : {}),
+    ...(['dc', 'dv', '2e', 'st', 'ps'].includes(String(o.xEspecial)) ? { especial: o.xEspecial as TipoLigacaoEspecial } : {}),
+    ...(o.xEspecial === '2e' && +(o.xPolos2 || 0) >= 2 ? { polos2: Math.round(+(o.xPolos2 as string)) } : {}),
   };
 }
 
@@ -604,6 +616,11 @@ export function modificarMotor(m: RegistroAcervo, q: ConsultaModificacao): Resul
   if (mono) {
     o2.xMe = me.map((x) => Math.max(1, Math.round(x))).join(', ');
     o2.xAe = ae.map((x) => Math.max(1, Math.round(x))).join(', ');
+  } else if (F1.espirasTriLista && p2 === p1) {
+    // Cada bobina com as suas espiras: todas na mesma proporção (passos em ordem decrescente, como a lista).
+    const k = te / F1.espirasTri;
+    o2.xTp = F1.passosTri.map((s) => '1:' + (s + 1)).join(', ');
+    o2.xTe = F1.espirasTriLista.map((x) => Math.max(1, Math.round(x * k))).join(', ');
   } else o2.xTe = String(Math.max(1, Math.round(te)));
   let R2 = calcularFicha(fichaTextoParaEntrada(o2));
   if (!R2.ok) return R2;

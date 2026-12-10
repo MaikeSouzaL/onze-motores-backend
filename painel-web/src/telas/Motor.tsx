@@ -25,6 +25,7 @@ import {
   limparEtiquetas,
   linkDoYoutube,
   mudancasDoMotor,
+  partidasDoForm,
   payloadDeForm,
   polosDaRotacao,
   validar,
@@ -33,6 +34,7 @@ import {
   type LinhaPasso,
 } from '@/lib/motorForm';
 import { cn } from '@/lib/cn';
+import { geometria, type PartidaTri, type TipoLigacaoEspecial } from '@/rebobinagem';
 import { useMudancasNaoSalvas, useRoteador } from '@/roteador';
 import { usePainel } from '@/contexto';
 import { Botao } from '@/components/ui/botao';
@@ -153,19 +155,24 @@ const Divisor = () => <hr className="m-0 border-0 border-t border-borda" />;
 
 type SetF = (parcial: Partial<FormMotor> | ((f: FormMotor) => Partial<FormMotor>)) => void;
 
-/** Lista de bobinas: "Passo 1:" e espiras por linha (o trifásico usa uma espira só para todas). */
+/**
+ * Lista de bobinas: "Passo 1", "Passo 2"... (o número depois do "1:" da anotação) e as espiras de cada uma.
+ * `espirasPadrao`: o que vale numa linha de espiras vazia (no trifásico, as da primeira bobina).
+ */
 function LinhasDePasso<T extends LinhaPasso | string>({
   itens,
   comEspiras,
   erros,
   prefixo,
   aoMudar,
+  espirasPadrao,
 }: {
   itens: T[];
   comEspiras: boolean;
   erros: Record<string, string>;
   prefixo: 'principal' | 'aux' | 'tri';
   aoMudar: (v: T[]) => void;
+  espirasPadrao?: string;
 }) {
   const valorX = (p: T) => (typeof p === 'string' ? p : p.x);
   return (
@@ -173,7 +180,8 @@ function LinhasDePasso<T extends LinhaPasso | string>({
       {itens.map((p, i) => (
         <div key={i} className="flex items-start gap-3">
           <Campo
-            rotulo="Passo 1:"
+            rotulo={`Passo ${i + 1}`}
+            placeholder={i === 0 ? 'Ex.: 8 (de 1:8)' : undefined}
             id={`${prefixo}-x-${i}`}
             valor={valorX(p)}
             modo="numeric"
@@ -185,7 +193,8 @@ function LinhasDePasso<T extends LinhaPasso | string>({
           />
           {comEspiras ? (
             <Campo
-              rotulo="Espiras"
+              rotulo={`Espiras ${i + 1}`}
+              placeholder={i > 0 && espirasPadrao ? `${espirasPadrao} (igual à 1ª)` : undefined}
               id={`${prefixo}-e-${i}`}
               valor={(p as LinhaPasso).e}
               modo="numeric"
@@ -222,7 +231,16 @@ function LinhasDePasso<T extends LinhaPasso | string>({
 function CamposDeFio({ fio, prefixo, aoMudar }: { fio: Fio; prefixo: string; aoMudar: (f: Fio) => void }) {
   return (
     <Linha>
-      <Campo rotulo="Fios em paralelo" id={`${prefixo}-k`} valor={fio.k} modo="numeric" max={2} filtro={(v) => apenasNumero(v)} aoDigitar={(k) => aoMudar({ ...fio, k })} />
+      <Campo
+        rotulo="Fios em paralelo"
+        id={`${prefixo}-k`}
+        valor={fio.k}
+        modo="numeric"
+        max={2}
+        ajuda="Fios juntos na mão: 1, 2, 3, 4, 5 ou mais."
+        filtro={(v) => apenasNumero(v)}
+        aoDigitar={(k) => aoMudar({ ...fio, k })}
+      />
       <Campo
         rotulo="Bitola"
         id={`${prefixo}-awg`}
@@ -388,11 +406,15 @@ function CartaoEnrolamento({ f, e, setF }: { f: FormMotor; e: Record<string, str
           <LinhasDePasso itens={f.principal} comEspiras erros={e} prefixo="principal" aoMudar={(principal) => setF({ principal })} />
           <RotuloGrupo>Fio do principal</RotuloGrupo>
           <CamposDeFio fio={f.fioPrincipal} prefixo="fio-principal" aoMudar={(fioPrincipal) => setF({ fioPrincipal })} />
-          <Divisor />
-          <RotuloGrupo>Enrolamento auxiliar (partida)</RotuloGrupo>
-          <LinhasDePasso itens={f.aux} comEspiras erros={e} prefixo="aux" aoMudar={(aux) => setF({ aux })} />
-          <RotuloGrupo>Fio do auxiliar</RotuloGrupo>
-          <CamposDeFio fio={f.fioAux} prefixo="fio-aux" aoMudar={(fioAux) => setF({ fioAux })} />
+          {f.especial !== 'ps' ? (
+            <>
+              <Divisor />
+              <RotuloGrupo>Enrolamento auxiliar (partida)</RotuloGrupo>
+              <LinhasDePasso itens={f.aux} comEspiras erros={e} prefixo="aux" aoMudar={(aux) => setF({ aux })} />
+              <RotuloGrupo>Fio do auxiliar</RotuloGrupo>
+              <CamposDeFio fio={f.fioAux} prefixo="fio-aux" aoMudar={(fioAux) => setF({ fioAux })} />
+            </>
+          ) : null}
         </div>
       </Bloco>
     );
@@ -403,11 +425,16 @@ function CartaoEnrolamento({ f, e, setF }: { f: FormMotor; e: Record<string, str
         <CampoGrupo rotulo="Tipo de enrolamento">
           <Filtros rotulo="Tipo de enrolamento" opcoes={CAMADAS} valor={f.camada} aoMudar={(camada) => setF({ camada })} />
         </CampoGrupo>
-        <RotuloGrupo>Passos das bobinas</RotuloGrupo>
-        <LinhasDePasso itens={f.passosTri} comEspiras={false} erros={e} prefixo="tri" aoMudar={(passosTri) => setF({ passosTri })} />
-        <Linha>
-          <Campo rotulo="Espiras por bobina" id="espirasTri" valor={f.espirasTri} modo="numeric" max={5} filtro={(v) => apenasNumero(v)} aoDigitar={(espirasTri) => setF({ espirasTri })} />
-        </Linha>
+        <RotuloGrupo>Passos e espiras de cada bobina</RotuloGrupo>
+        <LinhasDePasso
+          itens={f.passosTri.map((x, i) => ({ x, e: f.espirasTriLista?.[i] ?? (i === 0 ? f.espirasTri : '') }))}
+          comEspiras
+          espirasPadrao={f.espirasTri}
+          erros={e}
+          prefixo="tri"
+          aoMudar={(l) => setF({ passosTri: l.map((p) => p.x), espirasTriLista: l.map((p) => p.e), espirasTri: l[0]?.e ?? '' })}
+        />
+        <p className="text-[13px] leading-5 text-mudo">Bobinas com as mesmas espiras: preencha só as espiras da primeira.</p>
         <RotuloGrupo>Fio</RotuloGrupo>
         <CamposDeFio fio={f.fioTri} prefixo="fio-tri" aoMudar={(fioTri) => setF({ fioTri })} />
       </div>
@@ -478,6 +505,13 @@ function CartaoLigacao({ f, setF }: { f: FormMotor; setF: SetF }) {
           </div>
           <div className="-mx-5 border-y border-borda">
             <LinhaInterruptor id="bivolt" titulo="Motor bivolt" texto="Duas metades do principal que ligam em série ou em paralelo." ligado={f.bivolt} aoMudar={(bivolt) => setF({ bivolt })} />
+            <LinhaInterruptor
+              id="polo-sombreado"
+              titulo={geometria.NOME_ESPECIAL.ps.titulo}
+              texto="Sem bobina auxiliar nem capacitor: uma espira de cobre em curto em cada polo. Ventiladores pequenos, exaustores, bombas de lavadora."
+              ligado={f.especial === 'ps'}
+              aoMudar={(v) => setF({ especial: v ? 'ps' : '' })}
+            />
           </div>
           {f.bivolt ? <CampoDistribuicao f={f} setF={setF} rotulo="Grupos de cada metade" /> : null}
           <Campo
@@ -494,7 +528,7 @@ function CartaoLigacao({ f, setF }: { f: FormMotor; setF: SetF }) {
     );
   }
   return (
-    <Bloco titulo="Ligação" sub="Triângulo ou estrela, pontas na caixa e ramos em paralelo.">
+    <Bloco titulo="Ligação" sub="Triângulo ou estrela, pontas na caixa, ramos em paralelo, partida e tipo de motor.">
       <div className="flex flex-wrap gap-x-6 gap-y-4">
         <CampoGrupo rotulo="Ligação">
           <Segmentado<'D' | 'Y'>
@@ -514,8 +548,53 @@ function CartaoLigacao({ f, setF }: { f: FormMotor; setF: SetF }) {
           <Segmentado rotulo="Ramos em paralelo" opcoes={RAMOS.map((p) => ({ valor: p, texto: p }))} valor={f.ramos} aoMudar={(ramos) => setF({ ramos })} />
         </CampoGrupo>
         {f.ramos !== '1' || f.pontas === '9' || f.pontas === '12' ? <CampoDistribuicao f={f} setF={setF} rotulo="Grupos de cada ramo" /> : null}
+        <CampoTipoTri f={f} setF={setF} />
       </div>
     </Bloco>
+  );
+}
+
+/** Trifásico: partida (só as que fecham com os cabos) e tipo de motor (duas velocidades, Steinmetz). Igual ao app. */
+function CampoTipoTri({ f, setF }: { f: FormMotor; setF: SetF }) {
+  const partidas = partidasDoForm(f) as PartidaTri[];
+  const partida = partidas.includes(f.partidaTri as PartidaTri) ? (f.partidaTri as PartidaTri) : 'dir';
+  const especial = (['dc', 'dv', '2e', 'st'].includes(f.especial) ? f.especial : '') as TipoLigacaoEspecial | '';
+  return (
+    <div className="grid w-full gap-4">
+      <CampoGrupo rotulo="Partida">
+        <Filtros rotulo="Partida" opcoes={partidas.map((p) => ({ valor: p, texto: geometria.NOME_PARTIDA_TRI[p].curto }))} valor={partida} aoMudar={(partidaTri) => setF({ partidaTri })} />
+        {partida !== 'dir' ? <p className="m-0 text-[13px] leading-5 text-mudo">{geometria.NOME_PARTIDA_TRI[partida].texto}</p> : null}
+      </CampoGrupo>
+      <CampoGrupo rotulo="Tipo de motor">
+        <Filtros
+          rotulo="Tipo de motor"
+          opcoes={[{ valor: '', texto: 'Uma velocidade' }, ...geometria.ESPECIAIS_TRI.map((x) => ({ valor: x, texto: geometria.NOME_ESPECIAL[x].curto }))]}
+          valor={especial}
+          aoMudar={(v) => setF({ especial: v })}
+        />
+        {especial ? (
+          <p className="m-0 text-[13px] leading-5 text-mudo">
+            {geometria.NOME_ESPECIAL[especial].texto}
+            {especial === 'dc' || especial === 'dv' ? ' O desenho mostra como ligar cada velocidade; o das bobinas não é feito.' : ''}
+          </p>
+        ) : null}
+      </CampoGrupo>
+      {especial === '2e' ? (
+        <Linha>
+          <Campo
+            rotulo="Polos da outra velocidade"
+            id="polos2"
+            valor={f.polos2}
+            modo="numeric"
+            max={2}
+            placeholder="Ex.: 8"
+            ajuda="Os passos e espiras deste cadastro são de um enrolamento; o outro tem os seus polos."
+            filtro={(v) => apenasNumero(v)}
+            aoDigitar={(polos2) => setF({ polos2 })}
+          />
+        </Linha>
+      ) : null}
+    </div>
   );
 }
 

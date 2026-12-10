@@ -15,6 +15,7 @@ import { analisarForm, analisarMotorSalvo, fichaTextoDeForm, ferroDe, type Anali
 import { visaoDoFechamento, type Visao } from './fechamento';
 import { DesenhoSvg, LegendaFases, type FocoDesenho } from './DesenhoSvg';
 import { CAMERA_PADRAO, Vista3D, type CameraVista } from './Vista3D';
+import { LigacaoSemDesenho, LigacoesDoTrifasico } from './OutrasLigacoes';
 
 type VistaDesenho = 'planificado' | 'circular' | 'esquema' | 'placa' | '3d';
 const VISTAS: { valor: VistaDesenho; texto: string }[] = [
@@ -121,8 +122,9 @@ const TEXTO_FALTAM: Record<Onde, [string, string]> = {
 function SemDesenho({ a, onde }: { a: Exclude<AnaliseForm, { estado: 'pronto' }>; onde: Onde }) {
   if (a.estado === 'sem-desenho') {
     return (
-      <div>
+      <div className="grid gap-4">
         <Aviso>{a.motivo}: o app ainda não faz o desenho automático deste tipo de motor. Os dados da ficha continuam valendo.</Aviso>
+        <LigacaoSemDesenho especial={a.especial} motivo={a.motivo} />
       </div>
     );
   }
@@ -289,6 +291,7 @@ function Desenhos({ R, ferro }: { R: ResultadoFicha; ferro: Ferro }) {
       ) : null}
 
       {vista === 'esquema' && visao ? <Esquema visao={visao} mono={R.mono} opcao={opcao} aoMudarOpcao={setOpcao} invertido={invertido} aoInverter={setInvertido} /> : null}
+      {vista === 'esquema' || vista === 'placa' ? <LigacoesDoTrifasico R={R} /> : null}
       {vista === 'placa' && visao ? <Placas visao={visao} mono={R.mono} /> : null}
 
       {vista === '3d' && modelo ? (

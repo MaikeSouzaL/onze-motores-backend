@@ -9,4 +9,5 @@ export * from './mapa-ranhuras';
 export * from './placa';
 export * from './esquemas';
 export * from './fechamento';
+export * from './tiposLigacao';
 export * from './texto-gerador';

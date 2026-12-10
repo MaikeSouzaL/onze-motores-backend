@@ -23,6 +23,17 @@ export const NOME_PARTIDA = {
 };
 
 export const POLOS = [2, 4, 6, 8, 10, 12];
+
+/**
+ * Partida do trifásico (igual ao app): direta, estrela-triângulo, série-paralelo, enrolamento parcial (part winding),
+ * soft-starter e inversor de frequência. Os nomes ficam na biblioteca (`geometria.NOME_PARTIDA_TRI`).
+ */
+export const PARTIDAS_TRI = ['dir', 'yd', 'sp', 'pw', 'soft', 'inv'];
+/**
+ * Tipos especiais (igual ao app): Dahlander de conjugado constante (dc) ou variável (dv), dois enrolamentos (2e),
+ * trifásico em rede monofásica com capacitor (st, Steinmetz) e monofásico de polo sombreado (ps).
+ */
+export const ESPECIAIS = ['dc', 'dv', '2e', 'st', 'ps'];
 export const PONTAS = ['3', '6', '9', '12'];
 export const RAMOS = ['1', '2', '3', '4'];
 export const MAX_FOTOS_MOTOR = 6;
@@ -128,6 +139,10 @@ export function codificarExtras(e) {
   if (e.bivolt) partes.push('bivolt=1');
   // Grupos opostos (de frente) nos ramos em paralelo ou nas metades do bivolt; vizinhos é o padrão (igual ao app).
   if (e.dist === 'opostos') partes.push('g=o');
+  // Partida do trifásico (direta não ocupa espaço), tipo especial e polos da outra velocidade: cabe em 60 caracteres.
+  if (e.pt && e.pt !== 'dir') partes.push(`pt=${e.pt}`);
+  if (e.t) partes.push(`t=${e.t}`);
+  if (e.t === '2e' && e.p2) partes.push(`p2=${e.p2}`);
   return partes.join(';').slice(0, 60);
 }
 
@@ -145,6 +160,9 @@ export function lerExtras(s) {
     else if (k === 'saida' && n > 0) out.saida = n;
     else if (k === 'bivolt') out.bivolt = v === '1';
     else if (k === 'g') out.dist = v === 'o' ? 'opostos' : 'vizinhos';
+    else if (k === 'pt' && PARTIDAS_TRI.includes(v)) out.pt = v;
+    else if (k === 't' && ESPECIAIS.includes(v)) out.t = v;
+    else if (k === 'p2' && n >= 2 && n % 2 === 0) out.p2 = n;
   }
   return out;
 }
@@ -169,6 +187,7 @@ export function formVazio() {
     camada: 'auto',
     passosTri: [''],
     espirasTri: '',
+    espirasTriLista: [''],
     fioTri: { k: '1', awg: '' },
     ligacao: 'D',
     ramos: '1',
@@ -183,6 +202,9 @@ export function formVazio() {
     saida: '6',
     bivolt: false,
     distribuicao: 'vizinhos',
+    partidaTri: 'dir',
+    especial: '',
+    polos2: '',
     ligacaoMono: '',
     observacoes: '',
     video: '',
@@ -246,6 +268,9 @@ export function formDeMotor(m) {
   const ex = lerExtras(b.ligacao);
   f.fase = mono ? 'mono' : 'tri';
   f.distribuicao = ex.dist === 'opostos' ? 'opostos' : 'vizinhos';
+  f.especial = ex.t ?? '';
+  f.polos2 = ex.p2 ? String(ex.p2) : '';
+  f.partidaTri = !mono && ex.pt ? ex.pt : 'dir';
   f.polos = textoNum(b.polos);
   f.ranhuras = textoNum(b.ranhuras ?? (numeroDe(m.canal) || ''));
   f.camada = CAMADAS.some((c) => c.valor === b.tipoEnrolamento) ? b.tipoEnrolamento : b.camadas === 'dupla' ? 'dupla' : 'auto';
@@ -265,6 +290,9 @@ export function formDeMotor(m) {
   } else {
     f.passosTri = b.passos?.length ? b.passos.map(textoNum) : [''];
     f.espirasTri = b.espiras?.[0] > 0 ? String(Math.round(b.espiras[0])) : '';
+    // Uma espira por passo quando cada bobina tem as suas (igual ao app); senão só a primeira linha.
+    const porPasso = b.passos?.length > 1 && b.espiras?.length === b.passos.length;
+    f.espirasTriLista = f.passosTri.map((_, i) => (porPasso ? textoNum(b.espiras[i]) : i === 0 ? f.espirasTri : ''));
     f.fioTri = fioDoMotor(b.fios?.[0]);
     f.ligacao = ex.lig ?? 'D';
     f.ramos = String(ex.ramos ?? 1);
@@ -338,7 +366,14 @@ export function bobinagemDeForm(f, original) {
       b.espiras = inteiros(p.map((x) => x.e));
     }
     b.fios = fioPayload(f.fioPrincipal);
-    b.ligacao = codificarExtras({ partida: f.partida, rede: f.rede, saida: Math.round(numeroDe(f.saida)) || 6, bivolt: f.bivolt, dist: f.bivolt ? f.distribuicao : 'vizinhos' });
+    b.ligacao = codificarExtras({
+      partida: f.partida,
+      rede: f.rede,
+      saida: Math.round(numeroDe(f.saida)) || 6,
+      bivolt: f.bivolt,
+      dist: f.bivolt ? f.distribuicao : 'vizinhos',
+      t: especialDoForm(f),
+    });
     b.auxiliar = {
       passos: a.length ? inteiros(a.map((x) => x.x)) : undefined,
       espiras: a.length ? inteiros(a.map((x) => x.e)) : undefined,
@@ -346,11 +381,22 @@ export function bobinagemDeForm(f, original) {
       capacitor: f.capacitor.trim().slice(0, 60),
     };
   } else {
-    const ps = inteiros(f.passosTri.filter((x) => numeroDe(x) > 1));
+    const linhas = linhasTri(f);
+    const ps = inteiros(linhas.map((l) => l.x));
     if (ps.length) b.passos = ps;
-    if (numeroDe(f.espirasTri) > 0) b.espiras = [Math.round(numeroDe(f.espirasTri))];
+    // Uma espira por passo quando as bobinas variam; senão a mesma para todas (igual ao app).
+    if (espirasVariam(linhas)) b.espiras = inteiros(linhas.map((l) => l.e));
+    else if (numeroDe(f.espirasTri) > 0) b.espiras = [Math.round(numeroDe(f.espirasTri))];
     b.fios = fioPayload(f.fioTri);
-    b.ligacao = codificarExtras({ lig: f.ligacao, ramos: Math.round(numeroDe(f.ramos)) || 1, pontas: Math.round(numeroDe(f.pontas)) || 6, dist: f.distribuicao });
+    b.ligacao = codificarExtras({
+      lig: f.ligacao,
+      ramos: Math.round(numeroDe(f.ramos)) || 1,
+      pontas: Math.round(numeroDe(f.pontas)) || 6,
+      dist: f.distribuicao,
+      pt: extrasDeForm(f).xPartidaTri || undefined,
+      t: especialDoForm(f),
+      p2: polos2DoForm(f),
+    });
   }
   // Grupos e bobinas por grupo vêm do cálculo do app: só continuam valendo se o núcleo e os passos não mudaram.
   if (original) {
@@ -386,9 +432,25 @@ export function payloadDeForm(f, original = null) {
           .map((x) => x.e)
           .filter((x) => x.trim())
           .join('-')
-      : f.espirasTri.trim(),
+      : espirasVariam(linhasTri(f))
+        ? linhasTri(f)
+            .map((l) => l.e)
+            .join('-')
+        : f.espirasTri.trim(),
     bitolaFio: mono ? fioTexto(f.fioPrincipal) : fioTexto(f.fioTri),
-    ligacao: mono ? f.ligacaoMono.trim().slice(0, 120) : [f.ligacao === 'Y' ? 'Estrela' : 'Triângulo', `${f.pontas} pontas`, numeroDe(f.ramos) > 1 ? 'paralelo' : ''].filter(Boolean).join(', '),
+    ligacao: mono
+      ? f.ligacaoMono.trim().slice(0, 120)
+      : [
+          f.ligacao === 'Y' ? 'Estrela' : 'Triângulo',
+          `${f.pontas} pontas`,
+          numeroDe(f.ramos) > 1 ? 'paralelo' : '',
+          // A partida e o tipo especial também no texto antigo (igual ao app).
+          extrasDeForm(f).xPartidaTri ? `partida ${NOME_CURTO_PARTIDA_TRI[f.partidaTri]}` : '',
+          especialDoForm(f) ? NOME_CURTO_ESPECIAL[especialDoForm(f)] : '',
+        ]
+          .filter(Boolean)
+          .join(', ')
+          .slice(0, 120),
     possuiAuxiliar: mono,
     observacoes: f.observacoes.trim(),
     videoUrl: linkDoYoutube(f.video) ?? '',
@@ -436,11 +498,54 @@ export function mudancasDoMotor(inicial, atual, { original = null, soPlaca = fal
   return corpo;
 }
 
+const NOME_CURTO_PARTIDA_TRI = { yd: 'estrela-triângulo', sp: 'série-paralelo', pw: 'enrolamento parcial', soft: 'soft-starter', inv: 'inversor' };
+const NOME_CURTO_ESPECIAL = { dc: 'Dahlander Δ/YY', dv: 'Dahlander Y/YY', '2e': 'Dois enrolamentos', st: 'Steinmetz', ps: 'Polo sombreado' };
+
+/** Partidas que fecham com os cabos (igual ao app): estrela-triângulo com 6 ou 12; série-paralelo e parcial com 9 ou 12. */
+export function partidasDoForm(f) {
+  const p = Math.round(numeroDe(f.pontas)) || 6;
+  return ['dir', ...(p === 6 || p === 12 ? ['yd'] : []), ...(p === 9 || p === 12 ? ['sp', 'pw'] : []), 'soft', 'inv'];
+}
+
+/** O tipo especial que vale (polo sombreado só no monofásico; os outros só no trifásico). */
+export function especialDoForm(f) {
+  if (!f.especial || !ESPECIAIS.includes(f.especial)) return undefined;
+  return (f.fase === 'mono') === (f.especial === 'ps') ? f.especial : undefined;
+}
+
+/** Polos da outra velocidade do motor de dois enrolamentos (par, de 2 a 48). */
+export function polos2DoForm(f) {
+  if (especialDoForm(f) !== '2e') return undefined;
+  const n = Math.round(numeroDe(f.polos2));
+  return n >= 2 && n <= 48 && n % 2 === 0 ? n : undefined;
+}
+
+/** Os campos da ficha em texto da partida do trifásico e do tipo especial. */
+export function extrasDeForm(f) {
+  const pt = f.fase !== 'mono' && f.partidaTri && f.partidaTri !== 'dir' && partidasDoForm(f).includes(f.partidaTri) ? f.partidaTri : '';
+  const p2 = polos2DoForm(f);
+  return { xPartidaTri: pt, xEspecial: especialDoForm(f) ?? '', xPolos2: p2 ? String(p2) : '' };
+}
+
+/** Linhas de passo do trifásico que valem (passo 2 ou mais), cada uma com as suas espiras (vazia: as da primeira). */
+export function linhasTri(f) {
+  const lista = f.espirasTriLista ?? [];
+  const primeira = String(lista[0] ?? '').trim() || String(f.espirasTri ?? '').trim();
+  return f.passosTri.map((x, i) => ({ x, e: String(lista[i] ?? '').trim() || primeira })).filter((l) => numeroDe(l.x) > 1);
+}
+
+/** As bobinas do grupo têm espiras diferentes? */
+export function espirasVariam(l) {
+  return l.length > 1 && l.every((x) => numeroDe(x.e) > 0) && l.some((x) => numeroDe(x.e) !== numeroDe(l[0].e));
+}
+
 /** Texto curto do enrolamento: "1:8 · 1:10 · 1:12 · 42 esp." */
 export function resumoEnrolamento(f) {
   if (f.fase === 'tri') {
     const ps = f.passosTri.filter((x) => x.trim()).map((x) => `1:${x}`);
-    return [ps.join(' · '), f.espirasTri ? `${f.espirasTri} esp.` : ''].filter(Boolean).join(' · ') || '';
+    const l = linhasTri(f);
+    const esp = espirasVariam(l) ? l.map((x) => x.e).join('/') : f.espirasTri;
+    return [ps.join(' · '), esp ? `${esp} esp.` : ''].filter(Boolean).join(' · ') || '';
   }
   const ps = f.principal.filter((x) => x.x.trim()).map((x) => `1:${x.x}`);
   return ps.length ? `${ps.join(' · ')} (principal)` : '';

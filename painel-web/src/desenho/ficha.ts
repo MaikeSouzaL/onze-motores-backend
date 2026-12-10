@@ -7,6 +7,7 @@ import {
   CODIGOS_DE_FALTA,
   conferirFaltas,
   fichaTextoParaEntrada,
+  geometria,
   lerMotorSalvo,
   type Faltante,
   type FichaEntrada,
@@ -15,8 +16,9 @@ import {
   type MotorSalvo,
   type ResultadoFicha,
   type Suposicao,
+  type TipoLigacaoEspecial,
 } from '@/rebobinagem';
-import { numeroDe, potenciaEmCv, type FormMotor } from '@/lib/motorForm';
+import { espirasVariam, extrasDeForm, linhasTri, numeroDe, potenciaEmCv, type FormMotor } from '@/lib/motorForm';
 
 /** Primeiro número de cada grupo separado por barra ("220/380" → [220, 380]). */
 function primeiroDeCadaGrupo(v: string): number[] {
@@ -41,6 +43,7 @@ export function fichaTextoDeForm(f: FormMotor): FichaTexto {
     xBivolt: mono && f.bivolt,
     // Grupos opostos (de frente) nos ramos ou nas metades do bivolt: a prévia liga como o app.
     xDist: f.distribuicao === 'opostos' && (mono ? f.bivolt : true) ? 'opostos' : '',
+    ...extrasDeForm(f),
     xObs: f.observacoes,
     xCap: f.capacitor,
     xsb: f.sb,
@@ -70,10 +73,11 @@ export function fichaTextoDeForm(f: FormMotor): FichaTexto {
       xSaida: f.saida,
     });
   } else {
-    const ps = f.passosTri.filter((x) => numeroDe(x) > 1).map((x) => `1:${Math.round(numeroDe(x))}`);
+    const linhas = linhasTri(f);
+    const ps = linhas.map((l) => `1:${Math.round(numeroDe(l.x))}`);
     Object.assign(o, {
       xTp: ps.join(', '),
-      xTe: f.espirasTri,
+      xTe: espirasVariam(linhas) ? linhas.map((l) => l.e).join(', ') : f.espirasTri,
       xTawg: f.fioTri.awg,
       xTk: f.fioTri.k || '1',
       xTcam: f.camada,
@@ -104,14 +108,16 @@ export type AnaliseForm =
   | { estado: 'pronto'; R: ResultadoFicha; F: FichaEntrada; suposicoes?: Suposicao[] }
   | { estado: 'faltam'; faltas: Faltante[]; erro: string | null }
   | { estado: 'inconsistente'; erro: string }
-  | { estado: 'sem-desenho'; motivo: string };
+  | { estado: 'sem-desenho'; motivo: string; especial?: string };
 
 const NAO_FECHA = 'Os dados não fecham. Confira ranhuras, polos e passos.';
 
 /** O que dá para desenhar com o formulário como está agora. Nunca lança exceção. */
 export function analisarForm(f: FormMotor): AnaliseForm {
-  const motivo = motivoSemDesenho([f.marca, f.modelo].filter(Boolean).join(' '));
-  if (motivo) return { estado: 'sem-desenho', motivo };
+  // Dahlander e polo sombreado escolhidos no cadastro: sem desenho automático, com a tabela de cada velocidade.
+  const especial = extrasDeForm(f).xEspecial;
+  const motivo = geometria.especialSemDesenho(especial as TipoLigacaoEspecial) ?? motivoSemDesenho([f.marca, f.modelo].filter(Boolean).join(' '));
+  if (motivo) return { estado: 'sem-desenho', motivo, especial };
   try {
     const F = fichaDeForm(f);
     const faltas = conferirFaltas(F);

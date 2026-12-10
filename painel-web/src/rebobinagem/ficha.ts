@@ -14,9 +14,11 @@ import {
   Fio,
   Ligacao,
   Partida,
+  PartidaTri,
   Rede,
   ResultadoEnrolamento,
   TipoEnrolamento,
+  TipoLigacaoEspecial,
 } from './tipos';
 import { mdc, nf } from './util';
 
@@ -63,6 +65,17 @@ export interface FichaEntrada {
   /** Passos sem repetição, em ordem decrescente (já convertidos de "1:x" para x-1). */
   passosTri: number[];
   espirasTri: number;
+  /**
+   * Espiras de cada bobina do grupo, na mesma ordem de `passosTri`, quando não são todas iguais (concêntrico com
+   * 1:8 de 30 espiras, 1:10 de 28 e 1:12 de 26, por exemplo). Sem a lista, todas as bobinas têm `espirasTri`.
+   */
+  espirasTriLista?: number[];
+  /** Trifásico: partida (estrela-triângulo, série-paralelo...); sem ela, direta. */
+  partidaTri?: PartidaTri;
+  /** Duas velocidades, Steinmetz ou polo sombreado. */
+  especial?: TipoLigacaoEspecial;
+  /** Dois enrolamentos: os polos da outra velocidade. */
+  polos2?: number;
   awgTri: number;
   fiosTri: number;
   camada: CamadaFicha;
@@ -126,6 +139,36 @@ function passosDoPrincipalFase0(bobinas: Bobina[], grupoDe: (b: Bobina) => boole
   return set.sort((u, v) => v - u);
 }
 
+/** Espiras por passo quando a lista acompanha os passos e não é toda igual (senão null: vale `espirasTri`). */
+function espirasPorPasso(passos: number[], lista: number[] | undefined): Map<number, number> | null {
+  if (!lista || lista.length < 2 || lista.length !== passos.length || lista.some((e) => !(e > 0))) return null;
+  if (lista.every((e) => Math.round(e) === Math.round(lista[0]))) return null;
+  const m = new Map<number, number>();
+  passos.forEach((s, i) => {
+    if (!m.has(s)) m.set(s, Math.round(lista[i]));
+  });
+  return m;
+}
+
+/**
+ * Passos e espiras do trifásico como a ficha guarda: passos sem repetição em ordem decrescente e, quando cada
+ * bobina tem as suas espiras, a lista na mesma ordem. `espirasTri` fica com as da bobina maior.
+ * Aceita uma espira só para todas ou uma por passo (na ordem em que os passos foram escritos).
+ */
+export function paresTri(passos: readonly number[], espiras: readonly number[]): { passosTri: number[]; espirasTri: number; espirasTriLista?: number[] } {
+  const ok = espiras.filter((e) => e > 0);
+  const pares: [number, number][] = [];
+  passos.forEach((s, i) => {
+    if (pares.some((x) => x[0] === s)) return;
+    pares.push([s, espiras.length === passos.length ? espiras[i] : (ok[0] ?? 0)]);
+  });
+  pares.sort((x, y) => y[0] - x[0]);
+  const lista = pares.map((x) => Math.round(x[1]));
+  const espirasTri = lista.find((e) => e > 0) ?? Math.round(ok[0] ?? 0);
+  const variam = lista.length > 1 && lista.every((e) => e > 0) && lista.some((e) => e !== lista[0]);
+  return { passosTri: pares.map((x) => x[0]), espirasTri, ...(variam ? { espirasTriLista: lista } : {}) };
+}
+
 /** Calcula o enrolamento a partir da ficha anotada. Nunca lança exceção. */
 export function calcularFicha(F: FichaEntrada): ResultadoFicha | ErroCalculo {
   const mono = F.tipo === 'mono';
@@ -152,6 +195,7 @@ export function calcularFicha(F: FichaEntrada): ResultadoFicha | ErroCalculo {
   let N: number;
   let condRanhura: number;
   let nc = 0;
+  let espirasLista: number[] | undefined;
   let nm = 0;
   let na = 0;
   let ts = 0;
@@ -249,9 +293,15 @@ export function calcularFicha(F: FichaEntrada): ResultadoFicha | ErroCalculo {
       av('irregular', im.aviso);
     }
     nc = F.espirasTri;
+    // Cada bobina do grupo com as espiras do seu passo (o concêntrico às vezes tem menos espiras na bobina maior).
+    const porPasso = espirasPorPasso(us, F.espirasTriLista);
+    const variam = !!porPasso && so(l).every((s) => porPasso.has(s));
+    if (porPasso && !variam) av('espiras_sem_passo', 'As espiras de cada bobina não batem com os passos do desenho. Usei ' + nf(nc) + ' espiras em todas as bobinas.');
     l.bobinas.forEach((c) => {
-      c.espiras = nc;
+      c.espiras = variam ? (porPasso.get(c.passo) ?? nc) : nc;
+      if (variam) c.peso *= c.espiras;
     });
+    if (variam) espirasLista = so(l).map((s) => porPasso.get(s) ?? nc);
     const gp = l.grupos.filter((g) => g.fase === 0).length;
     pontas = F.pontas;
     if (pontas === 90) {
@@ -277,8 +327,10 @@ export function calcularFicha(F: FichaEntrada): ResultadoFicha | ErroCalculo {
       p9d = false;
       lig = F.ligacao;
     }
-    N = (nc * l.bobinas.filter((c) => c.fase === 0).length) / a;
-    condRanhura = tipo === 'dupla' ? 2 * nc : nc;
+    const fase0 = l.bobinas.filter((c) => c.fase === 0);
+    N = fase0.reduce((s, c) => s + (c.espiras ?? nc), 0) / a;
+    const maior = Math.max(...fase0.map((c) => c.espiras ?? nc));
+    condRanhura = tipo === 'dupla' ? 2 * maior : maior;
   }
 
   const kw = fatorEnrolamento(lay.bobinas, 0, Z, p);
@@ -383,6 +435,9 @@ export function calcularFicha(F: FichaEntrada): ResultadoFicha | ErroCalculo {
     frequencia: F.frequencia,
     bivolt: mono && a === 2,
     partida: F.partida,
+    ...(!mono && F.partidaTri && F.partidaTri !== 'dir' ? { partidaTri: F.partidaTri } : {}),
+    ...(F.especial ? { especial: F.especial } : {}),
+    ...(F.especial === '2e' && F.polos2 ? { polos2: F.polos2 } : {}),
     pontas,
     p9d,
     rede: F.rede,
@@ -398,6 +453,7 @@ export function calcularFicha(F: FichaEntrada): ResultadoFicha | ErroCalculo {
     nome: F.nome || '',
     obs: F.obs || '',
     espirasBobina: nc,
+    ...(espirasLista ? { espirasLista } : {}),
     fio,
     IL,
     If,

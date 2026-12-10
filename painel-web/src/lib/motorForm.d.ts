@@ -20,7 +20,10 @@ export type FormMotor = {
   sh: string;
   camada: string;
   passosTri: string[];
+  /** Espiras da primeira bobina (e de todas, quando as outras linhas ficam vazias). */
   espirasTri: string;
+  /** Espiras de cada linha de `passosTri` (linha vazia: as da primeira). */
+  espirasTriLista: string[];
   fioTri: Fio;
   ligacao: 'D' | 'Y';
   ramos: string;
@@ -34,6 +37,12 @@ export type FormMotor = {
   rede: string;
   saida: string;
   bivolt: boolean;
+  /** Trifásico: dir, yd (estrela-triângulo), sp (série-paralelo), pw (enrolamento parcial), soft ou inv. */
+  partidaTri: string;
+  /** dc/dv (Dahlander), 2e (dois enrolamentos), st (Steinmetz), ps (polo sombreado); vazio: motor comum. */
+  especial: string;
+  /** Dois enrolamentos: polos da outra velocidade. */
+  polos2: string;
   /** Grupos de cada ramo em paralelo ou de cada metade do bivolt: vizinhos ou opostos (de frente). */
   distribuicao: 'vizinhos' | 'opostos';
   ligacaoMono: string;
@@ -78,3 +87,11 @@ export declare function bobinagemDeForm(f: FormMotor, original?: any): any;
 export declare function payloadDeForm(f: FormMotor, original?: any): Record<string, any>;
 export declare function mudancasDoMotor(inicial: FormMotor, atual: FormMotor, op?: { original?: any; soPlaca?: boolean }): Record<string, any>;
 export declare function resumoEnrolamento(f: FormMotor): string;
+export declare function linhasTri(f: Pick<FormMotor, 'passosTri' | 'espirasTri' | 'espirasTriLista'>): LinhaPasso[];
+export declare function espirasVariam(l: LinhaPasso[]): boolean;
+export declare const PARTIDAS_TRI: string[];
+export declare const ESPECIAIS: string[];
+export declare function partidasDoForm(f: Pick<FormMotor, 'pontas'>): string[];
+export declare function especialDoForm(f: Pick<FormMotor, 'fase' | 'especial'>): string | undefined;
+export declare function polos2DoForm(f: Pick<FormMotor, 'fase' | 'especial' | 'polos2'>): number | undefined;
+export declare function extrasDeForm(f: FormMotor): { xPartidaTri: string; xEspecial: string; xPolos2: string };

@@ -23,6 +23,17 @@ export interface Aviso {
 }
 
 export type Partida = 'cp' | 'fd' | 'psc' | 'c2' | 'rev';
+/**
+ * Partida do trifásico (como o motor é ligado para arrancar): direta, estrela-triângulo, série-paralelo,
+ * enrolamento parcial (part winding), soft-starter ou inversor de frequência.
+ */
+export type PartidaTri = 'dir' | 'yd' | 'sp' | 'pw' | 'soft' | 'inv';
+/**
+ * Motores que não são o de uma velocidade comum: Dahlander de conjugado constante (triângulo / dupla estrela) ou
+ * variável (estrela / dupla estrela), dois enrolamentos independentes (duas velocidades), trifásico ligado em rede
+ * monofásica com capacitor (Steinmetz) e monofásico de polo sombreado (espira de sombra, sem auxiliar).
+ */
+export type TipoLigacaoEspecial = 'dc' | 'dv' | '2e' | 'st' | 'ps';
 export type Rede = 'fn' | 'ff';
 export type TipoEnrolamento = 'mono' | 'conc' | 'polos' | 'imb' | 'imbc' | 'dupla';
 export type CamadaFicha = 'auto' | 'imb' | 'imbc' | 'polos' | 'conc' | 'dupla';
@@ -131,6 +142,12 @@ export interface EnrolamentoDesenho {
   ligacao: Ligacao | null;
   /** Grupos de cada ramo em paralelo: vizinhos (padrão) ou opostos. */
   distribuicao?: Distribuicao;
+  /** Trifásico: como ele parte (sem: direta). */
+  partidaTri?: PartidaTri;
+  /** Duas velocidades, Steinmetz ou polo sombreado (sem: motor comum). */
+  especial?: TipoLigacaoEspecial;
+  /** Dois enrolamentos: os polos da outra velocidade. */
+  polos2?: number;
   bivolt: boolean;
   partida?: Partida;
   pontas: number;
@@ -189,8 +206,10 @@ export interface ResultadoEnrolamento extends EnrolamentoDesenho {
   deslocamento?: number;
   graus?: number;
   kwAux?: number;
-  /** Tri: espiras por bobina. */
+  /** Tri: espiras por bobina (as da bobina maior, quando cada bobina do grupo tem as suas). */
   espirasBobina: number;
+  /** Tri: espiras de cada bobina do grupo, da maior para a menor, quando não são todas iguais. */
+  espirasLista?: number[];
 }
 
 export const POLOS_VALIDOS = [2, 4, 6, 8, 10, 12];

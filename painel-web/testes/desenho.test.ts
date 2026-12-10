@@ -162,3 +162,63 @@ describe('grupos opostos (de frente) nos ramos e nas metades do bivolt', () => {
     expect(payloadDeForm({ ...monoCompleto(), distribuicao: 'opostos' }).bobinagem.ligacao).toMatch(/g=o/);
   });
 });
+
+describe('trifásico com espiras diferentes em cada bobina', () => {
+  it('Passo 1, 2, 3 com as suas espiras: grava uma por passo, volta igual e a prévia usa cada uma', () => {
+    const f: FormMotor = { ...triCompleto(), passosTri: ['8', '10', '12'], espirasTri: '30', espirasTriLista: ['30', '28', '26'] };
+    const p = payloadDeForm(f);
+    expect(p.bobinagem.passos).toEqual([8, 10, 12]);
+    expect(p.bobinagem.espiras).toEqual([30, 28, 26]);
+    expect(p.espiras).toBe('30-28-26');
+    const volta = formDeMotor(p);
+    expect(volta.espirasTriLista).toEqual(['30', '28', '26']);
+    expect(fichaTextoDeForm(f).xTe).toBe('30, 28, 26');
+    const a = analisarForm(f);
+    if (a.estado !== 'pronto') throw new Error(a.estado);
+    expect(a.R.espirasLista).toEqual([26, 28, 30]);
+    // Linhas vazias valem as da primeira: grava uma espira só.
+    const iguais = payloadDeForm({ ...f, espirasTriLista: ['30', '', ''] });
+    expect(iguais.bobinagem.espiras).toEqual([30]);
+    expect(formDeMotor(iguais).espirasTriLista).toEqual(['30', '', '']);
+  });
+});
+
+describe('partida do trifásico, duas velocidades, Steinmetz e polo sombreado', () => {
+  it('grava e volta: partida, tipo e polos da outra velocidade cabem no texto da ligação', () => {
+    const f: FormMotor = { ...triCompleto(), pontas: '12', ramos: '4', distribuicao: 'opostos', partidaTri: 'sp', especial: '2e', polos2: '12' };
+    const p = payloadDeForm(f);
+    expect(p.bobinagem.ligacao).toBe('lig=D;ramos=4;pontas=12;g=o;pt=sp;t=2e;p2=12');
+    expect(p.bobinagem.ligacao.length).toBeLessThanOrEqual(60);
+    expect(p.ligacao).toBe('Triângulo, 12 pontas, paralelo, partida série-paralelo, Dois enrolamentos');
+    const volta = formDeMotor(p);
+    expect([volta.partidaTri, volta.especial, volta.polos2]).toEqual(['sp', '2e', '12']);
+    expect(lerExtras('pt=xx;t=zz;p2=3')).toEqual({});
+    expect(codificarExtras({ pt: 'dir' })).toBe('');
+  });
+
+  it('partida que não fecha com os cabos não é gravada; polo sombreado só no monofásico', () => {
+    const f: FormMotor = { ...triCompleto(), pontas: '6', partidaTri: 'sp', especial: 'ps' };
+    expect(payloadDeForm(f).bobinagem.ligacao).toBe('lig=D;ramos=1;pontas=6');
+    const m: FormMotor = { ...monoCompleto(), especial: 'ps' };
+    expect(payloadDeForm(m).bobinagem.ligacao).toContain('t=ps');
+    expect(formDeMotor(payloadDeForm(m)).especial).toBe('ps');
+  });
+
+  it('a prévia leva a partida ao cálculo e monta os quadros de como ligar', () => {
+    const a = analisarForm({ ...triCompleto(), partidaTri: 'yd', especial: 'st' });
+    if (a.estado !== 'pronto') throw new Error(a.estado);
+    expect(a.R.partidaTri).toBe('yd');
+    expect(a.R.especial).toBe('st');
+    const [c] = geometria.comoPartir(a.R, 'yd');
+    expect(c.passos.map((x) => x.r)).toEqual(['1', '1 e 6']);
+    expect(geometria.steinmetz(a.R)?.titulo).toBe('Rede monofásica de 220 V');
+  });
+
+  it('Dahlander e polo sombreado escolhidos no cadastro: sem desenho, com a tabela de cada velocidade', () => {
+    const a = analisarForm({ ...triCompleto(), especial: 'dc' });
+    expect(a).toEqual({ estado: 'sem-desenho', motivo: 'Dahlander', especial: 'dc' });
+    const s = analisarForm({ ...monoCompleto(), especial: 'ps' });
+    expect(s.estado).toBe('sem-desenho');
+    expect(geometria.duasVelocidades('dc')?.passos[1].unir).toBe('1U, 1V e 1W juntos');
+  });
+});
