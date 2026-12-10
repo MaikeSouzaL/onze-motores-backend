@@ -22,19 +22,38 @@ export const CAMPOS_PARA_IA = `Campos de texto (como está escrito, com a unidad
 - "condutorPorRanhura", "gruposPorFase", "bobinasPorGrupo".
 - "passe": passo das bobinas, ex.: "1-8-10" ou "1:8 1:10".
 - "espiras": espiras por bobina, ex.: "40" ou "30-40-50".
-- "bitolaFio": fio, ex.: "2x19 AWG" ou "1x0,80 mm".
-- "ligacao": ex.: "Estrela", "Triângulo", "Série", "Paralelo", "YY".
+- "bitolaFio": fio, ex.: "2x19 AWG" ou "1x0,80 mm". A bobina pode ter 1, 2, 3, 4, 5 ou mais fios juntos na mão: "3 fios 20" é "3x20 AWG".
+- "ligacao": como está escrito, ex.: "Estrela", "Triângulo", "Série", "Paralelo", "YY", "12 pontas", "estrela-triângulo", "Dahlander".
 - "possuiAuxiliar": true quando há bobina auxiliar (de partida).
 - "auxiliar": { "passe", "espiras", "fio", "capacitor" } da bobina auxiliar.
 - "observacoes": o que está escrito e não cabe nos campos acima (cliente, data, defeito, contas).
 
-Se der para entender, preencha também "bobinagem" só com números:
+Se der para entender, preencha também "bobinagem" só com números e códigos:
 { "fases": 1 ou 3, "polos": 2, 4, 6..., "ranhuras": número, "camadas": "unica" ou "dupla" ou "mista",
-  "passos": [o x de cada passo 1:x], "espiras": [espiras de cada bobina, na ordem dos passos],
-  "fios": [{ "quantidade": fios em paralelo, "awg": número } ou { "quantidade": n, "mm": diâmetro }],
+  "tipoEnrolamento": "conc" (concêntrico, caracol), "polos" (concêntrico por polos), "imb" (imbricado por polos),
+    "imbc" (imbricado) ou "dupla" (camada dupla),
+  "passos": [o x de cada passo 1:x, um por bobina do grupo],
+  "espiras": [espiras de cada bobina, na mesma ordem dos passos; quando todas são iguais, um número só],
+  "fios": [{ "quantidade": fios juntos na mão (1, 2, 3, 4, 5 ou mais), "awg": número } ou { "quantidade": n, "mm": diâmetro }],
   "ligacao": texto, "gruposPorFase": número, "bobinasPorGrupo": número,
-  "auxiliar": { "passos": [...], "espiras": [...], "fios": [...], "capacitor": texto } }
-Os polos podem vir da rotação quando não estiverem escritos (cerca de 3600 rpm = 2, 1800 = 4, 1200 = 6, 900 = 8).`;
+  "auxiliar": { "passos": [...], "espiras": [...], "fios": [...], "capacitor": texto },
+  Trifásico:
+  "fechamento": "D" (triângulo) ou "Y" (estrela), a ligação de fábrica;
+  "pontas": 3, 6, 9 ou 12 cabos na caixa (9 em triângulo: "pontas": 9 com "fechamento": "D");
+  "ramos": circuitos em paralelo por fase (1 = série; "2Y", "YY" ou "dupla estrela" = 2; "4Δ" = 4);
+  "grupos": "vizinhos" (lado a lado, o comum) ou "opostos" (os grupos de cada ramo de frente um para o outro);
+  "partidaTri": "dir" (direta), "yd" (estrela-triângulo), "sp" (série-paralelo), "pw" (enrolamento parcial, part winding),
+    "soft" (soft-starter) ou "inv" (inversor de frequência);
+  "tipoMotor": "dc" (Dahlander triângulo/dupla estrela, conjugado constante), "dv" (Dahlander estrela/dupla estrela,
+    ventilador e bomba), "2e" (dois enrolamentos, duas velocidades) ou "st" (trifásico ligado em rede monofásica com capacitor);
+  "polos2": os polos da outra velocidade no motor de dois enrolamentos.
+  Monofásico:
+  "partida": "cp" (capacitor de partida), "fd" (fase dividida, sem capacitor), "psc" (capacitor permanente),
+    "c2" (dois capacitores) ou "rev" (reversível de 3 fios, portão);
+  "rede": "fn" (fase e neutro) ou "ff" (duas fases); "cabosSaida": 2, 4 ou 6; "bivolt": true (principal em duas metades);
+  "tipoMotor": "ps" (polo sombreado: sem auxiliar, espira de cobre em curto no polo). }
+Os polos podem vir da rotação quando não estiverem escritos (cerca de 3600 rpm = 2, 1800 = 4, 1200 = 6, 900 = 8).
+Motor de duas velocidades: as duas rotações na "rotacao" separadas por barra (ex.: "1730/3500 rpm").`;
 
 export const INSTRUCAO_SISTEMA = `Você lê fotos de anotações feitas à mão (caderno, papel, ficha) por rebobinadores de motores elétricos no Brasil e devolve os dados do motor em JSON.
 Regras:
@@ -135,11 +154,62 @@ function faseDoTexto(s) {
   return s;
 }
 
+const TIPOS_ENROLAMENTO = ["conc", "polos", "imb", "imbc", "dupla"];
+const PARTIDAS_MONO = ["cp", "fd", "psc", "c2", "rev"];
+const PARTIDAS_TRI = ["dir", "yd", "sp", "pw", "soft", "inv"];
+const TIPOS_MOTOR_TRI = ["dc", "dv", "2e", "st"];
+
+/** Código da lista, aceitando maiúsculas e espaços ("YD" -> "yd"). */
+function codigo(v, lista) {
+  if (typeof v !== "string") return undefined;
+  const s = v.trim().toLowerCase();
+  return lista.includes(s) ? s : undefined;
+}
+
+/**
+ * A ligação que a IA leu no formato que o app e o painel gravam em `bobinagem.ligacao` ("lig=D;ramos=2;pontas=12;
+ * g=o;pt=yd;t=2e;p2=8", no máximo 60 letras; o mesmo `codificarExtras` do app). Sem nada estruturado: vazio.
+ */
+export function ligacaoDaIA(b, fases) {
+  const partes = [];
+  const mono = fases === 1;
+  const tri = fases === 3;
+  const fech = typeof b.fechamento === "string" ? b.fechamento.trim().toUpperCase() : "";
+  const lig = fech === "D" || fech === "Δ" || /^tri/i.test(fech) ? "D" : fech === "Y" || /^estr/i.test(fech) ? "Y" : undefined;
+  const pontas = inteiro(b.pontas, 3, 12);
+  const ramos = inteiro(b.ramos, 1, 12);
+  const opostos = typeof b.grupos === "string" && /^opost/i.test(b.grupos.trim());
+  const pt = codigo(b.partidaTri, PARTIDAS_TRI);
+  const partida = codigo(b.partida, PARTIDAS_MONO);
+  const rede = codigo(b.rede, ["fn", "ff"]);
+  const saida = inteiro(b.cabosSaida, 2, 6);
+  const tipo = codigo(b.tipoMotor, [...TIPOS_MOTOR_TRI, "ps"]);
+  const polos2 = inteiro(b.polos2, 2, 48);
+  if (!mono) {
+    if (lig) partes.push(`lig=${lig}`);
+    if (ramos) partes.push(`ramos=${ramos}`);
+    if (pontas && [3, 6, 9, 12].includes(pontas)) partes.push(`pontas=${pontas}`);
+  }
+  if (!tri) {
+    if (partida) partes.push(`partida=${partida}`);
+    if (rede) partes.push(`rede=${rede}`);
+    if (saida && [2, 4, 6].includes(saida)) partes.push(`saida=${saida}`);
+    if (b.bivolt === true) partes.push("bivolt=1");
+  }
+  if (opostos) partes.push("g=o");
+  if (!mono && pt && pt !== "dir") partes.push(`pt=${pt}`);
+  if (tipo && (tipo === "ps" ? !tri : !mono)) partes.push(`t=${tipo}`);
+  if (tipo === "2e" && !mono && polos2 && polos2 % 2 === 0) partes.push(`p2=${polos2}`);
+  return partes.join(";").slice(0, 60);
+}
+
 function bobinagemDe(b) {
   if (!b || typeof b !== "object") return undefined;
   const r = {};
   const fases = inteiro(b.fases, 1, 3);
   if (fases === 1 || fases === 3) r.fases = fases;
+  const tipo = codigo(b.tipoEnrolamento, TIPOS_ENROLAMENTO);
+  if (tipo) r.tipoEnrolamento = tipo;
   const polos = inteiro(b.polos, 2, 48);
   if (polos !== undefined && polos % 2 === 0) r.polos = polos;
   const ranhuras = inteiro(b.ranhuras, 1, 400);
@@ -151,7 +221,8 @@ function bobinagemDe(b) {
   if (espiras.length) r.espiras = espiras;
   const f = fios(b.fios);
   if (f.length) r.fios = f;
-  const ligacao = texto(b.ligacao, 60);
+  // A ligação estruturada (o app e o painel leem); sem ela, o texto como veio (fica só para quem lê).
+  const ligacao = ligacaoDaIA(b, r.fases) || texto(b.ligacao, 60);
   if (ligacao) r.ligacao = ligacao;
   const gpf = inteiro(b.gruposPorFase, 0, 100);
   if (gpf !== undefined) r.gruposPorFase = gpf;

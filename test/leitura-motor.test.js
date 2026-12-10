@@ -9,7 +9,7 @@ import mongoose from "mongoose";
 import { buildApp } from "../src/app.js";
 import { definirFonteCertificados } from "../src/services/firebaseAuth.service.js";
 import { ErroLeituraIA, configDaIA, definirChamadaIA, extrairJson, lerImagemComIA, modelosDaIA, provedorIA, provedoresDaIA } from "../src/services/leituraIA.service.js";
-import { motorDaLeitura } from "../src/utils/leituraMotor.js";
+import { CAMPOS_PARA_IA, ligacaoDaIA, motorDaLeitura } from "../src/utils/leituraMotor.js";
 import User from "../src/models/User.js";
 import Motor from "../src/models/Motor.js";
 import Subscription from "../src/models/Subscription.js";
@@ -121,6 +121,34 @@ test("resposta da IA vira os campos do motor: tira o JSON do texto, ajusta a fas
 
   assert.deepEqual(motorDaLeitura({ naoEMotor: true }), { naoEMotor: true });
   assert.deepEqual(motorDaLeitura({}).motor, {});
+});
+
+test("a IA sabe tudo o que se cadastra: formato, ligação, cabos, ramos, grupos, partidas, duas velocidades, Steinmetz e polo sombreado", () => {
+  for (const termo of ["tipoEnrolamento", "imbc", "fechamento", "pontas", "ramos", "opostos", "partidaTri", "estrela-triângulo", "part winding", "Dahlander", "dois enrolamentos", "polos2", "rede monofásica com capacitor", "polo sombreado", "cabosSaida", "bivolt", "1, 2, 3, 4, 5 ou mais"]) {
+    assert.ok(CAMPOS_PARA_IA.includes(termo), termo);
+  }
+  // Trifásico: vira o mesmo texto de ligação que o app e o painel gravam.
+  const tri = motorDaLeitura({
+    fase: "Trifásico",
+    bobinagem: { fases: 3, polos: 4, ranhuras: 36, tipoEnrolamento: "IMBC", passos: [8, 10, 12], espiras: [30, 28, 26], fios: [{ quantidade: 3, awg: 20 }], fechamento: "D", pontas: 12, ramos: 2, grupos: "opostos", partidaTri: "yd", tipoMotor: "2e", polos2: 8 },
+  });
+  assert.deepEqual(tri.motor.bobinagem, {
+    fases: 3,
+    tipoEnrolamento: "imbc",
+    polos: 4,
+    ranhuras: 36,
+    passos: [8, 10, 12],
+    espiras: [30, 28, 26],
+    fios: [{ quantidade: 3, awg: 20 }],
+    ligacao: "lig=D;ramos=2;pontas=12;g=o;pt=yd;t=2e;p2=8",
+    origem: "manual",
+  });
+  // Monofásico: partida, rede, cabos, bivolt e polo sombreado; o que é do trifásico fica de fora.
+  assert.equal(ligacaoDaIA({ partida: "PSC", rede: "ff", cabosSaida: 4, bivolt: true, tipoMotor: "ps", partidaTri: "yd", fechamento: "Y" }, 1), "partida=psc;rede=ff;saida=4;bivolt=1;t=ps");
+  // Código desconhecido, cabos que não existem e polo sombreado no trifásico não entram.
+  assert.equal(ligacaoDaIA({ fechamento: "X", pontas: 7, partidaTri: "turbo", tipoMotor: "ps", cabosSaida: 3 }, 3), "");
+  // Sem nada estruturado, o texto lido continua como estava.
+  assert.equal(motorDaLeitura({ bobinagem: { fases: 3, ranhuras: 36, ligacao: "YY" } }).motor.bobinagem.ligacao, "YY");
 });
 
 test("provedor da IA: vale o escolhido quando tem chave; senão opencode, Gemini e DeepSeek; a chamada vai para o endereço dele e passa ao próximo quando um recusa", async () => {
