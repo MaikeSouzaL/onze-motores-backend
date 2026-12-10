@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { geometria, ligacaoGrupos, trocarMetal, tresD } from '@/rebobinagem';
-import { codificarExtras, conferirPolos, formDeMotor, formVazio, lerExtras, payloadDeForm, type FormMotor } from '@/lib/motorForm';
+import { CABOS_DOS_GRUPOS, codificarExtras, conferirPolos, formDeMotor, formVazio, lerExtras, modoDosGrupos, payloadDeForm, type FormMotor } from '@/lib/motorForm';
 import { analisarForm, fichaTextoDeForm, ferroDe, motivoSemDesenho } from '@/desenho/ficha';
 import { visaoDoFechamento } from '@/desenho/fechamento';
 
@@ -189,7 +189,7 @@ describe('partida do trifásico, duas velocidades, Steinmetz e polo sombreado', 
     const p = payloadDeForm(f);
     expect(p.bobinagem.ligacao).toBe('lig=D;ramos=4;pontas=12;g=o;pt=sp;t=2e;p2=12');
     expect(p.bobinagem.ligacao.length).toBeLessThanOrEqual(60);
-    expect(p.ligacao).toBe('Triângulo, 12 pontas, paralelo, partida série-paralelo, Dois enrolamentos');
+    expect(p.ligacao).toBe('Triângulo, 12 pontas, grupos em paralelo, partida série-paralelo, Dois enrolamentos');
     const volta = formDeMotor(p);
     expect([volta.partidaTri, volta.especial, volta.polos2]).toEqual(['sp', '2e', '12']);
     expect(lerExtras('pt=xx;t=zz;p2=3')).toEqual({});
@@ -305,5 +305,29 @@ describe('polos contra a rotação da placa (motor Nova de 3535 rpm salvo com 6 
     expect(a.R.grupos[0].bobinas.length).toBe(3);
     expect(conferirPolos('2', '3535', '60')).toBeNull();
     expect(conferirPolos('4', '1730/3500', '60')).toBeNull();
+  });
+});
+
+describe('ligação dos grupos: série (6 cabos) ou paralelo (12 cabos)', () => {
+  it('série grava 6 pontas e "grupos em série"; paralelo grava 12 pontas e "grupos em paralelo"', () => {
+    const s = payloadDeForm({ ...triCompleto(), ...CABOS_DOS_GRUPOS.serie });
+    expect(s.bobinagem.ligacao).toContain('pontas=6');
+    expect(s.ligacao).toContain('grupos em série');
+    const p = payloadDeForm({ ...triCompleto(), ...CABOS_DOS_GRUPOS.paralelo });
+    expect(p.bobinagem.ligacao).toContain('pontas=12');
+    expect(p.ligacao).toContain('grupos em paralelo');
+    expect(modoDosGrupos(formDeMotor(p).pontas, formDeMotor(p).ramos)).toBe('paralelo');
+    const a = analisarForm({ ...triCompleto(), ...CABOS_DOS_GRUPOS.paralelo });
+    if (a.estado !== 'pronto') throw new Error(a.estado);
+    expect(a.R.pontas).toBe(12);
+    expect(a.R.ramos).toBe(2);
+  });
+
+  it('3, 9 ou 6 cabos com ramos em paralelo continuam em "outro"', () => {
+    expect(modoDosGrupos('6', '1')).toBe('serie');
+    expect(modoDosGrupos('12', '2')).toBe('paralelo');
+    expect(modoDosGrupos('6', '2')).toBe('outro');
+    expect(modoDosGrupos('9', '1')).toBe('outro');
+    expect(modoDosGrupos('3', '1')).toBe('outro');
   });
 });

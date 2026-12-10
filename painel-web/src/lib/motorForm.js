@@ -36,6 +36,22 @@ export const PARTIDAS_TRI = ['dir', 'yd', 'sp', 'pw', 'soft', 'inv'];
 export const ESPECIAIS = ['dc', 'dv', '2e', 'st', 'ps'];
 export const PONTAS = ['3', '6', '9', '12'];
 export const RAMOS = ['1', '2', '3', '4'];
+
+/**
+ * Como os grupos de cada fase são ligados (igual ao app, pedido do dono em 10/12/2026): série = 6 cabos na caixa,
+ * paralelo = 12 cabos. Qualquer outra combinação (3 ou 9 cabos, ramos em paralelo com 6 cabos) é "outro" e
+ * continua com as escolhas de pontas e ramos.
+ */
+export function modoDosGrupos(pontas, ramos) {
+  const p = Math.round(numeroDe(pontas)) || 6;
+  const r = Math.round(numeroDe(ramos)) || 1;
+  if (p === 6 && r === 1) return 'serie';
+  if (p === 12 && r <= 2) return 'paralelo';
+  return 'outro';
+}
+
+/** Os cabos e ramos de cada escolha. */
+export const CABOS_DOS_GRUPOS = { serie: { pontas: '6', ramos: '1' }, paralelo: { pontas: '12', ramos: '1' } };
 export const MAX_FOTOS_MOTOR = 6;
 export const MAX_ETIQUETAS = 30;
 export const MAX_LETRAS_ETIQUETA = 40;
@@ -476,7 +492,8 @@ export function payloadDeForm(f, original = null) {
       : [
           f.ligacao === 'Y' ? 'Estrela' : 'Triângulo',
           `${f.pontas} pontas`,
-          numeroDe(f.ramos) > 1 ? 'paralelo' : '',
+          // "grupos em série / em paralelo", como o dono fala (igual ao app); o app antigo lê "paral" como 2 ramos.
+          modoDosGrupos(f.pontas, f.ramos) === 'serie' ? 'grupos em série' : modoDosGrupos(f.pontas, f.ramos) === 'paralelo' || numeroDe(f.ramos) > 1 ? 'grupos em paralelo' : '',
           // A partida e o tipo especial também no texto antigo (igual ao app).
           extrasDeForm(f).xPartidaTri ? `partida ${NOME_CURTO_PARTIDA_TRI[f.partidaTri]}` : '',
           especialDoForm(f) ? NOME_CURTO_ESPECIAL[especialDoForm(f)] : '',

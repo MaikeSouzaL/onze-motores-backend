@@ -29,6 +29,9 @@ import {
   payloadDeForm,
   polosDaRotacao,
   conferirPolos,
+  modoDosGrupos,
+  CABOS_DOS_GRUPOS,
+  type LigacaoGrupos,
   validar,
   type Fio,
   type FormMotor,
@@ -559,7 +562,7 @@ function CartaoLigacao({ f, setF }: { f: FormMotor; setF: SetF }) {
     );
   }
   return (
-    <Bloco titulo="Ligação" sub="Triângulo ou estrela, pontas na caixa, ramos em paralelo, partida e tipo de motor.">
+    <Bloco titulo="Ligação" sub="Triângulo ou estrela, grupos em série ou em paralelo, partida e tipo de motor.">
       <div className="flex flex-wrap gap-x-6 gap-y-4">
         <CampoGrupo rotulo="Ligação">
           <Segmentado<'D' | 'Y'>
@@ -572,12 +575,7 @@ function CartaoLigacao({ f, setF }: { f: FormMotor; setF: SetF }) {
             aoMudar={(ligacao) => setF({ ligacao })}
           />
         </CampoGrupo>
-        <CampoGrupo rotulo="Pontas na caixa">
-          <Segmentado rotulo="Pontas na caixa" opcoes={PONTAS.map((p) => ({ valor: p, texto: p }))} valor={f.pontas} aoMudar={(pontas) => setF({ pontas })} />
-        </CampoGrupo>
-        <CampoGrupo rotulo="Ramos em paralelo">
-          <Segmentado rotulo="Ramos em paralelo" opcoes={RAMOS.map((p) => ({ valor: p, texto: p }))} valor={f.ramos} aoMudar={(ramos) => setF({ ramos })} />
-        </CampoGrupo>
+        <CampoLigacaoGrupos f={f} setF={setF} />
         {f.ramos !== '1' || f.pontas === '9' || f.pontas === '12' ? <CampoDistribuicao f={f} setF={setF} rotulo="Grupos de cada ramo" /> : null}
         <CampoTipoTri f={f} setF={setF} />
       </div>
@@ -586,6 +584,49 @@ function CartaoLigacao({ f, setF }: { f: FormMotor; setF: SetF }) {
 }
 
 /** Trifásico: partida (só as que fecham com os cabos) e tipo de motor (duas velocidades, Steinmetz). Igual ao app. */
+/**
+ * Ligação dos grupos (igual ao app, pedido do dono em 10/12/2026): série são 6 cabos e paralelo são 12.
+ * "Outro" abre as escolhas de antes (3, 6, 9 ou 12 pontas e 1 a 4 ramos), para nenhum motor ficar de fora.
+ */
+function CampoLigacaoGrupos({ f, setF }: { f: FormMotor; setF: SetF }) {
+  const atual = modoDosGrupos(f.pontas, f.ramos);
+  const [outroAberto, setOutroAberto] = React.useState(atual === 'outro');
+  const modo = outroAberto || atual === 'outro' ? 'outro' : atual;
+  return (
+    <>
+      <CampoGrupo rotulo="Ligação dos grupos">
+        <Segmentado<LigacaoGrupos>
+          rotulo="Ligação dos grupos"
+          opcoes={[
+            { valor: 'serie', texto: 'Série' },
+            { valor: 'paralelo', texto: 'Paralelo' },
+            { valor: 'outro', texto: 'Outro' },
+          ]}
+          valor={modo}
+          aoMudar={(m) => {
+            if (m === 'outro') return setOutroAberto(true);
+            setOutroAberto(false);
+            setF(CABOS_DOS_GRUPOS[m]);
+          }}
+        />
+        <p className="m-0 text-[13px] leading-5 text-mudo">
+          {modo === 'serie' ? 'Grupos em série: 6 cabos na caixa.' : modo === 'paralelo' ? 'Grupos em paralelo: 12 cabos na caixa.' : 'Escolha os cabos na caixa e quantos ramos em paralelo.'}
+        </p>
+      </CampoGrupo>
+      {modo === 'outro' ? (
+        <>
+          <CampoGrupo rotulo="Pontas na caixa">
+            <Segmentado rotulo="Pontas na caixa" opcoes={PONTAS.map((p) => ({ valor: p, texto: p }))} valor={f.pontas} aoMudar={(pontas) => setF({ pontas })} />
+          </CampoGrupo>
+          <CampoGrupo rotulo="Ramos em paralelo">
+            <Segmentado rotulo="Ramos em paralelo" opcoes={RAMOS.map((p) => ({ valor: p, texto: p }))} valor={f.ramos} aoMudar={(ramos) => setF({ ramos })} />
+          </CampoGrupo>
+        </>
+      ) : null}
+    </>
+  );
+}
+
 function CampoTipoTri({ f, setF }: { f: FormMotor; setF: SetF }) {
   const partidas = partidasDoForm(f) as PartidaTri[];
   const partida = partidas.includes(f.partidaTri as PartidaTri) ? (f.partidaTri as PartidaTri) : 'dir';
