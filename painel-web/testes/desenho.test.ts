@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { geometria, ligacaoGrupos, trocarMetal, tresD } from '@/rebobinagem';
-import { codificarExtras, formDeMotor, formVazio, lerExtras, payloadDeForm, type FormMotor } from '@/lib/motorForm';
+import { codificarExtras, conferirPolos, formDeMotor, formVazio, lerExtras, payloadDeForm, type FormMotor } from '@/lib/motorForm';
 import { analisarForm, fichaTextoDeForm, ferroDe, motivoSemDesenho } from '@/desenho/ficha';
 import { visaoDoFechamento } from '@/desenho/fechamento';
 
@@ -268,5 +268,42 @@ describe('fio de alumínio (motor do vídeo do dono: Nova 7,5 cv, 3 fios 20 em a
 
   it('3 fios 20 de alumínio viram 3 fios 22 de cobre', () => {
     expect(trocarMetal(20, 3, 'aluminio', 'cobre')?.opcoes[0]).toMatchObject({ fios: 3, awg: 22 });
+  });
+});
+
+describe('polos contra a rotação da placa (motor Nova de 3535 rpm salvo com 6 polos)', () => {
+  const nova = (polos: string, camada: FormMotor['camada']): FormMotor =>
+    ({
+      ...triCompleto(),
+      marca: 'Nova',
+      rotacao: '3535',
+      polos,
+      ranhuras: '36',
+      diametro: '100',
+      pacote: '150',
+      camada,
+      passosTri: ['18', '16', '14'],
+      espirasTri: '26',
+      espirasTriLista: ['26', '26', '26'],
+      fioTri: { k: '3', awg: '20' },
+    }) as FormMotor;
+
+  it('com 6 polos: o primeiro aviso da prévia diz que são 2 polos, e o cadastro oferece trocar', () => {
+    const a = analisarForm(nova('6', 'imb'));
+    if (a.estado !== 'pronto') throw new Error(a.estado);
+    expect(a.R.avisos[0].codigo).toBe('polos_contra_rotacao');
+    expect(a.R.avisos[0].texto).toContain('Troque os polos para 2');
+    expect(a.R.grupos.filter((g) => g.fase === 0).length).toBe(6);
+    expect(conferirPolos('6', '3535', '60')?.certos).toBe(2);
+  });
+
+  it('com 2 polos: 2 grupos de 3 bobinas por fase, passos 18, 16 e 14, sem aviso de polos', () => {
+    const a = analisarForm(nova('2', 'auto'));
+    if (a.estado !== 'pronto') throw new Error(a.estado);
+    expect(a.R.avisos.some((x) => x.codigo === 'polos_contra_rotacao')).toBe(false);
+    expect(a.R.grupos.filter((g) => g.fase === 0).length).toBe(2);
+    expect(a.R.grupos[0].bobinas.length).toBe(3);
+    expect(conferirPolos('2', '3535', '60')).toBeNull();
+    expect(conferirPolos('4', '1730/3500', '60')).toBeNull();
   });
 });

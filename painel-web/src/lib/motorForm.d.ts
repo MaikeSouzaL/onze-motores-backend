@@ -77,6 +77,7 @@ export declare function semUnidadeNoFim(x: unknown, unidade: string): string;
 export declare function rotacaoParaCampo(x: unknown): string;
 export declare function potenciaEmCv(t: unknown): number;
 export declare function polosDaRotacao(rotacao: unknown, frequencia: unknown): number;
+export declare function conferirPolos(polos: unknown, rotacao: unknown, frequencia: unknown, especial?: string | null): { certos: number; rpm: number; texto: string } | null;
 export declare function limparEtiquetas(lista: unknown[]): string[];
 export declare function codificarExtras(e: Record<string, unknown>): string;
 export declare function lerExtras(s: unknown): Record<string, any>;

@@ -28,6 +28,7 @@ import {
   partidasDoForm,
   payloadDeForm,
   polosDaRotacao,
+  conferirPolos,
   validar,
   type Fio,
   type FormMotor,
@@ -362,6 +363,8 @@ function CartaoPlaca({ f, e, setF, travado }: { f: FormMotor; e: Record<string, 
 
 function CartaoNucleo({ f, e, setF }: { f: FormMotor; e: Record<string, string>; setF: SetF }) {
   const sugerido = f.rotacao && !f.polos ? polosDaRotacao(f.rotacao, f.frequencia) : 0;
+  // Polos marcados que não batem com a rotação da placa (3535 rpm com 6 polos): o desenho sairia com outros grupos.
+  const contra = conferirPolos(f.polos, f.rotacao, f.frequencia, f.especial);
   const polos = POLOS.map(String);
   if (f.polos && !polos.includes(f.polos)) polos.push(f.polos);
   const decimal = (k: 'diametro' | 'pacote' | 'sb' | 'st' | 'sh', rotulo: string) => (
@@ -387,6 +390,14 @@ function CartaoNucleo({ f, e, setF }: { f: FormMotor; e: Record<string, string>;
             <p className="m-0 text-[13px] leading-5 text-erro" role="alert">
               {e.polos}
             </p>
+          ) : null}
+          {contra ? (
+            <Aviso tipo="alerta">
+              {contra.texto}{' '}
+              <Botao tipo="texto" tamanho="pequeno" onClick={() => setF({ polos: String(contra.certos) })}>
+                Usar {contra.certos} polos
+              </Botao>
+            </Aviso>
           ) : null}
         </div>
         <Linha>

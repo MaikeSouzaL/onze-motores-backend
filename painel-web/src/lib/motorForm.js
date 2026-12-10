@@ -113,6 +113,29 @@ export function polosDaRotacao(rotacao, frequencia) {
   return rpm > 0 ? Math.max(2, 2 * Math.floor((60 * f) / rpm)) : 0;
 }
 
+/**
+ * Os polos do cadastro contra a rotação da placa (igual ao app, pedido do dono em 10/12/2026: o motor Nova de 3535 rpm
+ * foi salvo com 6 polos e o desenho saiu com 6 grupos de 1 bobina por fase). Devolve os polos certos e o aviso, ou null
+ * quando batem, quando falta a rotação ou quando o motor tem duas velocidades. Sem frequência, aceita 60 e 50 Hz.
+ */
+export function conferirPolos(polos, rotacao, frequencia, especial) {
+  const p = Math.round(numeroDe(polos));
+  if (!(p >= 2)) return null;
+  if (especial && ['dc', 'dv', '2e'].includes(especial)) return null;
+  if (/\d\s*\/\s*\d/.test(String(rotacao ?? ''))) return null;
+  const rpm = Math.round(numeroDe(rotacao));
+  if (!(rpm > 0)) return null;
+  const freqs = numeroDe(frequencia) > 0 ? [numeroDe(frequencia)] : [60, 50];
+  const possiveis = freqs.map((f) => polosDaRotacao(rpm, f));
+  if (possiveis.includes(p)) return null;
+  const certos = possiveis[0];
+  return {
+    certos,
+    rpm,
+    texto: `Pela rotação da placa (${rpm} rpm), o motor tem ${certos} polos, mas o cadastro está com ${p}. Com os polos errados os passos não cabem e o desenho sai com outros grupos. Troque os polos para ${certos}.`,
+  };
+}
+
 export function limparEtiquetas(lista) {
   const vistas = new Set();
   const saida = [];

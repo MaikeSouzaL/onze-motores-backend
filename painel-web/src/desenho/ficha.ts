@@ -18,7 +18,7 @@ import {
   type Suposicao,
   type TipoLigacaoEspecial,
 } from '@/rebobinagem';
-import { espirasVariam, extrasDeForm, linhasTri, numeroDe, potenciaEmCv, type FormMotor } from '@/lib/motorForm';
+import { conferirPolos, espirasVariam, extrasDeForm, linhasTri, numeroDe, potenciaEmCv, type FormMotor } from '@/lib/motorForm';
 
 /** Primeiro número de cada grupo separado por barra ("220/380" → [220, 380]). */
 function primeiroDeCadaGrupo(v: string): number[] {
@@ -123,10 +123,13 @@ export function analisarForm(f: FormMotor): AnaliseForm {
     const faltas = conferirFaltas(F);
     if (faltas.length) return { estado: 'faltam', faltas, erro: null };
     const R = calcularFicha(F);
+    // Polos que não batem com a rotação da placa: é o primeiro aviso da prévia (igual ao app).
+    const polos = conferirPolos(f.polos, f.rotacao, f.frequencia, especial);
     if (R.ok === false) {
       if (CODIGOS_DE_FALTA.includes(R.codigo)) return { estado: 'faltam', faltas: [], erro: R.erro };
-      return { estado: 'inconsistente', erro: R.erro };
+      return { estado: 'inconsistente', erro: polos ? `${R.erro} ${polos.texto}` : R.erro };
     }
+    if (polos) R.avisos.unshift({ codigo: 'polos_contra_rotacao', texto: polos.texto });
     return { estado: 'pronto', R, F };
   } catch {
     return { estado: 'inconsistente', erro: NAO_FECHA };
