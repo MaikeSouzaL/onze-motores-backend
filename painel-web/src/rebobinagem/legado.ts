@@ -312,6 +312,8 @@ export function lerMotorSalvo(m: MotorSalvo): LeituraMotor {
     xI: corrente > 0 ? String(corrente) : '',
     xD: D > 0 ? String(D) : '',
     xL: L > 0 ? String(L) : '',
+    // "3x20 alumínio" no texto antigo do fio: motor enrolado em alumínio.
+    ...(/alum/i.test(String(m.bitolaFio ?? '')) ? { xAl: '1' } : {}),
   };
   const passosTxt = (spans: number[]): string => spans.map((s) => '1:' + (s + 1)).join(', ');
   if (tipo === 'mono') {

@@ -148,6 +148,8 @@ export interface EnrolamentoDesenho {
   especial?: TipoLigacaoEspecial;
   /** Dois enrolamentos: os polos da outra velocidade. */
   polos2?: number;
+  /** Fio de alumínio no lugar do cobre. */
+  aluminio?: boolean;
   bivolt: boolean;
   partida?: Partida;
   pontas: number;

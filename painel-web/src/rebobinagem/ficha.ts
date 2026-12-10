@@ -3,7 +3,7 @@
  * monta o enrolamento, confere e devolve tudo o que os desenhos precisam.
  * Porte de `calcFicha` (HTML:1010-1071) e `calcConv` (HTML:1074-1079).
  */
-import { AWG_MAX, AWG_MIN, awgMaisProximo, diametroIsolado, escolherFio, fioAwg, rendimentoFp, ranhuraUtil } from './awg';
+import { AWG_MAX, AWG_MIN, RESISTIVIDADE, awgMaisProximo, diametroIsolado, escolherFio, fioAwg, rendimentoFp, ranhuraUtil } from './awg';
 import { conferirIrregular, fatorEnrolamento, layoutMonoSpans, layoutTri, ramosEquilibrados } from './enrolamento';
 import {
   Aviso,
@@ -76,6 +76,8 @@ export interface FichaEntrada {
   especial?: TipoLigacaoEspecial;
   /** Dois enrolamentos: os polos da outra velocidade. */
   polos2?: number;
+  /** Fio de alumínio (no lugar do cobre): conduz menos, a corrente pelo fio e a densidade usual caem para 61 %. */
+  aluminio?: boolean;
   awgTri: number;
   fiosTri: number;
   camada: CamadaFicha;
@@ -345,6 +347,8 @@ export function calcularFicha(F: FichaEntrada): ResultadoFicha | ErroCalculo {
   const fioAux = mono ? mk(F.awgAux, F.fiosAux) : undefined;
 
   const k3 = mono ? 1 : Math.sqrt(3);
+  // O alumínio conduz 61 % do que o cobre conduz: com o mesmo fio, aguenta 61 % da corrente.
+  const kAl = F.aluminio ? RESISTIVIDADE.cobre / RESISTIVIDADE.aluminio : 1;
   const paraLinha = (x: number): number => (mono ? x : lig === 'D' ? x * Math.sqrt(3) : x);
   const paraFase = (x: number): number => (mono ? x : lig === 'D' ? x / Math.sqrt(3) : x);
   const estimar = (I: number): number => {
@@ -369,15 +373,22 @@ export function calcularFicha(F: FichaEntrada): ResultadoFicha | ErroCalculo {
     IL = (kW * 1000) / (k3 * F.tensao * e.eta * e.pf);
     base = 'potencia';
   } else {
-    IL = paraLinha(5.5 * fio.area * a);
+    IL = paraLinha(5.5 * kAl * fio.area * a);
     kW = estimar(IL);
     base = 'fio';
   }
   const If = paraFase(IL);
   const Ip = If / a;
   const J = Ip / fio.area;
-  if (base !== 'fio' && J > 7.5) {
-    av('densidade_alta', 'Com essa corrente o fio anotado trabalha a ' + nf(J, 1) + ' A/mm², acima do usual (4 a 7). Confira a bitola, o número de fios em mão e a potência.');
+  if (base !== 'fio' && J > 7.5 * kAl) {
+    av(
+      'densidade_alta',
+      'Com essa corrente o fio anotado trabalha a ' +
+        nf(J, 1) +
+        ' A/mm², acima do usual (' +
+        (F.aluminio ? '2,5 a 4,5 no alumínio' : '4 a 7') +
+        '). Confira a bitola, o número de fios em mão e a potência.',
+    );
   }
   if (Bg != null && (Bg > 1.0 || Bg < 0.35)) {
     av('inducao_fora', 'A indução no entreferro deu ' + nf(Bg, 2) + ' T, fora do usual (0,5 a 0,9 T). Confira espiras, ligação, diâmetro e pacote.');
@@ -438,6 +449,7 @@ export function calcularFicha(F: FichaEntrada): ResultadoFicha | ErroCalculo {
     ...(!mono && F.partidaTri && F.partidaTri !== 'dir' ? { partidaTri: F.partidaTri } : {}),
     ...(F.especial ? { especial: F.especial } : {}),
     ...(F.especial === '2e' && F.polos2 ? { polos2: F.polos2 } : {}),
+    ...(F.aluminio ? { aluminio: true } : {}),
     pontas,
     p9d,
     rede: F.rede,

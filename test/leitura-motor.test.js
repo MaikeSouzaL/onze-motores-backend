@@ -151,6 +151,21 @@ test("a IA sabe tudo o que se cadastra: formato, ligação, cabos, ramos, grupos
   assert.equal(motorDaLeitura({ bobinagem: { fases: 3, ranhuras: 36, ligacao: "YY" } }).motor.bobinagem.ligacao, "YY");
 });
 
+test("fio de alumínio: a IA sabe e grava al=1 (motor do vídeo do dono: Nova 7,5 cv, 3x20 alumínio, série 12 cabos)", () => {
+  assert.ok(CAMPOS_PARA_IA.includes("alumínio"));
+  assert.ok(CAMPOS_PARA_IA.includes('"aluminio"'));
+  const r = motorDaLeitura({
+    marca: "Nova",
+    fase: "Trifásico",
+    bitolaFio: "3x20 AWG alumínio",
+    bobinagem: { fases: 3, polos: 2, ranhuras: 36, tipoEnrolamento: "polos", passos: [14, 16, 18], espiras: [25, 27, 26], fios: [{ quantidade: 3, awg: 20 }], fechamento: "D", pontas: 12, aluminio: true },
+  });
+  assert.equal(r.motor.bobinagem.ligacao, "lig=D;pontas=12;al=1");
+  assert.equal(r.motor.bitolaFio, "3x20 AWG alumínio");
+  // Cobre (ou sem dizer) não grava nada a mais; "aluminio" que não é true não vale.
+  assert.equal(ligacaoDaIA({ fechamento: "Y", aluminio: "talvez" }, 3), "lig=Y");
+});
+
 test("provedor da IA: vale o escolhido quando tem chave; senão opencode, Gemini e DeepSeek; a chamada vai para o endereço dele e passa ao próximo quando um recusa", async () => {
   const guardar = [
     "IA_PROVEDOR",

@@ -143,6 +143,8 @@ export function codificarExtras(e) {
   if (e.pt && e.pt !== 'dir') partes.push(`pt=${e.pt}`);
   if (e.t) partes.push(`t=${e.t}`);
   if (e.t === '2e' && e.p2) partes.push(`p2=${e.p2}`);
+  // Fio de alumínio (sem: cobre).
+  if (e.al) partes.push('al=1');
   return partes.join(';').slice(0, 60);
 }
 
@@ -163,6 +165,7 @@ export function lerExtras(s) {
     else if (k === 'pt' && PARTIDAS_TRI.includes(v)) out.pt = v;
     else if (k === 't' && ESPECIAIS.includes(v)) out.t = v;
     else if (k === 'p2' && n >= 2 && n % 2 === 0) out.p2 = n;
+    else if (k === 'al') out.al = v === '1';
   }
   return out;
 }
@@ -205,6 +208,7 @@ export function formVazio() {
     partidaTri: 'dir',
     especial: '',
     polos2: '',
+    aluminio: false,
     ligacaoMono: '',
     observacoes: '',
     video: '',
@@ -259,6 +263,8 @@ export function formDeMotor(m) {
     pdfUrl: m.pdfMotorUrl || null,
     pdfNome: m.pdfMotorName || null,
     pdfId: m.pdfMotorId || null,
+    // "3x20 alumínio" no texto antigo do fio também marca o alumínio (igual ao app).
+    aluminio: /alum/i.test(String(m.bitolaFio ?? '')),
   });
   if (!b) {
     f.fase = /^\s*(1|mono)/i.test(String(m.fase ?? '')) ? 'mono' : 'tri';
@@ -270,6 +276,7 @@ export function formDeMotor(m) {
   f.distribuicao = ex.dist === 'opostos' ? 'opostos' : 'vizinhos';
   f.especial = ex.t ?? '';
   f.polos2 = ex.p2 ? String(ex.p2) : '';
+  if (ex.al) f.aluminio = true;
   f.partidaTri = !mono && ex.pt ? ex.pt : 'dir';
   f.polos = textoNum(b.polos);
   f.ranhuras = textoNum(b.ranhuras ?? (numeroDe(m.canal) || ''));
@@ -373,6 +380,7 @@ export function bobinagemDeForm(f, original) {
       bivolt: f.bivolt,
       dist: f.bivolt ? f.distribuicao : 'vizinhos',
       t: especialDoForm(f),
+      al: f.aluminio,
     });
     b.auxiliar = {
       passos: a.length ? inteiros(a.map((x) => x.x)) : undefined,
@@ -396,6 +404,7 @@ export function bobinagemDeForm(f, original) {
       pt: extrasDeForm(f).xPartidaTri || undefined,
       t: especialDoForm(f),
       p2: polos2DoForm(f),
+      al: f.aluminio,
     });
   }
   // Grupos e bobinas por grupo vêm do cálculo do app: só continuam valendo se o núcleo e os passos não mudaram.
@@ -437,7 +446,8 @@ export function payloadDeForm(f, original = null) {
             .map((l) => l.e)
             .join('-')
         : f.espirasTri.trim(),
-    bitolaFio: mono ? fioTexto(f.fioPrincipal) : fioTexto(f.fioTri),
+    // O texto antigo leva "alumínio" no fim (o app antigo e o PDF leem só este campo).
+    bitolaFio: [mono ? fioTexto(f.fioPrincipal) : fioTexto(f.fioTri), f.aluminio ? 'alumínio' : ''].filter(Boolean).join(' '),
     ligacao: mono
       ? f.ligacaoMono.trim().slice(0, 120)
       : [
@@ -520,11 +530,11 @@ export function polos2DoForm(f) {
   return n >= 2 && n <= 48 && n % 2 === 0 ? n : undefined;
 }
 
-/** Os campos da ficha em texto da partida do trifásico e do tipo especial. */
+/** Os campos da ficha em texto da partida do trifásico, do tipo especial e do fio de alumínio. */
 export function extrasDeForm(f) {
   const pt = f.fase !== 'mono' && f.partidaTri && f.partidaTri !== 'dir' && partidasDoForm(f).includes(f.partidaTri) ? f.partidaTri : '';
   const p2 = polos2DoForm(f);
-  return { xPartidaTri: pt, xEspecial: especialDoForm(f) ?? '', xPolos2: p2 ? String(p2) : '' };
+  return { xPartidaTri: pt, xEspecial: especialDoForm(f) ?? '', xPolos2: p2 ? String(p2) : '', xAl: f.aluminio ? '1' : '' };
 }
 
 /** Linhas de passo do trifásico que valem (passo 2 ou mais), cada uma com as suas espiras (vazia: as da primeira). */

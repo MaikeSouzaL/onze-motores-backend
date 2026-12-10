@@ -43,6 +43,8 @@ export type FormMotor = {
   especial: string;
   /** Dois enrolamentos: polos da outra velocidade. */
   polos2: string;
+  /** Fio de alumínio no lugar do cobre. */
+  aluminio: boolean;
   /** Grupos de cada ramo em paralelo ou de cada metade do bivolt: vizinhos ou opostos (de frente). */
   distribuicao: 'vizinhos' | 'opostos';
   ligacaoMono: string;
@@ -94,4 +96,4 @@ export declare const ESPECIAIS: string[];
 export declare function partidasDoForm(f: Pick<FormMotor, 'pontas'>): string[];
 export declare function especialDoForm(f: Pick<FormMotor, 'fase' | 'especial'>): string | undefined;
 export declare function polos2DoForm(f: Pick<FormMotor, 'fase' | 'especial' | 'polos2'>): number | undefined;
-export declare function extrasDeForm(f: FormMotor): { xPartidaTri: string; xEspecial: string; xPolos2: string };
+export declare function extrasDeForm(f: FormMotor): { xPartidaTri: string; xEspecial: string; xPolos2: string; xAl: string };

@@ -34,7 +34,7 @@ import {
   type LinhaPasso,
 } from '@/lib/motorForm';
 import { cn } from '@/lib/cn';
-import { geometria, type PartidaTri, type TipoLigacaoEspecial } from '@/rebobinagem';
+import { geometria, trocarMetal, type PartidaTri, type TipoLigacaoEspecial } from '@/rebobinagem';
 import { useMudancasNaoSalvas, useRoteador } from '@/roteador';
 import { usePainel } from '@/contexto';
 import { Botao } from '@/components/ui/botao';
@@ -256,6 +256,24 @@ function CamposDeFio({ fio, prefixo, aoMudar }: { fio: Fio; prefixo: string; aoM
   );
 }
 
+/** O fio do motor é de alumínio: mostra o de cobre que o substitui com as mesmas espiras (igual ao app). */
+function ChaveAluminio({ f, setF }: { f: FormMotor; setF: SetF }) {
+  const fio = f.fase === 'mono' ? f.fioPrincipal : f.fioTri;
+  const awg = Math.round(Number(String(fio.awg).replace(',', '.')) || 0);
+  const k = Math.max(1, Math.round(Number(String(fio.k).replace(',', '.')) || 1));
+  const o = f.aluminio && awg > 0 ? trocarMetal(awg, k, 'aluminio', 'cobre')?.opcoes[0] : undefined;
+  const texto = !f.aluminio
+    ? 'Ligue quando o motor estiver enrolado em alumínio.'
+    : o
+      ? `Para refazer em cobre com as mesmas espiras: ${o.fios} × ${o.awg} AWG.`
+      : 'Preencha a bitola para ver o fio de cobre que o substitui.';
+  return (
+    <div className="-mx-5 border-y border-borda">
+      <LinhaInterruptor id="aluminio" titulo="Fio de alumínio" texto={texto} ligado={f.aluminio} aoMudar={(aluminio) => setF({ aluminio })} />
+    </div>
+  );
+}
+
 /* ---------- cartões ---------- */
 
 function CartaoPlaca({ f, e, setF, travado }: { f: FormMotor; e: Record<string, string>; setF: SetF; travado: boolean }) {
@@ -406,6 +424,7 @@ function CartaoEnrolamento({ f, e, setF }: { f: FormMotor; e: Record<string, str
           <LinhasDePasso itens={f.principal} comEspiras erros={e} prefixo="principal" aoMudar={(principal) => setF({ principal })} />
           <RotuloGrupo>Fio do principal</RotuloGrupo>
           <CamposDeFio fio={f.fioPrincipal} prefixo="fio-principal" aoMudar={(fioPrincipal) => setF({ fioPrincipal })} />
+          <ChaveAluminio f={f} setF={setF} />
           {f.especial !== 'ps' ? (
             <>
               <Divisor />
@@ -437,6 +456,7 @@ function CartaoEnrolamento({ f, e, setF }: { f: FormMotor; e: Record<string, str
         <p className="text-[13px] leading-5 text-mudo">Bobinas com as mesmas espiras: preencha só as espiras da primeira.</p>
         <RotuloGrupo>Fio</RotuloGrupo>
         <CamposDeFio fio={f.fioTri} prefixo="fio-tri" aoMudar={(fioTri) => setF({ fioTri })} />
+        <ChaveAluminio f={f} setF={setF} />
       </div>
     </Bloco>
   );

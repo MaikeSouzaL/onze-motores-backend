@@ -235,3 +235,57 @@ export function buscarAwgPorDiametro(d: number): LinhaTabelaFio {
   }
   return b;
 }
+
+/* ---------- alumínio ↔ cobre ---------- */
+
+export type Metal = 'cobre' | 'aluminio';
+
+/** Resistividade a 20 °C, Ω·mm²/m: cobre recozido (IACS) e alumínio de fio de enrolamento. */
+export const RESISTIVIDADE: Record<Metal, number> = { cobre: 0.01724, aluminio: 0.02826 };
+
+export interface OpcaoMetal {
+  fios: number;
+  awg: number;
+  /** Seção somada dos fios, mm². */
+  area: number;
+  /** Contra a seção que precisa (0,03 = 3 % a mais). */
+  dif: number;
+}
+
+export interface TrocaMetal {
+  de: Metal;
+  para: Metal;
+  /** Seção que está no motor (todos os fios da mão), mm². */
+  areaAtual: number;
+  /** Seção do outro metal com a mesma resistência (mesmas espiras, mesmo comprimento), mm². */
+  areaNova: number;
+  /** areaNova / areaAtual: 0,61 do alumínio para o cobre, 1,64 do cobre para o alumínio. */
+  fator: number;
+  /** Primeiro com os mesmos fios na mão; depois outras juntas de 1 a 4 fios que ficam de 10 % abaixo a 20 % acima. */
+  opcoes: OpcaoMetal[];
+}
+
+/**
+ * Trocar o metal do fio (pedido do dono em 10/12/2026: motor enrolado em alumínio que vai ser refeito em cobre).
+ * Com as mesmas espiras o motor fica igual se a resistência do enrolamento ficar a mesma: a seção muda na razão das
+ * resistividades. Do alumínio para o cobre a seção cai para 61 % (uns 2 números AWG acima, fio mais fino: alumínio
+ * 19 → cobre 21); do cobre para o alumínio sobe 64 % (uns 2 números abaixo, fio mais grosso).
+ */
+export function trocarMetal(awg: number, fios: number, de: Metal, para: Metal): TrocaMetal | null {
+  if (!fioAwg(awg) || !Number.isInteger(fios) || fios < 1 || fios > 12 || de === para) return null;
+  const fator = RESISTIVIDADE[para] / RESISTIVIDADE[de];
+  const areaAtual = fios * areaAwg(awg);
+  const areaNova = areaAtual * fator;
+  const com = (k: number): OpcaoMetal => {
+    let w = TABELA_AWG[0];
+    for (const x of TABELA_AWG) if (Math.abs(k * x.area - areaNova) < Math.abs(k * w.area - areaNova)) w = x;
+    return { fios: k, awg: w.awg, area: k * w.area, dif: (k * w.area) / areaNova - 1 };
+  };
+  const mesma = com(fios);
+  const outras = [1, 2, 3, 4]
+    .filter((k) => k !== fios)
+    .map(com)
+    .filter((o) => o.dif >= -0.1 && o.dif <= 0.2)
+    .sort((a, b) => Math.abs(a.dif) - Math.abs(b.dif));
+  return { de, para, areaAtual, areaNova, fator, opcoes: [mesma, ...outras].slice(0, 4) };
+}

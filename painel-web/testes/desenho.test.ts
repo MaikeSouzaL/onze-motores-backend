@@ -3,7 +3,7 @@
  * Sem navegador: confere a análise (pronto / faltam / sem desenho) e que cada vista sai com traços.
  */
 import { describe, expect, it } from 'vitest';
-import { geometria, ligacaoGrupos, tresD } from '@/rebobinagem';
+import { geometria, ligacaoGrupos, trocarMetal, tresD } from '@/rebobinagem';
 import { codificarExtras, formDeMotor, formVazio, lerExtras, payloadDeForm, type FormMotor } from '@/lib/motorForm';
 import { analisarForm, fichaTextoDeForm, ferroDe, motivoSemDesenho } from '@/desenho/ficha';
 import { visaoDoFechamento } from '@/desenho/fechamento';
@@ -220,5 +220,53 @@ describe('partida do trifásico, duas velocidades, Steinmetz e polo sombreado', 
     const s = analisarForm({ ...monoCompleto(), especial: 'ps' });
     expect(s.estado).toBe('sem-desenho');
     expect(geometria.duasVelocidades('dc')?.passos[1].unir).toBe('1U, 1V e 1W juntos');
+  });
+});
+
+describe('fio de alumínio (motor do vídeo do dono: Nova 7,5 cv, 3 fios 20 em alumínio)', () => {
+  const nova = (): FormMotor =>
+    ({
+      ...triCompleto(),
+      marca: 'Nova',
+      modelo: 'L112M',
+      potencia: '7,5',
+      voltagem: '220/380/440',
+      amperagem: '18,6/10,7/9,3',
+      rotacao: '3535',
+      polos: '2',
+      ranhuras: '36',
+      diametro: '100',
+      pacote: '150',
+      passosTri: ['14', '16', '18'],
+      espirasTri: '25',
+      espirasTriLista: ['25', '27', '26'],
+      fioTri: { k: '3', awg: '20' },
+      pontas: '12',
+      ramos: '2',
+      aluminio: true,
+    }) as FormMotor;
+
+  it('grava "al=1" e "alumínio" no texto do fio, e volta ligado', () => {
+    const p = payloadDeForm(nova());
+    expect(p.bobinagem.ligacao).toContain('al=1');
+    expect(p.bitolaFio).toBe('3×20 AWG alumínio');
+    expect(formDeMotor(p).aluminio).toBe(true);
+    // Cobre não grava nada a mais.
+    const c = payloadDeForm({ ...nova(), aluminio: false });
+    expect(c.bobinagem.ligacao).not.toContain('al=');
+    expect(formDeMotor(c).aluminio).toBe(false);
+  });
+
+  it('motor antigo anotado "3x20 alumínio" abre com a chave ligada, e a prévia sabe que é alumínio', () => {
+    expect(formDeMotor({ fase: '3', bitolaFio: '3x20 alumínio' }).aluminio).toBe(true);
+    const a = analisarForm(nova());
+    if (a.estado !== 'pronto') throw new Error(a.estado);
+    expect(a.R.aluminio).toBe(true);
+    expect(a.R.tipo).toBe('polos');
+    expect(a.R.grupos.length).toBe(6);
+  });
+
+  it('3 fios 20 de alumínio viram 3 fios 22 de cobre', () => {
+    expect(trocarMetal(20, 3, 'aluminio', 'cobre')?.opcoes[0]).toMatchObject({ fios: 3, awg: 22 });
   });
 });

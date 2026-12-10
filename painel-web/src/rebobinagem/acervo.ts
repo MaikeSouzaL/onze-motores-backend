@@ -248,6 +248,8 @@ export interface FichaTexto {
   xEspecial?: string;
   /** Dois enrolamentos: polos da outra velocidade. */
   xPolos2?: string;
+  /** '1': fio de alumínio. */
+  xAl?: string;
 }
 
 /** Passos em texto → spans: remove "1:", ignora ≤ 1 e subtrai 1 (HTML:2142). */
@@ -321,6 +323,7 @@ export function fichaTextoParaEntrada(o: FichaTexto): FichaEntrada {
     ...(o.xtipo === 'tri' && ['yd', 'sp', 'pw', 'soft', 'inv'].includes(String(o.xPartidaTri)) ? { partidaTri: o.xPartidaTri as PartidaTri } : {}),
     ...(['dc', 'dv', '2e', 'st', 'ps'].includes(String(o.xEspecial)) ? { especial: o.xEspecial as TipoLigacaoEspecial } : {}),
     ...(o.xEspecial === '2e' && +(o.xPolos2 || 0) >= 2 ? { polos2: Math.round(+(o.xPolos2 as string)) } : {}),
+    ...(o.xAl === '1' ? { aluminio: true } : {}),
   };
 }
 

@@ -23,6 +23,7 @@ export const CAMPOS_PARA_IA = `Campos de texto (como está escrito, com a unidad
 - "passe": passo das bobinas, ex.: "1-8-10" ou "1:8 1:10".
 - "espiras": espiras por bobina, ex.: "40" ou "30-40-50".
 - "bitolaFio": fio, ex.: "2x19 AWG" ou "1x0,80 mm". A bobina pode ter 1, 2, 3, 4, 5 ou mais fios juntos na mão: "3 fios 20" é "3x20 AWG".
+  Fio de alumínio (escrito "alumínio", "alum." ou "Al"): termine com " alumínio", ex.: "3x20 AWG alumínio".
 - "ligacao": como está escrito, ex.: "Estrela", "Triângulo", "Série", "Paralelo", "YY", "12 pontas", "estrela-triângulo", "Dahlander".
 - "possuiAuxiliar": true quando há bobina auxiliar (de partida).
 - "auxiliar": { "passe", "espiras", "fio", "capacitor" } da bobina auxiliar.
@@ -35,6 +36,7 @@ Se der para entender, preencha também "bobinagem" só com números e códigos:
   "passos": [o x de cada passo 1:x, um por bobina do grupo],
   "espiras": [espiras de cada bobina, na mesma ordem dos passos; quando todas são iguais, um número só],
   "fios": [{ "quantidade": fios juntos na mão (1, 2, 3, 4, 5 ou mais), "awg": número } ou { "quantidade": n, "mm": diâmetro }],
+  "aluminio": true quando o fio é de alumínio (sem isso, cobre),
   "ligacao": texto, "gruposPorFase": número, "bobinasPorGrupo": número,
   "auxiliar": { "passos": [...], "espiras": [...], "fios": [...], "capacitor": texto },
   Trifásico:
@@ -168,7 +170,7 @@ function codigo(v, lista) {
 
 /**
  * A ligação que a IA leu no formato que o app e o painel gravam em `bobinagem.ligacao` ("lig=D;ramos=2;pontas=12;
- * g=o;pt=yd;t=2e;p2=8", no máximo 60 letras; o mesmo `codificarExtras` do app). Sem nada estruturado: vazio.
+ * g=o;pt=yd;t=2e;p2=8;al=1", no máximo 60 letras; o mesmo `codificarExtras` do app). Sem nada estruturado: vazio.
  */
 export function ligacaoDaIA(b, fases) {
   const partes = [];
@@ -200,6 +202,7 @@ export function ligacaoDaIA(b, fases) {
   if (!mono && pt && pt !== "dir") partes.push(`pt=${pt}`);
   if (tipo && (tipo === "ps" ? !tri : !mono)) partes.push(`t=${tipo}`);
   if (tipo === "2e" && !mono && polos2 && polos2 % 2 === 0) partes.push(`p2=${polos2}`);
+  if (b.aluminio === true) partes.push("al=1");
   return partes.join(";").slice(0, 60);
 }
 
