@@ -1,0 +1,321 @@
+/**
+ * Garimpo de motores no YouTube (16/12/2026). Pedido do dono: "no YouTube existem vários tipos de motores que pessoas
+ * catalogam; o servidor procura, extrai e cadastra também".
+ *
+ * Do jeito que as regras do YouTube permitem: os vídeos são achados pela API oficial (YouTube Data API v3) e a IA do
+ * Google assiste pelo link, vendo as imagens, ouvindo a fala e lendo a tela. O servidor não baixa vídeo de ninguém.
+ * Cada motor lido vai para a fila "conferir" do painel; só depois do OK do admin vira ficha do acervo, com o nome do
+ * canal e o link do vídeo (o crédito fica com quem gravou).
+ *
+ * Aqui ficam as partes sem rede: as buscas, a nota do vídeo, a duração e a conversão do motor lido para a ficha do
+ * acervo (formato curto, o mesmo do arquivo do acervo).
+ */
+import crypto from 'node:crypto';
+import * as calc from '../ia/rebobinagem.gerado.js';
+import { normalizarTexto } from './seguranca.js';
+
+/* ---------- o que procurar ---------- */
+
+const POTENCIAS = ['1/4', '1/3', '1/2', '3/4', '1', '1,5', '2', '3', '4', '5', '7,5', '10', '15', '20'];
+const MARCAS = ['WEG', 'Eberle', 'Kohlbach', 'Voges', 'Arno', 'Nova', 'Dancor', 'Schneider', 'Thebe', 'Jacuzzi', 'Siemens', 'Búfalo', 'Branco', 'Toyama', 'Tramontina', 'BGM', 'Somar', 'Motomil'];
+const NUCLEOS = [
+  [2, 24],
+  [4, 24],
+  [2, 36],
+  [4, 36],
+  [4, 48],
+  [6, 36],
+  [6, 54],
+  [8, 48],
+  [2, 18],
+  [4, 32],
+];
+const APLICACOES = ['bomba', 'ventilador', 'compressor', 'esmeril', 'betoneira', 'serra circular', 'lavadora', 'motobomba submersa'];
+
+/** As buscas que o garimpo faz, uma por vez e em rodízio (cada uma gasta 100 das 10 mil unidades grátis do dia). */
+export function listaDeConsultas() {
+  const lista = [];
+  const maior = Math.max(POTENCIAS.length, MARCAS.length, NUCLEOS.length, APLICACOES.length);
+  // Intercaladas: potência, marca, núcleo e aplicação, para o rodízio não passar dias num tipo só
+  for (let i = 0; i < maior; i++) {
+    if (POTENCIAS[i]) lista.push(`rebobinagem motor ${POTENCIAS[i]} cv monofásico espiras fio`, `rebobinagem motor ${POTENCIAS[i]} cv trifásico espiras passo`);
+    if (MARCAS[i]) lista.push(`dados de bobinagem motor ${MARCAS[i]}`);
+    if (NUCLEOS[i]) lista.push(`motor ${NUCLEOS[i][0]} polos ${NUCLEOS[i][1]} ranhuras espiras passo fio`);
+    if (APLICACOES[i]) lista.push(`rebobinagem motor ${APLICACOES[i]} dados espiras`);
+  }
+  return lista;
+}
+
+/* ---------- o vídeo serve? ---------- */
+
+const BONS = [/rebobin/, /bobinag/, /enrolament/, /espira/, /\bpasso\b/, /\bfio\b|\bawg\b/, /ranhur|\bcanais\b/, /\bbobina/, /\bdados\b/, /\bcv\b|\bhp\b/, /\bpolos\b/];
+const RUINS = [/\bcurso\b|\baula \d|\bmodulo\b/, /energia livre|moto perpetuo|gerador infinito/, /\bdrone\b|carro eletrico|bicicleta eletrica/, /\bunboxing\b|\breview\b/];
+
+/** Nota do vídeo pelo título e pela descrição: quanto mais termos de rebobinagem, maior. Curso, energia livre etc. perdem. */
+export function notaDoVideo({ titulo = '', descricao = '' } = {}) {
+  const tudo = normalizarTexto(`${titulo} ${descricao}`);
+  let nota = BONS.reduce((s, r) => s + (r.test(tudo) ? 1 : 0), 0);
+  if (/rebobin|bobinag/.test(normalizarTexto(titulo))) nota += 1;
+  if (RUINS.some((r) => r.test(tudo))) nota -= 3;
+  return nota;
+}
+
+export const DURACAO_MINIMA = 20;
+export const DURACAO_MAXIMA = 25 * 60;
+export const NOTA_MINIMA = 3;
+
+/** "PT12M3S" (duração da API do YouTube) em segundos. */
+export function segundosDaDuracao(iso) {
+  const m = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(String(iso ?? ''));
+  if (!m) return 0;
+  return Number(m[1] || 0) * 86400 + Number(m[2] || 0) * 3600 + Number(m[3] || 0) * 60 + Number(m[4] || 0);
+}
+
+/** Por que o vídeo fica de fora (null = serve): privado, ao vivo, curto ou longo demais, sem cara de rebobinagem. */
+export function motivoDeFora(v) {
+  if (!v.publico) return 'não é público';
+  if (v.aoVivo) return 'transmissão ao vivo';
+  if (!(v.duracaoSeg >= DURACAO_MINIMA)) return 'curto demais';
+  if (v.duracaoSeg > DURACAO_MAXIMA) return 'mais de 25 minutos';
+  if (notaDoVideo(v) < NOTA_MINIMA) return 'não parece de rebobinagem';
+  return null;
+}
+
+/** O vídeo da API (item de videos.list) no formato do garimpo. */
+export function videoDaApi(item) {
+  const s = item?.snippet ?? {};
+  return {
+    videoId: String(item?.id ?? ''),
+    titulo: String(s.title ?? '').slice(0, 300),
+    descricao: String(s.description ?? '').slice(0, 3000),
+    canal: String(s.channelTitle ?? '').slice(0, 200),
+    canalId: String(s.channelId ?? ''),
+    publicadoEm: s.publishedAt ? new Date(s.publishedAt) : undefined,
+    duracaoSeg: segundosDaDuracao(item?.contentDetails?.duration),
+    publico: item?.status?.privacyStatus === 'public' && item?.status?.uploadStatus !== 'rejected',
+    aoVivo: s.liveBroadcastContent === 'live' || s.liveBroadcastContent === 'upcoming',
+  };
+}
+
+/** Chave da ficha do acervo que nasce deste vídeo: o mesmo formato das outras ("a_" + 16 letras), sempre a mesma. */
+export const chaveDoVideo = (videoId) => `a_${crypto.createHash('sha1').update(`youtube:${videoId}`).digest('hex').slice(0, 16)}`;
+
+/** Lista de envios (uploads) do canal: "UC..." vira "UU...". */
+export const listaDeEnviosDoCanal = (canalId) => (/^UC[\w-]{22}$/.test(canalId ?? '') ? `UU${canalId.slice(2)}` : null);
+
+/* ---------- motor lido -> ficha do acervo ---------- */
+
+const numero = (t) => {
+  if (typeof t === 'number') return Number.isFinite(t) ? t : NaN;
+  const m = String(t ?? '')
+    .replace(',', '.')
+    .match(/\d+(?:\.\d+)?/);
+  return m ? Number(m[0]) : NaN;
+};
+const inteiros = (t) => (String(t ?? '').match(/\d+/g) || []).map(Number);
+const entre = (x, a, b) => (Number.isFinite(x) && x >= a && x <= b ? x : undefined);
+const listaBoa = (l, a, b) => (Array.isArray(l) ? l.map(Number).filter((x) => Number.isInteger(x) && x >= a && x <= b) : []);
+
+/** Diâmetro do fio (mm) pelo AWG e o contrário. */
+export const diametroDoAwg = (awg) => Math.round(0.127 * 92 ** ((36 - awg) / 39) * 1000) / 1000;
+export const awgDoDiametro = (mm) => Math.round(36 - (39 * Math.log(mm / 0.127)) / Math.log(92));
+
+/** Medida em mm de um texto ("90 mm", "9 cm", "90"). Fora da faixa: undefined. */
+function milimetros(t, min, max) {
+  const n = numero(t);
+  if (!Number.isFinite(n)) return undefined;
+  return entre(/\bcm\b/i.test(String(t)) ? Math.round(n * 10) : n, min, max);
+}
+
+/** Um fio no formato do acervo: [fios, awg] ou [fios, awg, mm, alumínio]. */
+function fioAcervo(quantidade, awg, mm, aluminio) {
+  const q = entre(Math.round(quantidade || 1), 1, 48) ?? 1;
+  if (mm !== undefined) {
+    const a = awg ?? awgDoDiametro(mm);
+    return aluminio ? [q, a, mm, 1] : [q, a, mm];
+  }
+  return aluminio ? [q, awg, diametroDoAwg(awg), 1] : [q, awg];
+}
+
+/** Fios do bloco estruturado da IA ([{ quantidade, awg } | { quantidade, mm }]). */
+function fiosDaLista(lista, aluminio) {
+  const saida = [];
+  for (const f of Array.isArray(lista) ? lista : []) {
+    const awg = entre(Number(f?.awg), 5, 40);
+    const mm = entre(Number(f?.mm), 0.05, 6);
+    if (awg === undefined && mm === undefined) continue;
+    saida.push(fioAcervo(Number(f?.quantidade) || 1, awg !== undefined ? Math.round(awg) : undefined, mm, aluminio));
+  }
+  return saida;
+}
+
+/** Fios de um texto: "2x19 AWG", "3 fios 20", "1x0,80 mm", "19+20", "21 alumínio". */
+export function fiosDoTexto(texto) {
+  const s = String(texto ?? '')
+    .toLowerCase()
+    .replace(/(\d),(\d)/g, '$1.$2');
+  const aluminio = /alum|\bal\b/.test(s);
+  const saida = [];
+  for (const parte of s.split(/\s*\+\s*|\s+e\s+/)) {
+    let m = parte.match(/(\d+)\s*(?:x|×|fios?\s*(?:de\s*)?)\s*(\d+(?:\.\d+)?)\s*(mm)?/);
+    let quantidade = 1;
+    let valor;
+    let emMm;
+    if (m) {
+      quantidade = Number(m[1]);
+      valor = Number(m[2]);
+      emMm = Boolean(m[3]) || m[2].includes('.');
+    } else {
+      m = parte.match(/(\d+(?:\.\d+)?)\s*(mm)?/);
+      if (!m) continue;
+      valor = Number(m[1]);
+      emMm = Boolean(m[2]) || m[1].includes('.');
+    }
+    if (emMm) {
+      if (valor > 0.05 && valor <= 6) saida.push(fioAcervo(quantidade, undefined, valor, aluminio));
+    } else if (Number.isInteger(valor) && valor >= 5 && valor <= 40) {
+      saida.push(fioAcervo(quantidade, valor, undefined, aluminio));
+    }
+  }
+  return saida;
+}
+
+/** Passos de um texto: "1:8 1:10 1:12", "1-8-10-12", "1:8:10:12" ou "8, 10, 12" viram [8, 10, 12]. */
+export function passosDoTexto(texto) {
+  const s = String(texto ?? '');
+  const pares = [...s.matchAll(/(?:^|[^\d])1\s*[:\-–]\s*(\d+)/g)].map((m) => Number(m[1]));
+  if (pares.length > 1) return pares;
+  const n = inteiros(s);
+  return n[0] === 1 && n.length > 1 ? n.slice(1) : n;
+}
+
+/** A ligação em texto, como as fichas do acervo guardam ("estrela, 2 ramos, 12 pontas"). */
+function ligacaoEmTexto(bobinagem, motor, tri) {
+  const codigo = typeof bobinagem?.ligacao === 'string' && bobinagem.ligacao.includes('=') ? Object.fromEntries(bobinagem.ligacao.split(';').map((p) => p.split('='))) : {};
+  const partes = [];
+  if (tri) {
+    if (codigo.lig === 'Y') partes.push('estrela');
+    else if (codigo.lig === 'D') partes.push('triângulo');
+    if (Number(codigo.ramos) > 1) partes.push(`${codigo.ramos} ramos`);
+    if (codigo.pontas) partes.push(`${codigo.pontas} pontas`);
+  }
+  if (partes.length) return partes.join(', ');
+  const livre = String(motor?.ligacao ?? (typeof bobinagem?.ligacao === 'string' && !bobinagem.ligacao.includes('=') ? bobinagem.ligacao : ''))
+    .trim()
+    .toLowerCase();
+  return livre ? livre.slice(0, 80) : undefined;
+}
+
+const semVazios = (o) => {
+  for (const k of Object.keys(o)) if (o[k] === undefined || o[k] === null || o[k] === '' || (Array.isArray(o[k]) && !o[k].length)) delete o[k];
+  return o;
+};
+
+/**
+ * O motor que a IA leu do vídeo (campos do cadastro, com o bloco "bobinagem" quando veio) vira a ficha do acervo no
+ * formato curto. Devolve { ficha, falta }: `falta` diz o que não veio dos dados que tornam a ficha útil para rebobinar
+ * (espiras, fio ou passo, ranhuras ou polos). Com falta, a ficha não vai para a fila.
+ */
+export function fichaDoVideo({ motor = {}, video = {} } = {}) {
+  const b = motor.bobinagem && typeof motor.bobinagem === 'object' ? motor.bobinagem : {};
+  let resumo = {};
+  try {
+    resumo = calc.lerMotorSalvo(motor)?.resumo ?? {};
+  } catch {
+    resumo = {};
+  }
+  const mono = b.fases === 1 || (b.fases !== 3 && resumo.tipo === 'mono');
+  const tri = !mono;
+  const aluminio = typeof b.ligacao === 'string' && /\bal=1\b/.test(b.ligacao);
+  const ranhuras = entre(b.ranhuras ?? numero(motor.canal), 6, 400);
+  const polos = entre(b.polos, 2, 48) ?? (resumo.polos >= 2 ? resumo.polos : undefined);
+
+  const espiras = b.espiras?.length ? listaBoa(b.espiras, 1, 3000) : listaBoa(inteiros(motor.espiras), 1, 3000);
+  const limitePasso = ranhuras ?? 400;
+  const passos = b.passos?.length ? listaBoa(b.passos, 2, limitePasso) : listaBoa(passosDoTexto(motor.passe), 2, limitePasso);
+  const fios = b.fios?.length ? fiosDaLista(b.fios, aluminio) : fiosDoTexto(motor.bitolaFio);
+
+  const principal = semVazios({
+    n: mono ? 'prin' : 'trif',
+    es: espiras,
+    ps: passos,
+    f: fios,
+    cm: ['unica', 'dupla', 'mista'].includes(b.camadas) ? b.camadas : undefined,
+    lg: ligacaoEmTexto(b, motor, tri),
+    bg: entre(b.bobinasPorGrupo ?? numero(motor.bobinasPorGrupo), 1, 100),
+    gf: entre(b.gruposPorFase ?? numero(motor.gruposPorFase), 1, 100),
+  });
+  const enrolamentos = [principal];
+  if (mono) {
+    const ba = b.auxiliar ?? {};
+    const ma = motor.auxiliar ?? {};
+    const auxiliar = semVazios({
+      n: 'auxi',
+      es: ba.espiras?.length ? listaBoa(ba.espiras, 1, 3000) : listaBoa(inteiros(ma.espiras), 1, 3000),
+      ps: ba.passos?.length ? listaBoa(ba.passos, 2, limitePasso) : listaBoa(passosDoTexto(ma.passe), 2, limitePasso),
+      f: ba.fios?.length ? fiosDaLista(ba.fios, aluminio) : fiosDoTexto(ma.fio),
+    });
+    if (Object.keys(auxiliar).length > 1) enrolamentos.push(auxiliar);
+  }
+
+  const hz = numero(motor.frequencia);
+  const potenciaCv = entre(resumo.potenciaCv, 0.01, 5000);
+  const canal = String(video.canal ?? '').trim() || 'canal sem nome';
+  const titulo = String(video.titulo ?? '').trim();
+  const ficha = semVazios({
+    m: String(motor.marca ?? '').trim() || undefined,
+    t: mono ? 'm' : 't',
+    cv: potenciaCv !== undefined ? Math.round(potenciaCv * 1000) / 1000 : undefined,
+    cvt: String(motor.potencia ?? '').trim() || undefined,
+    p: polos,
+    v:
+      String(motor.voltagem ?? '')
+        .replace(/\s*v(olts?)?\s*$/i, '')
+        .trim() || undefined,
+    hz: hz === 50 || hz === 60 ? hz : undefined,
+    z: ranhuras,
+    di: milimetros(motor.diametro, 15, 1500),
+    l: milimetros(motor.pacote, 10, 1500),
+    cap: String(b.auxiliar?.capacitor ?? motor.auxiliar?.capacitor ?? '').trim() || undefined,
+    cod: String(motor.modelo ?? '').trim() || undefined,
+    in: entre(numero(motor.amperagem), 0.05, 5000),
+    rpm: entre(numero(motor.rotacao), 300, 4000),
+    cf: 't',
+    av: [`Tirado do vídeo ${titulo ? `"${titulo.slice(0, 120)}" ` : ''}do canal ${canal} no YouTube. Confira no motor antes de rebobinar.`],
+    arq: `YouTube · ${canal}`.slice(0, 200),
+    e: enrolamentos,
+  });
+
+  const falta = [];
+  if (!principal.es?.length) falta.push('espiras');
+  if (!principal.f?.length && !principal.ps?.length) falta.push('fio ou passo');
+  if (!ficha.z && !ficha.p) falta.push('ranhuras ou polos');
+  return { ficha, falta };
+}
+
+/** Resumo curto da ficha para as listas do painel: "WEG · 1,5 cv · 4 polos · 36 ranhuras · 42 espiras · AWG 19 · 1:8, 1:10". */
+export function resumoDaFicha(f) {
+  const e = f?.e?.[0] ?? {};
+  const fio = (e.f ?? []).map((x) => `${x[0] > 1 ? `${x[0]} × ` : ''}${x.length > 2 ? `${String(x[2]).replace('.', ',')} mm` : `AWG ${x[1]}`}`).join(' + ');
+  return [
+    f?.m,
+    f?.t === 'm' ? 'monofásico' : 'trifásico',
+    f?.cvt || (f?.cv ? `${String(f.cv).replace('.', ',')} cv` : null),
+    f?.p ? `${f.p} polos` : null,
+    f?.z ? `${f.z} ranhuras` : null,
+    e.es?.length ? `${e.es.join(' / ')} espiras` : null,
+    fio || null,
+    e.ps?.length ? e.ps.map((x) => `1:${x}`).join(', ') : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** A mesma ficha já está no acervo? Mesmo tipo, ranhuras, polos e espiras da primeira bobina (e a potência, quando as duas têm). */
+export function mesmaFicha(a, doc) {
+  if (!a || !doc) return false;
+  if ((a.t === 'm' ? 1 : 3) !== doc.fase || a.z !== doc.ranhuras || a.p !== doc.polos) return false;
+  const es = doc.enrolamentos?.[0]?.es?.[0];
+  if (!es || es !== a.e?.[0]?.es?.[0]) return false;
+  return !(a.cv && doc.potenciaCv) || Math.abs(a.cv - doc.potenciaCv) < 0.01;
+}

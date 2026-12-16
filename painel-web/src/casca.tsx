@@ -1,7 +1,26 @@
 /** Casca do painel: menu lateral (gaveta no celular), quem entrou, tema, sair e o caminho de volta ao site. */
 import * as React from 'react';
 import { Dialog } from 'radix-ui';
-import { ArrowLeft, BadgeDollarSign, BrainCircuit, ClipboardList, Cog, LayoutDashboard, LogOut, Menu, Moon, Settings2, ShieldCheck, Sparkles, Sun, UserX, Users, Wallet, X } from 'lucide-react';
+import {
+  ArrowLeft,
+  BadgeDollarSign,
+  BrainCircuit,
+  ClipboardList,
+  Cog,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Moon,
+  Pickaxe,
+  Settings2,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  UserX,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { cn } from '@/lib/cn';
 import { Avatar } from '@/components/ui/diversos';
 import { SITE } from '@/components/site';
@@ -32,6 +51,7 @@ export const NAV: Array<{ grupo: string | null; itens: Item[] }> = [
     itens: [
       { rota: 'motores', texto: 'Motores', icone: <Cog /> },
       { rota: 'ia-motores', texto: 'IA de motores', icone: <BrainCircuit /> },
+      { rota: 'garimpo', texto: 'Garimpo do YouTube', icone: <Pickaxe /> },
     ],
   },
   {

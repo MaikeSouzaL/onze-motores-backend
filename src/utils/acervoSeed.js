@@ -42,7 +42,8 @@ export async function semearAcervo(registros, versao, { limpar = false, lote = 5
   }
   let removidos = 0;
   if (limpar) {
-    const r = await AcervoMotor.deleteMany({ chave: { $nin: chaves }, editadoNoPainel: { $ne: true } });
+    // Ficha que veio de fora do arquivo (origem: garimpo do YouTube) nunca é apagada pelo --limpar.
+    const r = await AcervoMotor.deleteMany({ chave: { $nin: chaves }, editadoNoPainel: { $ne: true }, origem: { $exists: false } });
     removidos = r.deletedCount;
   }
   const editadasForaDoArquivo = limpar ? await AcervoMotor.countDocuments({ chave: { $nin: chaves }, editadoNoPainel: true }) : 0;

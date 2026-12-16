@@ -31,6 +31,7 @@ const TELAS: Record<string, React.LazyExoticComponent<React.ComponentType>> = {
   funcoes: React.lazy(() => import('./telas/Funcoes')),
   sistema: React.lazy(() => import('./telas/Sistema')),
   'ia-motores': React.lazy(() => import('./telas/ModeloMotores')),
+  garimpo: React.lazy(() => import('./telas/Garimpo')),
   acessos: React.lazy(() => import('./telas/Acessos')),
 };
 /** Telas só do dono do painel (o servidor também confere). */

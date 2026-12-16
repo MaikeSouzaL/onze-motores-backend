@@ -24,6 +24,7 @@ import { lerPdf, obterLeituraPdf, listarLeiturasPdf } from "../../controllers/v2
 import { listarAcervo, obterAcervo, pacoteAcervo, versaoDoPacote } from "../../controllers/v2/acervo.js";
 import { editarAcervoPainel, obterAcervoPainel } from "../../controllers/v2/painelAcervo.js";
 import { conferirMotorModelo, preverModelo, treinarModeloAdmin, verModelo, verModeloAdmin } from "../../controllers/v2/modeloMotores.js";
+import { aprovarVideoGarimpo, listarVideosGarimpo, procurarAgora, recusarVideoGarimpo, verGarimpo } from "../../controllers/v2/garimpo.js";
 import {
   listarFavoritos,
   adicionarFavorito,
@@ -172,6 +173,12 @@ router.get("/admin/painel/motores/:id", exigirAdmin, assinc(obterMotorPainel));
 router.get("/admin/painel/acervo/:id", exigirAdmin, assinc(obterAcervoPainel));
 router.get("/admin/modelo-motores", exigirAdmin, assinc(verModeloAdmin));
 router.post("/admin/modelo-motores/treinar", exigirAdmin, limitarTaxa({ nome: "modelotreinar", max: 6 }), assinc(treinarModeloAdmin));
+// Garimpo de motores no YouTube: o estado, a fila "conferir" e aprovar ou recusar cada ficha (só admin).
+router.get("/admin/garimpo", exigirAdmin, assinc(verGarimpo));
+router.get("/admin/garimpo/videos", exigirAdmin, assinc(listarVideosGarimpo));
+router.post("/admin/garimpo/procurar", exigirAdmin, limitarTaxa({ nome: "garimpoprocurar", max: 20 }), assinc(procurarAgora));
+router.post("/admin/garimpo/videos/:id/aprovar", exigirAdmin, assinc(aprovarVideoGarimpo));
+router.post("/admin/garimpo/videos/:id/recusar", exigirAdmin, assinc(recusarVideoGarimpo));
 router.put("/admin/painel/acervo/:id", exigirAdmin, assinc(editarAcervoPainel));
 router.get("/admin/painel/usuarios/:uid", exigirAdmin, assinc(usuarioPainel));
 // Devolver um pagamento do Stripe pelo painel: o dinheiro volta e a conta volta ao gratuito na hora.

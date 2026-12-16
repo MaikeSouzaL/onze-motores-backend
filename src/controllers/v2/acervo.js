@@ -120,7 +120,7 @@ let cachePacote = { versao: null, json: null, gzip: null };
 export async function versaoAtual() {
   const [r] = await AcervoMotor.aggregate([
     {
-      $group: { _id: null, total: { $sum: 1 }, seed: { $max: "$seedVersao" }, fotos: { $max: "$fotoVersao" }, edicao: { $max: "$editadoEm" } },
+      $group: { _id: null, total: { $sum: 1 }, seed: { $max: "$seedVersao" }, fotos: { $max: "$fotoVersao" }, edicao: { $max: "$editadoEm" }, garimpo: { $max: "$aprovadoEm" } },
     },
   ]);
   const total = r?.total || 0;
@@ -128,7 +128,10 @@ export async function versaoAtual() {
   // Com fichas corrigidas no painel, a última correção também entra: o app baixa de novo e o cachePacote (abaixo,
   // que é guardado pela versão) se refaz sozinho.
   const edicao = r?.edicao ? `:e${new Date(r.edicao).getTime()}` : "";
-  return { total, versao: `${r?.seed || "vazio"}:${total}${r?.fotos ? `:f${r.fotos}` : ""}${edicao}` };
+  // Fichas aprovadas no garimpo do YouTube: a última aprovação também entra (aprovar uma e recusar outra no mesmo dia
+  // não deixa o total igual com conteúdo diferente).
+  const garimpo = r?.garimpo ? `:g${new Date(r.garimpo).getTime()}` : "";
+  return { total, versao: `${r?.seed || "vazio"}:${total}${r?.fotos ? `:f${r.fotos}` : ""}${edicao}${garimpo}` };
 }
 
 /** GET /api/v2/acervo/pacote/versao -> { versao, total } (consulta barata) */

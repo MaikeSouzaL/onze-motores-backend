@@ -51,6 +51,12 @@ const acervoSchema = new mongoose.Schema(
 
     busca: String, // texto normalizado (sem acento, minúsculo) para busca "contém"
 
+    // Ficha que veio de fora do arquivo do acervo (16/12/2026: "youtube", o garimpo de vídeos aprovado pelo admin).
+    // O seed não mexe nela e o --limpar não a apaga.
+    origem: String,
+    video: String, // link do vídeo de onde os dados foram tirados (crédito a quem gravou)
+    aprovadoEm: Date, // quando o admin aprovou (entra na versão do pacote offline)
+
     // Correção feita pelo admin no painel (o seed pula estas fichas).
     editadoNoPainel: Boolean,
     editadoEm: Date,

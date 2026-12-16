@@ -106,6 +106,8 @@ export function docParaItemAcervo(d) {
     arquivoOrigem: d.arquivoOrigem ?? null,
     pagina: d.pagina ?? null,
     enrolamentos: d.enrolamentos ?? [],
+    /** Link do vídeo de onde a ficha saiu (garimpo do YouTube). null = ficha do arquivo do acervo. */
+    video: d.video ?? null,
     /** Id da foto: o app abre /api/v2/midia/acervo/<foto>.jpg (ou -mini.jpg). null = sem foto própria. */
     foto: d.foto ?? null,
   };
