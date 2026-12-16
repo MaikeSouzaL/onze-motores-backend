@@ -1,9 +1,23 @@
 /**
- * Garimpo de motores no YouTube, no painel (só admin): o estado, a fila "conferir" e o aprovar/recusar.
+ * Garimpo de motores no YouTube, no painel (só admin): o estado, a fila "conferir", o aprovar/recusar e a lista de
+ * canais preferidos (vistos antes de tudo, na ordem da lista).
  * O garimpo roda sozinho de madrugada (services/garimpoYoutube.service.js); "Procurar agora" dá um passo na hora.
  */
 import mongoose from 'mongoose';
-import { ErroGarimpo, aprovarVideo, estadoDoGarimpo, listarVideos, passoDoGarimpo, recusarVideo } from '../../services/garimpoYoutube.service.js';
+import {
+  ErroGarimpo,
+  adicionarCanal,
+  aprovarVideo,
+  estadoDoGarimpo,
+  listarCanais,
+  listarVideos,
+  moverCanal,
+  passoDoGarimpo,
+  pausarCanal,
+  recusarVideo,
+  removerCanal,
+  verCanalAgora,
+} from '../../services/garimpoYoutube.service.js';
 
 const erro = (res, status, codigo, mensagem) => res.status(status).json({ success: false, codigo, message: mensagem });
 
@@ -61,6 +75,70 @@ export async function recusarVideoGarimpo(req, res) {
   try {
     const v = await recusarVideo(req.params.id, req.user?.uid, req.body?.motivo);
     res.json({ success: true, data: v, message: 'Vídeo recusado.' });
+  } catch (e) {
+    return responderErro(res, e);
+  }
+}
+
+/* ---------- canais preferidos ---------- */
+
+/** GET /admin/garimpo/canais */
+export async function listarCanaisGarimpo(_req, res) {
+  res.json({ success: true, data: await listarCanais() });
+}
+
+/** POST /admin/garimpo/canais { link }: link do canal, "@canal" ou link de um vídeo dele. */
+export async function adicionarCanalGarimpo(req, res) {
+  const link = typeof req.body?.link === 'string' ? req.body.link : '';
+  if (!link.trim()) return erro(res, 400, 'LINK_VAZIO', 'Cole o link do canal do YouTube.');
+  try {
+    const c = await adicionarCanal(link, req.user?.uid);
+    res.status(201).json({ success: true, data: c, message: `Canal ${c.titulo} adicionado. O garimpo vê os vídeos dele antes dos outros.` });
+  } catch (e) {
+    return responderErro(res, e);
+  }
+}
+
+/** POST /admin/garimpo/canais/:id/mover { direcao: 'subir' | 'descer' } */
+export async function moverCanalGarimpo(req, res) {
+  if (!idValido(req.params.id)) return erro(res, 400, 'ID_INVALIDO', 'ID inválido.');
+  try {
+    res.json({ success: true, data: await moverCanal(req.params.id, req.body?.direcao) });
+  } catch (e) {
+    return responderErro(res, e);
+  }
+}
+
+/** POST /admin/garimpo/canais/:id/pausar { pausado: true | false } */
+export async function pausarCanalGarimpo(req, res) {
+  if (!idValido(req.params.id)) return erro(res, 400, 'ID_INVALIDO', 'ID inválido.');
+  if (typeof req.body?.pausado !== 'boolean') return erro(res, 400, 'PAUSADO_INVALIDO', 'Diga se o canal fica pausado (true ou false).');
+  try {
+    const c = await pausarCanal(req.params.id, req.body.pausado);
+    res.json({ success: true, data: c, message: c.pausado ? `Canal ${c.titulo} pausado.` : `Canal ${c.titulo} voltou para o garimpo.` });
+  } catch (e) {
+    return responderErro(res, e);
+  }
+}
+
+/** DELETE /admin/garimpo/canais/:id */
+export async function removerCanalGarimpo(req, res) {
+  if (!idValido(req.params.id)) return erro(res, 400, 'ID_INVALIDO', 'ID inválido.');
+  try {
+    const c = await removerCanal(req.params.id);
+    res.json({ success: true, data: c, message: `Canal ${c.titulo} tirado da lista.` });
+  } catch (e) {
+    return responderErro(res, e);
+  }
+}
+
+/** POST /admin/garimpo/canais/:id/ver: uma página do canal agora (sem a IA), para ver o que vai para a fila. */
+export async function verCanalGarimpo(req, res) {
+  if (!idValido(req.params.id)) return erro(res, 400, 'ID_INVALIDO', 'ID inválido.');
+  try {
+    const b = await verCanalAgora(req.params.id);
+    const msg = b.achados ? `Vimos ${b.achados} vídeo(s) do canal: ${b.servem} servem e foram para a fila.` : 'O canal não tem mais vídeos para ver agora.';
+    res.json({ success: true, data: b, message: msg });
   } catch (e) {
     return responderErro(res, e);
   }

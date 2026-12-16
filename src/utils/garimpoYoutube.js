@@ -12,6 +12,7 @@
  */
 import crypto from 'node:crypto';
 import * as calc from '../ia/rebobinagem.gerado.js';
+import { idDoYoutube } from './leituraVideo.js';
 import { normalizarTexto } from './seguranca.js';
 
 /* ---------- o que procurar ---------- */
@@ -63,6 +64,8 @@ export function notaDoVideo({ titulo = '', descricao = '' } = {}) {
 export const DURACAO_MINIMA = 20;
 export const DURACAO_MAXIMA = 25 * 60;
 export const NOTA_MINIMA = 3;
+/** Nos canais que o admin escolheu basta menos: o canal já é de motores, e um título como "Rebobinando motor de esmeril" serve. */
+export const NOTA_MINIMA_PREFERIDO = 2;
 
 /** "PT12M3S" (duração da API do YouTube) em segundos. */
 export function segundosDaDuracao(iso) {
@@ -72,12 +75,12 @@ export function segundosDaDuracao(iso) {
 }
 
 /** Por que o vídeo fica de fora (null = serve): privado, ao vivo, curto ou longo demais, sem cara de rebobinagem. */
-export function motivoDeFora(v) {
+export function motivoDeFora(v, notaMinima = NOTA_MINIMA) {
   if (!v.publico) return 'não é público';
   if (v.aoVivo) return 'transmissão ao vivo';
   if (!(v.duracaoSeg >= DURACAO_MINIMA)) return 'curto demais';
   if (v.duracaoSeg > DURACAO_MAXIMA) return 'mais de 25 minutos';
-  if (notaDoVideo(v) < NOTA_MINIMA) return 'não parece de rebobinagem';
+  if (notaDoVideo(v) < notaMinima) return 'não parece de rebobinagem';
   return null;
 }
 
@@ -102,6 +105,68 @@ export const chaveDoVideo = (videoId) => `a_${crypto.createHash('sha1').update(`
 
 /** Lista de envios (uploads) do canal: "UC..." vira "UU...". */
 export const listaDeEnviosDoCanal = (canalId) => (/^UC[\w-]{22}$/.test(canalId ?? '') ? `UU${canalId.slice(2)}` : null);
+
+/* ---------- canais preferidos (o admin cola o link no painel) ---------- */
+
+const ID_CANAL = /^UC[\w-]{22}$/;
+const HANDLE = /^@[^\s/?#@]{2,100}$/u;
+const NAO_E_CANAL = new Set(['watch', 'results', 'feed', 'shorts', 'playlist', 'embed', 'live', 'hashtag', 'about', 'channel', 'user', 'c', 'redirect', 'premium', 'account']);
+const parte = (t) => {
+  try {
+    return decodeURIComponent(t);
+  } catch {
+    return t;
+  }
+};
+
+/**
+ * O que o admin colou, para achar o canal na API do YouTube: { id } ("UC..."), { handle } ("@canal"), { usuario }
+ * (youtube.com/user/...), { nome } (youtube.com/c/... ou youtube.com/Nome) ou { video } (link de um vídeo do canal).
+ * Qualquer outra coisa: null.
+ */
+export function canalDoLink(texto) {
+  const bruto = String(texto ?? '').trim();
+  if (!bruto || bruto.length > 500) return null;
+  if (ID_CANAL.test(bruto)) return { id: bruto };
+  if (HANDLE.test(bruto)) return { handle: bruto };
+  let t = bruto;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(t)) t = `https://${t.replace(/^\/+/, '')}`;
+  let u;
+  try {
+    u = new URL(t);
+  } catch {
+    return null;
+  }
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password) return null;
+  const host = u.hostname.toLowerCase().replace(/^(www|m|music)\./, '');
+  if (host !== 'youtube.com' && host !== 'youtu.be') return null;
+  const partes = u.pathname.split('/').filter(Boolean).map(parte);
+  if (host === 'youtube.com') {
+    if (partes[0] && HANDLE.test(partes[0])) return { handle: partes[0] };
+    if (partes[0] === 'channel' && ID_CANAL.test(partes[1] ?? '')) return { id: partes[1] };
+    if (partes[0] === 'user' && /^[\w.-]{1,100}$/.test(partes[1] ?? '')) return { usuario: partes[1] };
+    if (partes[0] === 'c' && partes[1]) return { nome: partes[1].slice(0, 100) };
+  }
+  const video = idDoYoutube(bruto);
+  if (video) return { video };
+  if (host === 'youtube.com' && partes.length === 1 && /^[\w.-]{2,100}$/.test(partes[0]) && !NAO_E_CANAL.has(partes[0].toLowerCase())) return { nome: partes[0] };
+  return null;
+}
+
+/** O canal da API (item de channels.list) no formato da lista de canais do garimpo. */
+export function canalDaApi(item) {
+  const s = item?.snippet ?? {};
+  const fotos = s.thumbnails ?? {};
+  const canalId = String(item?.id ?? '');
+  return {
+    canalId,
+    titulo: String(s.title ?? '').slice(0, 200) || 'Canal sem nome',
+    handle: String(s.customUrl ?? '').slice(0, 120) || undefined,
+    foto: String(fotos.default?.url ?? fotos.medium?.url ?? '') || undefined,
+    videosNoCanal: Number(item?.statistics?.videoCount) || 0,
+    listaDeEnvios: String(item?.contentDetails?.relatedPlaylists?.uploads ?? '') || listaDeEnviosDoCanal(canalId),
+  };
+}
 
 /* ---------- motor lido -> ficha do acervo ---------- */
 
@@ -213,8 +278,9 @@ const semVazios = (o) => {
 
 /**
  * O motor que a IA leu do vídeo (campos do cadastro, com o bloco "bobinagem" quando veio) vira a ficha do acervo no
- * formato curto. Devolve { ficha, falta }: `falta` diz o que não veio dos dados que tornam a ficha útil para rebobinar
- * (espiras, fio ou passo, ranhuras ou polos). Com falta, a ficha não vai para a fila.
+ * formato curto. Devolve { ficha, falta }: `falta` diz o que não veio dos dados de rebobinagem. O garimpo só quer
+ * dados de rebobinagem (pedido do dono, 16/12): a ficha precisa de espiras, fio, passo ou ranhuras e ranhuras ou
+ * polos; só a placa do motor não basta. Com falta, a ficha não vai para a fila.
  */
 export function fichaDoVideo({ motor = {}, video = {} } = {}) {
   const b = motor.bobinagem && typeof motor.bobinagem === 'object' ? motor.bobinagem : {};
@@ -288,7 +354,8 @@ export function fichaDoVideo({ motor = {}, video = {} } = {}) {
 
   const falta = [];
   if (!principal.es?.length) falta.push('espiras');
-  if (!principal.f?.length && !principal.ps?.length) falta.push('fio ou passo');
+  if (!principal.f?.length) falta.push('fio');
+  if (!principal.ps?.length && !ficha.z) falta.push('passo ou ranhuras');
   if (!ficha.z && !ficha.p) falta.push('ranhuras ou polos');
   return { ficha, falta };
 }

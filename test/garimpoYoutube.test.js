@@ -227,9 +227,14 @@ test('ligação do bloco da bobinagem vira o texto das fichas (estrela, ramos e 
   assert.deepEqual(ficha.e[0].f, [[3, 19, 0.912, 1]]); // fio de alumínio
 });
 
-test('sem espiras, fio ou passo e núcleo, o vídeo não vira ficha (diz o que falta)', () => {
-  assert.deepEqual(fichaDoVideo({ motor: { marca: 'X', potencia: '1 cv' } }).falta, ['espiras', 'fio ou passo', 'ranhuras ou polos']);
-  assert.deepEqual(fichaDoVideo({ motor: { potencia: '1 cv', espiras: '40', canal: 24 } }).falta, ['fio ou passo']);
+test('só dados de rebobinagem: sem espiras, fio, passo ou ranhuras e núcleo, o vídeo não vira ficha (diz o que falta)', () => {
+  assert.deepEqual(fichaDoVideo({ motor: { marca: 'X', potencia: '1 cv' } }).falta, ['espiras', 'fio', 'passo ou ranhuras', 'ranhuras ou polos']);
+  assert.deepEqual(fichaDoVideo({ motor: { potencia: '1 cv', espiras: '40', canal: 24 } }).falta, ['fio']);
+  // Espiras e passo sem o fio não bastam para rebobinar
+  assert.deepEqual(fichaDoVideo({ motor: { potencia: '1 cv', fase: 'trifasico', rotacao: '1720', espiras: '40', passe: '1:8 1:10' } }).falta, ['fio']);
+  // Espiras, fio e polos, sem passo nem ranhuras: falta saber onde a bobina entra
+  assert.deepEqual(fichaDoVideo({ motor: { potencia: '1 cv', fase: 'trifasico', rotacao: '1720', espiras: '40', bitolaFio: '20' } }).falta, ['passo ou ranhuras']);
+  assert.deepEqual(fichaDoVideo({ motor: { potencia: '1 cv', espiras: '40', bitolaFio: '20', canal: 24 } }).falta, []);
 });
 
 test('fios e passos escritos de vários jeitos', () => {

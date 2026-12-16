@@ -2,21 +2,24 @@
  * Garimpo do YouTube (16/12/2026): o servidor procura vídeos de rebobinagem pela API oficial do YouTube, a IA assiste
  * cada um pelo link e tira os dados do motor. Nada entra no acervo sozinho: aqui o admin confere cada ficha, abre o
  * vídeo e aprova (vira ficha do acervo, com o canal e o link) ou recusa.
+ *
+ * Canais preferidos (pedido do dono, 16/12): o admin cola o link dos canais que quer ver primeiro; o garimpo vê os
+ * vídeos deles na ordem da lista e, quando acabam, volta a procurar sozinho.
  */
 import * as React from 'react';
-import { ExternalLink, Pickaxe, RefreshCw, Search } from 'lucide-react';
+import { ChevronDown, ChevronUp, ExternalLink, Pause, Pickaxe, Play, Plus, RefreshCw, Search, Trash2, Tv } from 'lucide-react';
 import { api } from '@/lib/api';
 import { dataBR, mensagemDeErro, numero, quando } from '@/lib/util';
 import { useCarregar } from '@/lib/usarDados';
 import { Botao } from '@/components/ui/botao';
 import { Campo } from '@/components/ui/campo';
 import { Cartao, CartaoCorpo, CartaoTopo } from '@/components/ui/cartao';
-import { Aviso, Dados, Esqueleto, FalhaAoCarregar, Vazio } from '@/components/ui/diversos';
+import { Avatar, Aviso, Dados, Esqueleto, FalhaAoCarregar, Vazio } from '@/components/ui/diversos';
 import { Selo } from '@/components/ui/selo';
 import { Filtros } from '@/components/ui/segmentado';
 import { LinhaClicavel, SetaLinha, Tabela, Td, Th } from '@/components/ui/tabela';
 import { Cabecalho } from '@/components/pagina';
-import { abrirDialogo, avisar } from '@/components/dialogos';
+import { abrirDialogo, avisar, confirmar } from '@/components/dialogos';
 
 type Situacao = 'pendente' | 'aprovado' | 'recusado' | 'sem-dados' | 'achado' | 'lendo' | 'erro' | 'fora';
 type Fio = number[];
@@ -46,6 +49,7 @@ type Video = {
   publicadoEm?: string;
   duracaoSeg?: number;
   consulta?: string;
+  preferido?: boolean;
   situacao: Situacao;
   motivo?: string;
   ficha?: Ficha;
@@ -62,7 +66,7 @@ type Video = {
   acervoChave?: string;
   updatedAt?: string;
 };
-type Busca = { _id: string; tipo: 'busca' | 'canal'; consulta?: string; achados?: number; novos?: number; servem?: number; erro?: string; createdAt: string };
+type Busca = { _id: string; tipo: 'busca' | 'canal' | 'preferido'; consulta?: string; achados?: number; novos?: number; servem?: number; erro?: string; createdAt: string };
 type Estado = {
   ligado: boolean;
   temChaveYoutube: boolean;
@@ -70,7 +74,7 @@ type Estado = {
   iaLigada: boolean;
   desligado: boolean;
   janela: { de: number; ate: number };
-  hoje: { buscas: number; limiteBuscas: number; videos: number; limiteVideos: number };
+  hoje: { buscas: number; limiteBuscas: number; paginasCanais?: number; limitePaginasCanais?: number; videos: number; limiteVideos: number };
   cotaYoutubeAcabouHoje: boolean;
   iaPausadaAte: string | null;
   rodando: boolean;
@@ -81,6 +85,21 @@ type Estado = {
   ultimasBuscas: Busca[];
 };
 type Lista = { data: Video[]; total: number };
+type Canal = {
+  _id: string;
+  canalId: string;
+  titulo: string;
+  handle?: string;
+  foto?: string;
+  videosNoCanal?: number;
+  posicao: number;
+  pausado?: boolean;
+  vistoTudo?: boolean;
+  vistos?: number;
+  ultimaVez?: string;
+  erro?: string;
+  videos: Partial<Record<Situacao, number>>;
+};
 
 const ABAS: Array<{ valor: Situacao; texto: string }> = [
   { valor: 'pendente', texto: 'Para conferir' },
@@ -96,7 +115,7 @@ const VAZIO: Record<Situacao, string> = {
   aprovado: 'Nenhuma ficha aprovada ainda.',
   recusado: 'Nenhum vídeo recusado.',
   'sem-dados': 'Nenhum vídeo sem dados.',
-  achado: 'A fila está vazia: na próxima rodada o garimpo procura mais vídeos.',
+  achado: 'A fila está vazia: na próxima rodada o garimpo vê os canais preferidos ou procura mais vídeos.',
   lendo: 'Nenhum vídeo sendo lido agora.',
   erro: 'Nenhum vídeo com erro.',
   fora: 'Nenhum vídeo ficou de fora.',
@@ -257,6 +276,213 @@ function Detalhe({ v }: { v: Video }) {
   );
 }
 
+const linkDoCanal = (c: Canal) => (c.handle?.startsWith('@') ? `https://www.youtube.com/${c.handle}` : `https://www.youtube.com/channel/${encodeURIComponent(c.canalId)}`);
+
+/** Onde o canal está: o que o admin precisa saber numa linha. */
+function situacaoDoCanal(c: Canal) {
+  if (c.pausado) return 'Pausado: o garimpo não vê nem lê os vídeos dele';
+  if (c.vistoTudo) return 'Todos os vídeos vistos · confere os vídeos novos uma vez por dia';
+  if (!c.vistos) return 'Ainda não começou · entra na próxima rodada';
+  return `Vendo os vídeos: ${numero(c.vistos)}${c.videosNoCanal ? ` de ${numero(c.videosNoCanal)}` : ''}`;
+}
+
+function contagemDoCanal(c: Canal) {
+  const v = c.videos;
+  return [
+    v.achado ? `${numero(v.achado)} na fila` : null,
+    v.pendente ? `${numero(v.pendente)} para conferir` : null,
+    v.aprovado ? `${numero(v.aprovado)} ${v.aprovado === 1 ? 'aprovado' : 'aprovados'}` : null,
+    v['sem-dados'] ? `${numero(v['sem-dados'])} sem dados` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** Canais preferidos: o admin cola o link e o garimpo vê os vídeos deles antes de tudo, na ordem da lista. */
+function CanaisPreferidos({ temChave, aoMudar }: { temChave: boolean; aoMudar: () => void }) {
+  const canais = useCarregar<Canal[]>(async () => ((await api.get('/v2/admin/garimpo/canais')) as { data: Canal[] }).data);
+  const [link, setLink] = React.useState('');
+  const [erroLink, setErroLink] = React.useState<string | null>(null);
+  const [adicionando, setAdicionando] = React.useState(false);
+  const [ocupado, setOcupado] = React.useState<string | null>(null);
+  const lista = canais.dados ?? [];
+
+  async function adicionar() {
+    if (!link.trim()) {
+      setErroLink('Cole o link do canal do YouTube.');
+      return;
+    }
+    setAdicionando(true);
+    setErroLink(null);
+    try {
+      const r = (await api.post('/v2/admin/garimpo/canais', { link: link.trim() }, { tempo: 30000 })) as { message?: string };
+      avisar(r.message ?? 'Canal adicionado.');
+      setLink('');
+      canais.carregar();
+      aoMudar();
+    } catch (x) {
+      setErroLink(mensagemDeErro(x, 'Não deu para adicionar o canal agora.'));
+    } finally {
+      setAdicionando(false);
+    }
+  }
+
+  async function acao(c: Canal, nome: string, fazer: () => Promise<unknown>) {
+    setOcupado(`${c._id}:${nome}`);
+    try {
+      const r = (await fazer()) as { message?: string };
+      if (r?.message) avisar(r.message);
+      canais.carregar();
+      aoMudar();
+    } catch (x) {
+      avisar(mensagemDeErro(x, 'Não deu para salvar agora.'), { erro: true });
+    } finally {
+      setOcupado(null);
+    }
+  }
+
+  async function remover(c: Canal) {
+    const ok = await confirmar({
+      titulo: `Tirar ${c.titulo} da lista?`,
+      texto: 'Os vídeos dele que ainda esperam na fila saem também. As fichas já conferidas continuam no acervo.',
+      ok: 'Tirar da lista',
+      perigo: true,
+    });
+    if (ok) acao(c, 'remover', () => api.del(`/v2/admin/garimpo/canais/${c._id}`));
+  }
+
+  const girando = (nome: string, c: Canal) => ocupado === `${c._id}:${nome}`;
+  return (
+    <Cartao>
+      <CartaoTopo
+        titulo="Canais preferidos"
+        sub="O garimpo vê os vídeos destes canais antes de tudo, na ordem da lista. Quando acabarem, volta a procurar sozinho no YouTube. Só entra vídeo com dados de rebobinagem."
+      />
+      <CartaoCorpo>
+        <form
+          className="flex flex-col gap-2 sm:flex-row sm:items-start"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            adicionar();
+          }}
+        >
+          <Campo
+            id="link-canal"
+            className="min-w-0 flex-1"
+            rotulo="Link do canal"
+            valor={link}
+            max={300}
+            placeholder="youtube.com/@canal ou o link de um vídeo do canal"
+            desabilitado={!temChave || adicionando}
+            erro={erroLink}
+            ajuda={!temChave ? 'Precisa da chave da API do YouTube no servidor.' : undefined}
+            aoDigitar={(t) => {
+              setLink(t);
+              if (erroLink) setErroLink(null);
+            }}
+          />
+          <Botao type="submit" tipo="primario" icone={<Plus />} carregando={adicionando} disabled={!temChave} className="sm:mt-[26px]">
+            Adicionar canal
+          </Botao>
+        </form>
+      </CartaoCorpo>
+      {!canais.dados && canais.erro ? (
+        <CartaoCorpo>
+          <FalhaAoCarregar mensagem={canais.erro} tentar={canais.carregar} />
+        </CartaoCorpo>
+      ) : !canais.dados ? (
+        <CartaoCorpo>
+          <Esqueleto linhas={2} />
+        </CartaoCorpo>
+      ) : !lista.length ? (
+        <Vazio icone={<Tv />} titulo="Nenhum canal na lista" texto="Sem canais preferidos, o garimpo procura sozinho no YouTube pelas palavras de rebobinagem." />
+      ) : (
+        <ol className="m-0 list-none divide-y divide-borda border-t border-borda p-0">
+          {lista.map((c, i) => {
+            const contagem = contagemDoCanal(c);
+            return (
+              <li key={c._id} className="flex flex-wrap items-center gap-x-4 gap-y-3 px-5 py-3.5">
+                <span className="w-5 shrink-0 text-right text-sm font-medium tabular-nums text-mudo" aria-label={`Posição ${c.posicao}`}>
+                  {c.posicao}
+                </span>
+                <Avatar nome={c.titulo} foto={c.foto} className={c.pausado ? 'opacity-50' : undefined} />
+                <div className="min-w-0 flex-1 basis-56">
+                  <p className="m-0 flex min-w-0 items-center gap-2 text-sm font-medium text-texto">
+                    <a href={linkDoCanal(c)} target="_blank" rel="noopener noreferrer" className="truncate text-texto no-underline hover:underline">
+                      {c.titulo}
+                    </a>
+                    {c.handle ? <span className="truncate font-normal text-mudo">{c.handle}</span> : null}
+                  </p>
+                  {c.erro ? (
+                    <p className="m-0 mt-0.5 text-xs text-erro">Falhou da última vez: {c.erro} Tenta de novo sozinho em algumas horas.</p>
+                  ) : (
+                    <p className="m-0 mt-0.5 text-xs text-mudo">{situacaoDoCanal(c)}</p>
+                  )}
+                  {contagem ? <p className="m-0 mt-0.5 text-xs text-texto2">{contagem}</p> : null}
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Botao
+                    tipo="texto"
+                    tamanho="icone-pequeno"
+                    aria-label={`Subir ${c.titulo}`}
+                    title="Subir na lista"
+                    icone={<ChevronUp />}
+                    disabled={i === 0 || !!ocupado}
+                    carregando={girando('subir', c)}
+                    onClick={() => acao(c, 'subir', () => api.post(`/v2/admin/garimpo/canais/${c._id}/mover`, { direcao: 'subir' }))}
+                  />
+                  <Botao
+                    tipo="texto"
+                    tamanho="icone-pequeno"
+                    aria-label={`Descer ${c.titulo}`}
+                    title="Descer na lista"
+                    icone={<ChevronDown />}
+                    disabled={i === lista.length - 1 || !!ocupado}
+                    carregando={girando('descer', c)}
+                    onClick={() => acao(c, 'descer', () => api.post(`/v2/admin/garimpo/canais/${c._id}/mover`, { direcao: 'descer' }))}
+                  />
+                  <Botao
+                    tamanho="pequeno"
+                    icone={<Search />}
+                    aria-label={`Ver agora os vídeos de ${c.titulo}`}
+                    title="Vê agora a próxima página de vídeos do canal, sem gastar a IA"
+                    disabled={!temChave || !!c.pausado || !!ocupado}
+                    carregando={girando('ver', c)}
+                    onClick={() => acao(c, 'ver', () => api.post(`/v2/admin/garimpo/canais/${c._id}/ver`, undefined, { tempo: 30000 }))}
+                  >
+                    Ver vídeos agora
+                  </Botao>
+                  <Botao
+                    tipo="texto"
+                    tamanho="icone-pequeno"
+                    aria-label={c.pausado ? `Retomar ${c.titulo}` : `Pausar ${c.titulo}`}
+                    title={c.pausado ? 'Retomar' : 'Pausar'}
+                    icone={c.pausado ? <Play /> : <Pause />}
+                    disabled={!!ocupado}
+                    carregando={girando('pausar', c)}
+                    onClick={() => acao(c, 'pausar', () => api.post(`/v2/admin/garimpo/canais/${c._id}/pausar`, { pausado: !c.pausado }))}
+                  />
+                  <Botao
+                    tipo="texto"
+                    tamanho="icone-pequeno"
+                    aria-label={`Tirar ${c.titulo} da lista`}
+                    title="Tirar da lista"
+                    icone={<Trash2 />}
+                    className="hover:text-erro"
+                    disabled={!!ocupado}
+                    carregando={girando('remover', c)}
+                    onClick={() => remover(c)}
+                  />
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </Cartao>
+  );
+}
+
 export default function Garimpo() {
   const [aba, setAba] = React.useState<Situacao>('pendente');
   const estado = useCarregar<Estado>(async () => ((await api.get('/v2/admin/garimpo')) as { data: Estado }).data);
@@ -329,7 +555,7 @@ export default function Garimpo() {
   const topo = (
     <Cabecalho
       titulo="Garimpo do YouTube"
-      texto="De madrugada o servidor procura vídeos de rebobinagem pela busca oficial do YouTube, e a IA assiste cada um pelo link (nada é baixado). O que tiver espiras, fio ou passo vem para cá. Só entra no acervo o que você aprovar, com o nome do canal e o link do vídeo."
+      texto="De madrugada o servidor vê os vídeos dos seus canais preferidos e procura outros pela busca oficial do YouTube; a IA assiste cada um pelo link (nada é baixado). Só vem para cá o que tiver dados de rebobinagem: espiras, fio e passo ou ranhuras. Só entra no acervo o que você aprovar, com o nome do canal e o link do vídeo."
       acoes={
         <>
           <Botao icone={<RefreshCw />} carregando={(estado.carregando || lista.carregando) && !!e} onClick={atualizar}>
@@ -373,12 +599,15 @@ export default function Garimpo() {
         <Dados
           linhas={[
             ['Buscas no YouTube', `${numero(e.hoje.buscas)} de ${numero(e.hoje.limiteBuscas)}${e.cotaYoutubeAcabouHoje ? ' (a cota grátis acabou; volta amanhã)' : ''}`],
+            e.hoje.limitePaginasCanais !== undefined ? ['Páginas dos canais preferidos', `${numero(e.hoje.paginasCanais ?? 0)} de ${numero(e.hoje.limitePaginasCanais)}`] : null,
             ['Vídeos assistidos pela IA', `${numero(e.hoje.videos)} de ${numero(e.hoje.limiteVideos)}${e.iaPausadaAte ? ` (IA no limite até ${quando(e.iaPausadaAte)})` : ''}`],
             ['Na fila para a IA', numero(n('achado'))],
             ['Último passo', e.ultimoPasso ? `${quando(e.ultimoPasso)}${e.ultimoResultado ? `: ${e.ultimoResultado}` : ''}` : 'ainda não rodou'],
           ]}
         />
       </Cartao>
+
+      <CanaisPreferidos temChave={e.temChaveYoutube} aoMudar={atualizar} />
 
       <Cartao>
         <CartaoCorpo className="space-y-4">
@@ -415,7 +644,13 @@ export default function Garimpo() {
                         <p className="m-0 mt-0.5 text-xs text-mudo">
                           {v.canal || '—'} · {duracao(v.duracaoSeg)}
                         </p>
-                        {v.parecidoCom?.length ? <Selo className="mt-1">parece uma ficha do acervo</Selo> : v.maisDeUmMotor ? <Selo className="mt-1">mais de um motor</Selo> : null}
+                        {v.parecidoCom?.length ? (
+                          <Selo className="mt-1">parece uma ficha do acervo</Selo>
+                        ) : v.maisDeUmMotor ? (
+                          <Selo className="mt-1">mais de um motor</Selo>
+                        ) : v.preferido && v.situacao === 'achado' ? (
+                          <Selo className="mt-1">canal preferido</Selo>
+                        ) : null}
                       </div>
                     </div>
                   </Td>
@@ -442,7 +677,10 @@ export default function Garimpo() {
 
       {e.ultimasBuscas.length ? (
         <Cartao>
-          <CartaoTopo titulo="Últimas buscas" sub="Pela palavra gasta 100 unidades da cota grátis do YouTube (10 mil por dia); pelo canal que já deu ficha aprovada, 1." />
+          <CartaoTopo
+            titulo="Últimas buscas"
+            sub="Pela palavra gasta 100 unidades da cota grátis do YouTube (10 mil por dia); uma página de canal preferido, 2; o canal que já deu ficha aprovada, 1."
+          />
           <Tabela>
             <thead>
               <tr>
@@ -455,7 +693,7 @@ export default function Garimpo() {
               {e.ultimasBuscas.map((b) => (
                 <tr key={b._id} className="border-t border-borda">
                   <Td className="text-texto">
-                    {b.tipo === 'canal' ? <span className="text-mudo">Canal: </span> : null}
+                    {b.tipo === 'canal' ? <span className="text-mudo">Canal: </span> : b.tipo === 'preferido' ? <span className="text-mudo">Canal preferido: </span> : null}
                     {b.consulta}
                     {b.erro ? <span className="text-erro"> · falhou ({b.erro})</span> : null}
                   </Td>

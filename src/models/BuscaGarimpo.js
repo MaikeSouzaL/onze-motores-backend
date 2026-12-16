@@ -7,7 +7,7 @@ import mongoose from 'mongoose';
  */
 const buscaGarimpoSchema = new mongoose.Schema(
   {
-    tipo: { type: String, required: true }, // busca | canal
+    tipo: { type: String, required: true }, // busca | canal | preferido (uma página dos envios de um canal preferido, 2 unidades)
     consulta: String,
     canalId: String,
     dia: { type: String, index: true }, // AAAA-MM-DD no horário de Brasília

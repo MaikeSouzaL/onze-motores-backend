@@ -24,7 +24,19 @@ import { lerPdf, obterLeituraPdf, listarLeiturasPdf } from "../../controllers/v2
 import { listarAcervo, obterAcervo, pacoteAcervo, versaoDoPacote } from "../../controllers/v2/acervo.js";
 import { editarAcervoPainel, obterAcervoPainel } from "../../controllers/v2/painelAcervo.js";
 import { conferirMotorModelo, preverModelo, treinarModeloAdmin, verModelo, verModeloAdmin } from "../../controllers/v2/modeloMotores.js";
-import { aprovarVideoGarimpo, listarVideosGarimpo, procurarAgora, recusarVideoGarimpo, verGarimpo } from "../../controllers/v2/garimpo.js";
+import {
+  adicionarCanalGarimpo,
+  aprovarVideoGarimpo,
+  listarCanaisGarimpo,
+  listarVideosGarimpo,
+  moverCanalGarimpo,
+  pausarCanalGarimpo,
+  procurarAgora,
+  recusarVideoGarimpo,
+  removerCanalGarimpo,
+  verCanalGarimpo,
+  verGarimpo,
+} from "../../controllers/v2/garimpo.js";
 import {
   listarFavoritos,
   adicionarFavorito,
@@ -179,6 +191,12 @@ router.get("/admin/garimpo/videos", exigirAdmin, assinc(listarVideosGarimpo));
 router.post("/admin/garimpo/procurar", exigirAdmin, limitarTaxa({ nome: "garimpoprocurar", max: 20 }), assinc(procurarAgora));
 router.post("/admin/garimpo/videos/:id/aprovar", exigirAdmin, assinc(aprovarVideoGarimpo));
 router.post("/admin/garimpo/videos/:id/recusar", exigirAdmin, assinc(recusarVideoGarimpo));
+router.get("/admin/garimpo/canais", exigirAdmin, assinc(listarCanaisGarimpo));
+router.post("/admin/garimpo/canais", exigirAdmin, limitarTaxa({ nome: "garimpocanal", max: 30 }), assinc(adicionarCanalGarimpo));
+router.post("/admin/garimpo/canais/:id/mover", exigirAdmin, assinc(moverCanalGarimpo));
+router.post("/admin/garimpo/canais/:id/pausar", exigirAdmin, assinc(pausarCanalGarimpo));
+router.post("/admin/garimpo/canais/:id/ver", exigirAdmin, limitarTaxa({ nome: "garimpovercanal", max: 30 }), assinc(verCanalGarimpo));
+router.delete("/admin/garimpo/canais/:id", exigirAdmin, assinc(removerCanalGarimpo));
 router.put("/admin/painel/acervo/:id", exigirAdmin, assinc(editarAcervoPainel));
 router.get("/admin/painel/usuarios/:uid", exigirAdmin, assinc(usuarioPainel));
 // Devolver um pagamento do Stripe pelo painel: o dinheiro volta e a conta volta ao gratuito na hora.
