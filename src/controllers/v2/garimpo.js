@@ -17,6 +17,7 @@ import {
   recusarVideo,
   removerCanal,
   verCanalAgora,
+  verVideo,
 } from '../../services/garimpoYoutube.service.js';
 
 const erro = (res, status, codigo, mensagem) => res.status(status).json({ success: false, codigo, message: mensagem });
@@ -36,6 +37,15 @@ export async function listarVideosGarimpo(req, res) {
   const pagina = Math.max(1, Math.min(1000, Number.parseInt(req.query.pagina, 10) || 1));
   const r = await listarVideos({ situacao: String(req.query.situacao ?? 'pendente'), pagina });
   res.json({ success: true, data: r.itens, total: r.total, pagina });
+}
+
+/** GET /admin/garimpo/videos/:id: o vídeo com tudo, a transcrição da fala junto. */
+export async function verVideoGarimpo(req, res) {
+  try {
+    res.json({ success: true, data: await verVideo(req.params.id) });
+  } catch (e) {
+    responderErro(res, e);
+  }
 }
 
 // O passo pode levar minutos (a IA assistindo um vídeo) e o nginx corta em 120 s: espera um pouco; se não acabou,

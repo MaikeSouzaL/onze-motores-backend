@@ -447,13 +447,16 @@ test('canal que deu ficha aprovada é revisitado pela lista de envios (1 unidade
   assert.equal(b2.tipo, 'busca');
 });
 
-test('ficha parecida com uma do acervo aparece no aviso para o admin', async () => {
+test('motor que já está no acervo fica repetido e não vai para a conferência (pedido do dono, 16/12)', async () => {
   // A ficha aprovada do vid1 é trifásica, 36 ranhuras, 4 polos, 42 espiras. Um vídeo novo com a mesma
   await VideoGarimpo.create({ videoId: 'vidparecido', titulo: 'Rebobinagem WEG de novo', situacao: 'achado', nota: 20, duracaoSeg: 300 });
   LEITURAS.vidparecido = LEITURAS.vid00000001;
   const v = await lerProximoVideo();
   assert.equal(v.videoId, 'vidparecido');
+  assert.equal(v.situacao, 'repetido');
+  assert.equal(v.motivo, 'esta ficha já está no acervo');
   assert.deepEqual(v.parecidoCom, [chaveDoVideo('vid00000001')]);
+  assert.equal(await AcervoMotor.countDocuments({ chave: chaveDoVideo('vidparecido') }), 0);
 });
 
 test('cota do YouTube acabou: o garimpo para de procurar hoje e o painel mostra', async () => {
@@ -504,10 +507,11 @@ test('o seed do acervo com --limpar nunca apaga a ficha que veio do vídeo', asy
 });
 
 test('aprovar pela função direta também cria a ficha (sem o servidor)', async () => {
-  const v = await VideoGarimpo.findOne({ videoId: 'vidparecido' });
+  const { ficha } = fichaDoVideo({ motor: { ...LEITURAS.vid00000006.motor, espiras: '33' }, video: { titulo: 'WEG 2 cv', canal: 'Canal X' } });
+  const v = await VideoGarimpo.create({ videoId: 'vidaprovard', titulo: 'WEG 2 cv', canal: 'Canal X', situacao: 'pendente', ficha });
   const r = await aprovarVideo(String(v._id), 'adm');
   assert.equal(r.situacao, 'aprovado');
-  assert.equal((await AcervoMotor.findOne({ chave: chaveDoVideo('vidparecido') }).lean()).video, 'https://www.youtube.com/watch?v=vidparecido');
+  assert.equal((await AcervoMotor.findOne({ chave: chaveDoVideo('vidaprovard') }).lean()).video, 'https://www.youtube.com/watch?v=vidaprovard');
 });
 
 test('procurar agora pelo painel dá um passo na hora e devolve o estado', async () => {

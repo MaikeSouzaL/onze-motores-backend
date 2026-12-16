@@ -3,49 +3,61 @@
  * catalogam; o servidor procura, extrai e cadastra também". As regras e a conversão estão em utils/garimpoYoutube.js.
  *
  * Como roda:
- *  - Só de madrugada (GARIMPO_HORAS, padrão 1h às 4h59 no horário de Brasília), um passo a cada 15 min, para não disputar
- *    a IA com quem está usando o app de dia. O admin pode dar um passo na hora pelo painel ("Procurar agora").
+ *  - Só de madrugada (GARIMPO_HORAS, padrão 1h às 4h59 no horário de Brasília), um passo a cada 15 min (mais perto quando
+ *    o limite de leituras é maior, para caber na janela), para não disputar a IA com quem está usando o app de dia. O
+ *    admin pode dar um passo na hora pelo painel ("Procurar agora").
  *  - Cada passo faz uma coisa: manda a IA do Google assistir o melhor vídeo da fila pelo link (o servidor não baixa
  *    vídeo) ou, sem vídeo para ler, procura mais (API oficial do YouTube, com a chave YOUTUBE_API_KEY).
  *  - Limites do dia: GARIMPO_BUSCAS_POR_DIA (padrão 20, cerca de 2 mil das 10 mil unidades grátis do YouTube) e
  *    GARIMPO_VIDEOS_POR_DIA (padrão 6 vídeos para a IA). IA no limite: para até o dia seguinte.
  *  - Canal que já deu ficha aprovada é revisitado a cada 7 dias pela lista de envios (gasta 1 unidade, não 100).
  *  - Canais preferidos (o admin cola o link no painel, pedido do dono): vêm antes de tudo, na ordem da lista. O
- *    garimpo lê a lista de envios do 1º canal de 50 em 50 vídeos e a IA assiste os que servem; acabou o canal, passa
- *    para o próximo; acabaram todos, volta a procurar sozinho pelas palavras. Canal todo visto é conferido uma vez por
- *    dia (vídeo novo). Cada página gasta 2 unidades (GARIMPO_PAGINAS_CANAIS_POR_DIA, padrão 40).
- *  - Só dados de rebobinagem: o que a IA leu com espiras, fio, passo ou ranhuras e ranhuras ou polos vai para a fila
- *    "conferir" do painel (só a placa do motor fica "sem dados"). Só o OK do
- *    admin cria a ficha no acervo (com o canal e o link do vídeo); o app baixa o acervo novo e a IA de motores treina
- *    de novo sozinha.
+ *    garimpo lê a lista de envios do 1º canal de 50 em 50 vídeos e a IA assiste TODOS (pedido do dono, 16/12: o título
+ *    não importa, basta o vídeo mostrar ou falar os dados); vídeo de mais de 25 min é assistido em pedaços, um por
+ *    passo. Acabou o canal, passa para o próximo; acabaram todos, volta a procurar sozinho pelas palavras. Canal todo
+ *    visto é conferido uma vez por dia (vídeo novo). Cada página gasta 2 unidades (GARIMPO_PAGINAS_CANAIS_POR_DIA).
+ *  - A IA ouve e transcreve a fala (a transcrição fica guardada) e devolve todos os motores do vídeo; cada um vira um
+ *    registro. Só dados de rebobinagem: com espiras, fio, passo ou ranhuras e ranhuras ou polos (só a placa fica "sem
+ *    dados").
+ *  - O que já temos não entra de novo ("repetido"): vídeo que já virou ficha do acervo ou motor do app (contas de
+ *    admin) nem gasta a IA; motor lido igual a uma ficha do acervo, a um motor do app ou a outra ficha esperando
+ *    conferência também fica de fora.
+ *  - Motor novo de canal preferido vira ficha do acervo sozinho; o da busca geral espera o OK do admin no painel. A
+ *    ficha leva o canal e o link do vídeo; o app baixa o acervo novo e a IA de motores treina de novo sozinha.
  * GARIMPO_DESLIGADO=1 desliga. Sem a chave do YouTube, nada roda.
  */
 import AcervoMotor from '../models/AcervoMotor.js';
 import BuscaGarimpo from '../models/BuscaGarimpo.js';
 import CanalGarimpo from '../models/CanalGarimpo.js';
+import Motor from '../models/Motor.js';
+import User from '../models/User.js';
 import VideoGarimpo from '../models/VideoGarimpo.js';
 import { registroParaDoc } from '../utils/acervoNormalizacao.js';
 import {
-  NOTA_MINIMA,
-  NOTA_MINIMA_PREFERIDO,
+  FORA_PELO_FILTRO,
+  PEDACO_SEG,
   canalDaApi,
   canalDoLink,
   chaveDoVideo,
   fichaDoVideo,
   listaDeConsultas,
+  juntarMotores,
   listaDeEnviosDoCanal,
   mesmaFicha,
+  mesmoMotorCadastrado,
   motivoDeFora,
   notaDoVideo,
+  pedacosDoVideo,
   resumoDaFicha,
+  trechoDoPedaco,
   videoDaApi,
 } from '../utils/garimpoYoutube.js';
-import { leituraDoVideo, linkDoVideo } from '../utils/leituraVideo.js';
+import { INSTRUCAO_GARIMPO, leituraDoGarimpo, linkDoVideo, textoDoGarimpo } from '../utils/leituraVideo.js';
 import { ErroLeituraIA } from './leituraIA.service.js';
 import { assistirPeloLink, videoIaLigada } from './leituraVideo.service.js';
+import { baixarImagensDoYoutube, baixarMiniatura } from './videoFerramentas.service.js';
 
 const API = 'https://www.googleapis.com/youtube/v3';
-const PASSO_MS = 15 * 60_000;
 const CANAL_DE_NOVO_MS = 7 * 24 * 3600_000;
 const PREFERIDO_DE_NOVO_MS = 24 * 3600_000;
 const PREFERIDO_COM_ERRO_MS = 6 * 3600_000;
@@ -79,6 +91,13 @@ export function diaEHora(agora = new Date()) {
   const dia = new Intl.DateTimeFormat('en-CA', { timeZone: BRASILIA, year: 'numeric', month: '2-digit', day: '2-digit' }).format(agora);
   const hora = Number(new Intl.DateTimeFormat('en-US', { timeZone: BRASILIA, hour: 'numeric', hourCycle: 'h23' }).format(agora));
   return { dia, hora };
+}
+
+/** Um passo a cada 15 min; com limite de leituras maior, mais perto (até 2 min), para as leituras caberem na janela. */
+export function intervaloDoPasso() {
+  const { de, ate } = janela();
+  const minutos = (((ate - de + 24) % 24) + 1) * 60;
+  return Math.max(2, Math.min(15, Math.floor(minutos / (limiteDeVideos() + 4)))) * 60_000;
 }
 
 export function dentroDaJanela(agora = new Date()) {
@@ -140,16 +159,14 @@ export function zerarEstadoDoGarimpo() {
  * Vídeos de canal preferido entram com a prioridade do canal (e a nota mínima menor); os que o garimpo já conhecia
  * na fila ganham a prioridade, e os que tinham ficado de fora só pela nota voltam para a fila.
  */
-async function guardarVideos(ids, consulta, { notaMinima = NOTA_MINIMA, preferido = false, prioridade = 0 } = {}) {
+async function guardarVideos(ids, consulta, { preferido = false, prioridade = 0 } = {}) {
   const ja = new Set(await VideoGarimpo.find({ videoId: { $in: ids } }).distinct('videoId'));
   const novos = ids.filter((id) => !ja.has(id));
   let servem = 0;
   if (preferido && ja.size) {
     const conhecidos = [...ja];
-    const voltaram = await VideoGarimpo.updateMany(
-      { videoId: { $in: conhecidos }, situacao: 'fora', motivo: 'não parece de rebobinagem', nota: { $gte: notaMinima } },
-      { $set: { situacao: 'achado' }, $unset: { motivo: 1 } },
-    );
+    // Canal preferido vê todos: o que tinha ficado de fora só pelo título ou pela duração volta para a fila
+    const voltaram = await VideoGarimpo.updateMany({ videoId: { $in: conhecidos }, situacao: 'fora', motivo: { $in: FORA_PELO_FILTRO } }, { $set: { situacao: 'achado' }, $unset: { motivo: 1 } });
     servem += voltaram.modifiedCount ?? 0;
     await VideoGarimpo.updateMany({ videoId: { $in: conhecidos }, situacao: 'achado' }, { $set: { preferido: true, prioridade } });
   }
@@ -158,7 +175,7 @@ async function guardarVideos(ids, consulta, { notaMinima = NOTA_MINIMA, preferid
   for (const item of r?.items ?? []) {
     const v = videoDaApi(item);
     if (!v.videoId) continue;
-    const motivo = motivoDeFora(v, notaMinima);
+    const motivo = motivoDeFora(v, { preferido });
     if (!motivo) servem++;
     await VideoGarimpo.updateOne(
       { videoId: v.videoId },
@@ -233,6 +250,22 @@ export async function recalcularPrioridades() {
   const ids = canais.map((c) => c.canalId);
   await VideoGarimpo.updateMany({ preferido: true, canalId: { $nin: ids } }, { $set: { preferido: false, prioridade: 0 } });
   await Promise.all(canais.map((c, i) => VideoGarimpo.updateMany({ canalId: c.canalId, situacao: { $in: ['achado', 'lendo'] } }, { $set: { preferido: true, prioridade: PRIORIDADE_MAX - i } })));
+  // Canal preferido vê todos os vídeos (pedido do dono, 16/12): o que ficou de fora só pelo título ou pela duração volta
+  // para a fila, com a nota de agora (que conta "2CV", "monofásico", "90×70", a marca...) para ler os melhores antes.
+  for (const [i, c] of canais.entries()) {
+    const lista = await VideoGarimpo.find({ canalId: c.canalId, $or: [{ situacao: 'achado' }, { situacao: 'fora', motivo: { $in: FORA_PELO_FILTRO } }] })
+      .select('titulo descricao')
+      .lean();
+    if (!lista.length) continue;
+    await VideoGarimpo.bulkWrite(
+      lista.map((v) => ({
+        updateOne: {
+          filter: { _id: v._id, situacao: { $in: ['achado', 'fora'] } },
+          update: { $set: { situacao: 'achado', preferido: true, prioridade: PRIORIDADE_MAX - i, nota: notaDoVideo(v) }, $unset: { motivo: 1 } },
+        },
+      })),
+    );
+  }
 }
 
 /** O canal preferido da vez: o 1º da lista que ainda tem vídeo para ver, ou que não é conferido há um dia (vídeo novo). */
@@ -262,7 +295,7 @@ export async function verCanal(canal, agora = Date.now()) {
     });
     const ids = [...new Set((r?.items ?? []).map((i) => i?.contentDetails?.videoId).filter(Boolean))];
     const antes = await CanalGarimpo.countDocuments({ ordem: { $lt: canal.ordem } });
-    const { novos, servem } = await guardarVideos(ids, `canal preferido: ${registro.consulta}`, { notaMinima: NOTA_MINIMA_PREFERIDO, preferido: true, prioridade: PRIORIDADE_MAX - antes });
+    const { novos, servem } = await guardarVideos(ids, `canal preferido: ${registro.consulta}`, { preferido: true, prioridade: PRIORIDADE_MAX - antes });
     if (!canal.vistoTudo) {
       canal.vistos = (canal.vistos ?? 0) + ids.length;
       if (r?.nextPageToken) canal.proximaPagina = r.nextPageToken;
@@ -293,8 +326,8 @@ export async function verCanal(canal, agora = Date.now()) {
 
 /** As fichas do acervo que parecem a mesma do vídeo (mesmo tipo, ranhuras, polos e espiras). */
 async function parecidosNoAcervo(ficha) {
-  if (!ficha?.z || !ficha?.p) return [];
-  const docs = await AcervoMotor.find({ fase: ficha.t === 'm' ? 1 : 3, ranhuras: ficha.z, polos: ficha.p })
+  if (!ficha?.z) return [];
+  const docs = await AcervoMotor.find({ fase: ficha.t === 'm' ? 1 : 3, ranhuras: ficha.z, polos: ficha.p ?? null })
     .select('chave fase ranhuras polos potenciaCv enrolamentos')
     .lean();
   return docs
@@ -303,56 +336,218 @@ async function parecidosNoAcervo(ficha) {
     .slice(0, 5);
 }
 
-/** A IA assiste o melhor vídeo da fila pelo link (canais preferidos primeiro). Devolve o vídeo lido (ou null com a fila vazia). */
+/** O id do vídeo no YouTube (os motores 2, 3... de um vídeo têm "<id>~2" no registro). */
+const youtubeDe = (v) => v.youtubeId || v.videoId;
+const escaparRegex = (t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A ficha curta no formato do acervo (o que `mesmaFicha` compara). */
+const docDaFicha = (f) => ({ fase: f?.t === 'm' ? 1 : 3, ranhuras: f?.z, polos: f?.p, potenciaCv: f?.cv, enrolamentos: f?.e });
+const uidsDosAdmins = () => User.distinct('uid', { role: 'admin' });
+
+/**
+ * O vídeo já virou cadastro? (pedido do dono, 16/12: "motores que já possuímos cadastrados ou vídeos que ele já olhou
+ * não entram no banco e ele não assiste novamente"). Antes de gastar a IA: ficha do acervo com este vídeo, ou motor de
+ * uma conta de admin com o link dele. { motivo, parecidoCom } ou null.
+ */
+async function videoJaCadastrado(youtubeId) {
+  const re = new RegExp(escaparRegex(youtubeId));
+  const ficha = await AcervoMotor.findOne({ video: re }).select('chave').lean();
+  if (ficha) return { motivo: 'a ficha deste vídeo já está no acervo', parecidoCom: [ficha.chave] };
+  const admins = await uidsDosAdmins();
+  if (admins.length && (await Motor.exists({ uid: { $in: admins }, videoUrl: re }))) return { motivo: 'este vídeo já foi usado para cadastrar um motor no app', parecidoCom: [] };
+  return null;
+}
+
+/**
+ * O motor lido já está cadastrado? A mesma ficha no acervo, o mesmo motor numa conta de admin (potência, polos ou
+ * ranhuras, marca e as mesmas espiras), outra ficha esperando conferência ou outro motor do mesmo vídeo.
+ */
+async function motorJaTemos(ficha, motor, { videoId, outras, doApp }) {
+  const noAcervo = await parecidosNoAcervo(ficha);
+  if (noAcervo.length) return { motivo: 'esta ficha já está no acervo', parecidoCom: noAcervo };
+  if (outras.some((f) => mesmaFicha(ficha, docDaFicha(f)))) return { motivo: 'o mesmo motor já saiu deste vídeo', parecidoCom: [] };
+  const pendentes = await VideoGarimpo.find({ situacao: 'pendente', videoId: { $ne: videoId }, 'ficha.z': ficha.z ?? null, 'ficha.p': ficha.p ?? null })
+    .select('ficha')
+    .limit(500)
+    .lean();
+  if (pendentes.some((p) => mesmaFicha(ficha, docDaFicha(p.ficha)))) return { motivo: 'o mesmo motor já espera conferência, de outro vídeo', parecidoCom: [] };
+  if (doApp.some((m) => mesmoMotorCadastrado(motor, m))) return { motivo: 'já temos este motor cadastrado no app (mesma potência, polos, ranhuras e espiras)', parecidoCom: [] };
+  return null;
+}
+
+/** A ficha do vídeo entra no acervo com o canal e o link do vídeo. Pôr de novo não cria outra. */
+async function porNoAcervo(v, agora) {
+  const chave = chaveDoVideo(v.videoId);
+  const doc = registroParaDoc(v.ficha, chave, undefined);
+  delete doc.seedVersao; // a versão do pacote do acervo não depende do lote do arquivo
+  Object.assign(doc, { origem: 'youtube', video: linkDoVideo(youtubeDe(v)), aprovadoEm: agora });
+  await AcervoMotor.updateOne({ chave }, { $setOnInsert: doc }, { upsert: true });
+  v.situacao = 'aprovado';
+  v.acervoChave = chave;
+  v.decididoEm = agora;
+}
+
+/** A capa do vídeo e as 3 imagens que o YouTube tira dele: a IA lê os dados escritos nelas também (a capa às vezes é a ficha). */
+async function imagensDoVideo(id) {
+  const [capa, quadros] = await Promise.all([baixarMiniatura(id).catch(() => null), baixarImagensDoYoutube(id).catch(() => [])]);
+  const lista = [...(capa ? [capa] : []), ...quadros.map((q) => q.buffer)];
+  return lista.map((buffer, i) => ({ numero: i + 1, base64: buffer.toString('base64') }));
+}
+
+/** Conta a leitura da IA no dia (o limite do dia conta pedaços: vídeo longo gasta uma leitura por pedaço). */
+function contarLeitura(v, dia) {
+  if (v.lidoDia === dia) v.leiturasNoDia = (v.leiturasNoDia ?? 1) + 1;
+  else {
+    v.lidoDia = dia;
+    v.leiturasNoDia = 1;
+  }
+}
+
+/** Leituras da IA no dia (pedaços de vídeo assistidos). */
+async function leiturasDoDia(dia) {
+  const r = await VideoGarimpo.aggregate([{ $match: { lidoDia: dia } }, { $group: { _id: null, n: { $sum: { $ifNull: ['$leiturasNoDia', 1] } } } }]);
+  return r[0]?.n ?? 0;
+}
+
+/** O registro do motor `numero` de um vídeo com vários (o 1º é o próprio vídeo). */
+async function registroDoMotor(v, numero, total) {
+  const videoId = `${youtubeDe(v)}~${numero}`;
+  const ja = await VideoGarimpo.findOne({ videoId });
+  if (ja) return ja;
+  const copia = ['titulo', 'canal', 'canalId', 'publicadoEm', 'duracaoSeg', 'consulta', 'nota', 'preferido', 'prioridade', 'modeloIA', 'lidoEm'];
+  return new VideoGarimpo({ ...Object.fromEntries(copia.map((k) => [k, v[k]])), videoId, youtubeId: youtubeDe(v), numeroDoMotor: numero, motoresNoVideo: total, situacao: 'lendo' });
+}
+
+/**
+ * Fim da leitura: cada motor lido vira um registro. Sem os dados de rebobinagem, "sem dados"; já temos, "repetido";
+ * novo de canal preferido, ficha do acervo na hora; novo da busca geral, "pendente" (o admin confere).
+ */
+async function concluirLeitura(v, motores, agora) {
+  if (!motores.length) {
+    v.situacao = 'sem-dados';
+    v.motivo = 'o vídeo não mostra nem fala os dados de um motor';
+    await v.save();
+    return;
+  }
+  const admins = await uidsDosAdmins();
+  const doApp = admins.length
+    ? await Motor.find({ uid: { $in: admins } })
+        .select('marca potencia rotacao canal fase espiras bobinagem')
+        .sort({ updatedAt: -1 })
+        .limit(5000)
+        .lean()
+    : [];
+  const feitas = [];
+  for (const [i, { motor, duvidas }] of motores.entries()) {
+    const alvo = i === 0 ? v : await registroDoMotor(v, i + 1, motores.length);
+    if (motores.length > 1) {
+      alvo.numeroDoMotor = i + 1;
+      alvo.motoresNoVideo = motores.length;
+    }
+    const { ficha, falta } = fichaDoVideo({ motor, video: v });
+    Object.assign(alvo, { motor, ficha, resumo: resumoDaFicha(ficha), falta, duvidas, maisDeUmMotor: motores.length > 1 });
+    if (falta.length) {
+      alvo.situacao = 'sem-dados';
+      alvo.motivo = `falta ${falta.join(', ')}`;
+    } else {
+      const ja = await motorJaTemos(ficha, motor, { videoId: alvo.videoId, outras: feitas, doApp });
+      feitas.push(ficha);
+      if (ja) {
+        alvo.situacao = 'repetido';
+        alvo.motivo = ja.motivo;
+        alvo.parecidoCom = ja.parecidoCom;
+      } else if (v.preferido) {
+        await porNoAcervo(alvo, agora);
+        alvo.decididoPor = 'garimpo';
+      } else {
+        alvo.parecidoCom = [];
+        alvo.situacao = 'pendente';
+      }
+    }
+    await alvo.save();
+  }
+}
+
+/**
+ * A IA assiste o melhor vídeo da fila pelo link (canais preferidos primeiro): ouve e transcreve a fala, lê as imagens e
+ * devolve todos os motores. Vídeo longo de canal preferido: um pedaço de 25 min por vez (o vídeo volta para a fila até
+ * o último). Vídeo que já virou cadastro fica "repetido" sem gastar a IA. Devolve o vídeo lido (ou null com a fila vazia).
+ */
 export async function lerProximoVideo(agora = Date.now()) {
   const { dia } = diaEHora(new Date(agora));
   const pausados = await canaisPausados();
-  const v = await VideoGarimpo.findOneAndUpdate(
-    { situacao: 'achado', canalId: { $nin: pausados } },
-    { $set: { situacao: 'lendo', lidoEm: new Date(agora), lidoDia: dia } },
-    { sort: { prioridade: -1, nota: -1, publicadoEm: -1 }, returnDocument: 'after' },
-  );
-  if (!v) return null;
-  try {
-    const r = await assistirPeloLink({ url: linkDoVideo(v.videoId), maxSegundos: Math.min(v.duracaoSeg || 1500, 1500) });
-    v.modeloIA = r.modelo;
-    const lido = leituraDoVideo(r.obj, { duracao: v.duracaoSeg });
-    if (lido.naoEMotor || !Object.keys(lido.motor ?? {}).length) {
-      v.situacao = 'sem-dados';
-      v.motivo = 'o vídeo não mostra os dados de um motor';
-    } else {
-      const { ficha, falta } = fichaDoVideo({ motor: lido.motor, video: v });
-      v.motor = lido.motor;
-      v.ficha = ficha;
-      v.resumo = resumoDaFicha(ficha);
-      v.falta = falta;
-      v.duvidas = lido.duvidas;
-      v.maisDeUmMotor = lido.maisDeUmMotor;
-      if (falta.length) {
-        v.situacao = 'sem-dados';
-        v.motivo = `falta ${falta.join(', ')}`;
-      } else {
-        v.parecidoCom = await parecidosNoAcervo(ficha);
-        v.situacao = 'pendente';
-      }
+  let v = null;
+  for (let i = 0; i < 50 && !v; i++) {
+    const c = await VideoGarimpo.findOneAndUpdate(
+      { situacao: 'achado', canalId: { $nin: pausados } },
+      { $set: { situacao: 'lendo', lidoEm: new Date(agora) } },
+      { sort: { prioridade: -1, nota: -1, publicadoEm: -1 }, returnDocument: 'after' },
+    );
+    if (!c) return null;
+    const ja = c.pedacosLidos ? null : await videoJaCadastrado(youtubeDe(c));
+    if (!ja) v = c;
+    else {
+      c.situacao = 'repetido';
+      c.motivo = ja.motivo;
+      c.parecidoCom = ja.parecidoCom;
+      await c.save();
     }
+  }
+  if (!v) return null;
+  const pedacos = v.preferido ? pedacosDoVideo(v.duracaoSeg) : 1;
+  const n = Math.min(v.pedacosLidos ?? 0, pedacos - 1);
+  const { inicio, fim } = pedacos > 1 ? trechoDoPedaco(n, v.duracaoSeg) : { inicio: 0, fim: Math.min(v.duracaoSeg || PEDACO_SEG, PEDACO_SEG) };
+  let lido;
+  try {
+    const imagens = n === 0 ? await imagensDoVideo(youtubeDe(v)) : [];
+    const r = await assistirPeloLink({
+      url: linkDoVideo(youtubeDe(v)),
+      inicio,
+      maxSegundos: fim,
+      imagens,
+      sistema: INSTRUCAO_GARIMPO,
+      texto: textoDoGarimpo({ titulo: v.titulo, inicio, fim, pedaco: n + 1, pedacos }),
+    });
+    v.modeloIA = r.modelo;
+    lido = leituraDoGarimpo(r.obj, { duracao: v.duracaoSeg });
   } catch (e) {
     const ocupado = e instanceof ErroLeituraIA && (e.ocupado || e.codigo === 'ia-desligada');
     if (ocupado) {
       // IA no limite ou sem chave: o vídeo volta para a fila e o garimpo não lê mais hoje
       v.situacao = 'achado';
-      v.lidoDia = undefined;
-      v.lidoEm = undefined;
       estado.iaPausadaAte = agora + 6 * 3600_000;
     } else {
+      contarLeitura(v, dia);
       v.situacao = 'erro';
       v.erro = String(e?.message ?? 'falhou').slice(0, 300);
     }
     await v.save();
     throw e;
   }
-  await v.save();
+  contarLeitura(v, dia);
+  if (pedacos > 1) v.pedacos = pedacos;
+  v.pedacosLidos = n + 1;
+  v.transcricao = [...(Array.isArray(v.transcricao) ? v.transcricao : []), ...lido.transcricao].slice(0, 6000);
+  v.markModified('transcricao');
+  const motores = juntarMotores([...(Array.isArray(v.parcial) ? v.parcial : []), ...lido.motores]);
+  if (n + 1 < pedacos) {
+    v.parcial = motores;
+    v.markModified('parcial');
+    v.situacao = 'achado';
+    await v.save();
+    return v;
+  }
+  v.parcial = undefined;
+  await concluirLeitura(v, motores, new Date(agora));
   return v;
+}
+
+/** O que o passo fez com o vídeo, para o painel. */
+function textoDaLeitura(v) {
+  if (v.situacao === 'achado' && v.pedacos > 1) return `assistiu o pedaço ${v.pedacosLidos} de ${v.pedacos} de "${v.titulo}"`;
+  const mais = v.motoresNoVideo > 1 ? ` (${v.motoresNoVideo} motores no vídeo)` : '';
+  if (v.situacao === 'aprovado') return `leu "${v.titulo}": cadastrou a ficha no acervo${mais}`;
+  if (v.situacao === 'pendente') return `leu "${v.titulo}": ficha para conferir${mais}`;
+  return `leu "${v.titulo}": ${v.motivo || v.situacao}${mais}`;
 }
 
 /* ---------- um passo ---------- */
@@ -377,7 +572,7 @@ export async function passoDoGarimpo(agora = Date.now()) {
     const [buscas, paginas, lidos, fila, filaPreferida] = await Promise.all([
       BuscaGarimpo.countDocuments({ dia, tipo: { $ne: 'preferido' } }),
       BuscaGarimpo.countDocuments({ dia, tipo: 'preferido' }),
-      VideoGarimpo.countDocuments({ lidoDia: dia }),
+      leiturasDoDia(dia),
       VideoGarimpo.countDocuments({ situacao: 'achado', canalId: { $nin: pausados } }),
       VideoGarimpo.countDocuments({ situacao: 'achado', preferido: true, canalId: { $nin: pausados } }),
     ]);
@@ -385,10 +580,12 @@ export async function passoDoGarimpo(agora = Date.now()) {
     const podeProcurar = buscas < limiteDeBuscas() && youtubeOk;
     const podeLer = lidos < limiteDeVideos() && agora >= estado.iaPausadaAte && videoIaLigada();
     const lerPreferido = podeLer && filaPreferida > 0;
-    const canal = !lerPreferido && youtubeOk && paginas < limiteDePaginasDeCanais() && filaPreferida < FILA_CHEIA ? await canalParaVer(agora) : null;
+    // Fila cheia não para a lista do canal quando a IA já leu o do dia: a cota do YouTube que sobra conhece o canal
+    // inteiro, e a IA lê primeiro os vídeos que mais parecem ter os dados
+    const canal = !lerPreferido && youtubeOk && paginas < limiteDePaginasDeCanais() && (filaPreferida < FILA_CHEIA || !podeLer) ? await canalParaVer(agora) : null;
     const ler = async () => {
       const v = await lerProximoVideo(agora);
-      return v ? `leu "${v.titulo}": ${v.situacao === 'pendente' ? 'ficha para conferir' : v.motivo || v.situacao}` : 'fila vazia';
+      return v ? textoDaLeitura(v) : 'fila vazia';
     };
     let feito;
     if (lerPreferido) {
@@ -427,10 +624,12 @@ export function iniciarGarimpo() {
     console.log('[garimpo] parado: falta a chave da API do YouTube (scripts/ligar-youtube.sh)');
     return;
   }
-  VideoGarimpo.updateMany({ situacao: 'lendo' }, { $set: { situacao: 'achado' }, $unset: { lidoDia: 1, lidoEm: 1 } }).catch(() => {});
+  VideoGarimpo.updateMany({ situacao: 'lendo' }, { $set: { situacao: 'achado' } }).catch(() => {});
+  // Canal preferido vê todos os vídeos: o que ficou de fora só pelo título (regra antiga) volta para a fila
+  recalcularPrioridades().catch(() => {});
   relogio = setInterval(() => {
     if (dentroDaJanela()) passoDoGarimpo().catch(() => {});
-  }, PASSO_MS);
+  }, intervaloDoPasso());
   relogio.unref?.();
   const { de, ate } = janela();
   console.log(`[garimpo] ligado: das ${de}h às ${ate}h59 (Brasília), até ${limiteDeBuscas()} buscas e ${limiteDeVideos()} vídeos por dia`);
@@ -445,7 +644,7 @@ export async function estadoDoGarimpo(agora = Date.now()) {
   const [buscasHoje, paginasHoje, lidosHoje, ultimasBuscas] = await Promise.all([
     BuscaGarimpo.countDocuments({ dia, tipo: { $ne: 'preferido' } }),
     BuscaGarimpo.countDocuments({ dia, tipo: 'preferido' }),
-    VideoGarimpo.countDocuments({ lidoDia: dia }),
+    leiturasDoDia(dia),
     BuscaGarimpo.find().sort({ createdAt: -1 }).limit(8).select('tipo consulta achados novos servem erro createdAt').lean(),
   ]);
   const { de, ate } = janela();
@@ -455,7 +654,7 @@ export async function estadoDoGarimpo(agora = Date.now()) {
     chaveRecusada: estado.chaveRecusada,
     iaLigada: videoIaLigada(),
     desligado: garimpoDesligado(),
-    janela: { de, ate },
+    janela: { de, ate, passoMin: intervaloDoPasso() / 60_000 },
     hoje: { buscas: buscasHoje, limiteBuscas: limiteDeBuscas(), paginasCanais: paginasHoje, limitePaginasCanais: limiteDePaginasDeCanais(), videos: lidosHoje, limiteVideos: limiteDeVideos() },
     cotaYoutubeAcabouHoje: estado.cotaYoutubeDia === dia,
     iaPausadaAte: estado.iaPausadaAte > agora ? new Date(estado.iaPausadaAte) : null,
@@ -468,7 +667,7 @@ export async function estadoDoGarimpo(agora = Date.now()) {
   };
 }
 
-const SITUACOES_DA_LISTA = ['pendente', 'aprovado', 'recusado', 'sem-dados', 'achado', 'erro', 'fora'];
+const SITUACOES_DA_LISTA = ['pendente', 'aprovado', 'repetido', 'recusado', 'sem-dados', 'achado', 'erro', 'fora'];
 
 export async function listarVideos({ situacao = 'pendente', pagina = 1, porPagina = 30 } = {}) {
   const s = SITUACOES_DA_LISTA.includes(situacao) ? situacao : 'pendente';
@@ -480,10 +679,19 @@ export async function listarVideos({ situacao = 'pendente', pagina = 1, porPagin
       .sort(ordem)
       .skip((Math.max(1, pagina) - 1) * porPagina)
       .limit(porPagina)
-      .select('-descricao')
+      .select('-descricao -transcricao -parcial')
       .lean(),
   ]);
   return { total, itens };
+}
+
+/** Um vídeo com tudo, a transcrição da fala junto (para o detalhe no painel). */
+export async function verVideo(id) {
+  const v = /^[a-f0-9]{24}$/i.test(String(id)) ? await VideoGarimpo.findById(id).select('-parcial').lean() : null;
+  if (!v) throw new ErroGarimpo(404, 'NAO_ENCONTRADO', 'Vídeo não encontrado.');
+  // O 2º, 3º... motor de um vídeo: a fala transcrita fica no registro do 1º
+  if (v.youtubeId && !v.transcricao) v.transcricao = (await VideoGarimpo.findOne({ videoId: v.youtubeId }).select('transcricao').lean())?.transcricao;
+  return v;
 }
 
 export class ErroGarimpo extends Error {
@@ -499,14 +707,7 @@ export async function aprovarVideo(id, uid, agora = new Date()) {
   const v = await VideoGarimpo.findById(id);
   if (!v) throw new ErroGarimpo(404, 'NAO_ENCONTRADO', 'Vídeo não encontrado.');
   if (v.situacao !== 'pendente') throw new ErroGarimpo(409, 'JA_DECIDIDO', 'Este vídeo já foi conferido.');
-  const chave = chaveDoVideo(v.videoId);
-  const doc = registroParaDoc(v.ficha, chave, undefined);
-  delete doc.seedVersao; // a versão do pacote do acervo não depende do lote do arquivo
-  Object.assign(doc, { origem: 'youtube', video: linkDoVideo(v.videoId), aprovadoEm: agora });
-  await AcervoMotor.updateOne({ chave }, { $setOnInsert: doc }, { upsert: true });
-  v.situacao = 'aprovado';
-  v.acervoChave = chave;
-  v.decididoEm = agora;
+  await porNoAcervo(v, agora);
   v.decididoPor = uid;
   await v.save();
   return v.toObject();

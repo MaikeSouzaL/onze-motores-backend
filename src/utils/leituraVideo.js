@@ -74,6 +74,53 @@ ${REGRAS_E_SAIDA.replace(
 
 export const TEXTO_VIDEO = 'Entenda o motor deste vídeo e devolva o JSON.';
 
+/**
+ * Garimpo do YouTube (pedido do dono, 16/12/2026): "basta no vídeo ele falar os dados do motor"; "deve olhar também as
+ * transcrições das falas". A IA assiste pelo link, transcreve a fala e devolve TODOS os motores com dados no vídeo.
+ * Vídeo longo vem em pedaços de até 25 min: `trecho` diz qual (os tempos contam do começo do vídeo inteiro).
+ */
+export const INSTRUCAO_GARIMPO = `Você assiste vídeos do YouTube de rebobinadores de motores elétricos no Brasil e tira deles os dados de cada motor (ou gerador, alternador, bomba, ventilador) que o vídeo mostra ou fala, e devolve tudo em JSON.
+O título nem sempre diz que é rebobinagem: o que vale é o que aparece nas imagens e o que é falado.
+Assista o trecho inteiro: olhe as imagens (placa do motor, anotações, fichas, bobinas, medidas, legendas e textos na tela) e escute tudo o que é falado.
+Primeiro transcreva a fala; depois use a transcrição junto com as imagens para preencher os dados. Dados ditos em voz alta (espiras, fio, passo, ranhuras, potência, ligação) valem tanto quanto os escritos.
+${ONDE_HA_DADOS}
+As imagens numeradas que vierem junto são do próprio vídeo (a capa e quadros que o YouTube tirou dele): leia os dados escritos nelas também.
+Regras:
+- Use só o que aparece nas imagens, é falado ou está escrito no título e na descrição. Não invente valores.
+- Tempos sempre em segundos (número), contados do começo do vídeo inteiro.
+- Responda SÓ com um objeto JSON, sem nenhum texto antes ou depois.
+
+O objeto tem:
+- "transcricao": tudo o que é falado no trecho, do começo ao fim, palavra por palavra, em trechos de uma ou duas frases: [{ "inicio": 0, "fim": 4.5, "texto": "..." }]. [] se não há fala.
+- "motores": um item para cada motor com dados no trecho, na ordem em que aparecem; o mesmo motor uma vez só, juntando tudo o que foi mostrado e falado dele. Cada item tem os campos abaixo e "duvidas": nomes dos campos com dúvida (áudio ruim, imagem borrada, valores diferentes em momentos diferentes).
+- Se o trecho não trouxer dados de nenhum motor: "motores": [].
+
+Campos de cada motor:
+${CAMPOS_PARA_IA}`;
+
+export const textoDoGarimpo = ({ titulo, inicio = 0, fim, pedaco = 1, pedacos = 1 } = {}) =>
+  `${titulo ? `Título do vídeo: ${String(titulo).slice(0, 300)}\n` : ''}${
+    pedacos > 1 ? `Este é o pedaço ${pedaco} de ${pedacos} do vídeo: de ${Math.round(inicio)} s a ${Math.round(fim)} s.\n` : ''
+  }Transcreva a fala, tire os dados de todos os motores e devolva o JSON.`;
+
+/**
+ * Resposta da IA do garimpo: a transcrição (com os tempos) e os motores [{ motor, duvidas }]. Aceita também a resposta
+ * antiga, de um motor só ("motor").
+ */
+export function leituraDoGarimpo(obj, { duracao } = {}) {
+  const o = obj && typeof obj === 'object' ? obj : {};
+  const transcricao = transcricaoDe(o.transcricao, duracao);
+  if (o.naoEMotor === true) return { transcricao, motores: [] };
+  const brutos = Array.isArray(o.motores) ? o.motores : o.motor && typeof o.motor === 'object' ? [{ ...o.motor, duvidas: o.duvidas }] : [];
+  const motores = [];
+  for (const m of brutos.slice(0, 10)) {
+    if (!m || typeof m !== 'object' || m.naoEMotor === true) continue;
+    const lidos = motorDaLeitura(m);
+    if (lidos.motor && Object.keys(lidos.motor).length) motores.push({ motor: lidos.motor, duvidas: lidos.duvidas ?? [] });
+  }
+  return { transcricao, motores };
+}
+
 /** Segunda olhada (vídeo baixado): as imagens do vídeo em que há dados escritos, de perto e em alta resolução. */
 export const INSTRUCAO_DADOS_NAS_IMAGENS = `Você lê fotos tiradas de um vídeo em que um rebobinador de motores elétricos no Brasil mostra os dados de rebobinagem de um motor.
 As fotos estão em alta resolução e mostram dados escritos: o selo ou a placa do motor, fichas, anotações em papel ou caderno, quadro branco ou a tela de um celular ou computador. Cada foto vem com o tempo, em segundos, em que aparece no vídeo.

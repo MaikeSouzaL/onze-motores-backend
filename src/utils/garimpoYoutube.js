@@ -5,14 +5,15 @@
  * Do jeito que as regras do YouTube permitem: os vídeos são achados pela API oficial (YouTube Data API v3) e a IA do
  * Google assiste pelo link, vendo as imagens, ouvindo a fala e lendo a tela. O servidor não baixa vídeo de ninguém.
  * Cada motor lido vai para a fila "conferir" do painel; só depois do OK do admin vira ficha do acervo, com o nome do
- * canal e o link do vídeo (o crédito fica com quem gravou).
+ * canal e o link do vídeo (o crédito fica com quem gravou). Nos canais preferidos do admin (pedido do dono, 16/12) a IA
+ * assiste todos os vídeos, ouve e transcreve a fala, e o motor com os dados completos vira ficha sozinho.
  *
  * Aqui ficam as partes sem rede: as buscas, a nota do vídeo, a duração e a conversão do motor lido para a ficha do
  * acervo (formato curto, o mesmo do arquivo do acervo).
  */
 import crypto from 'node:crypto';
 import * as calc from '../ia/rebobinagem.gerado.js';
-import { idDoYoutube } from './leituraVideo.js';
+import { compararMotores, idDoYoutube, mesmoValorNoCampo } from './leituraVideo.js';
 import { normalizarTexto } from './seguranca.js';
 
 /* ---------- o que procurar ---------- */
@@ -49,7 +50,24 @@ export function listaDeConsultas() {
 
 /* ---------- o vídeo serve? ---------- */
 
-const BONS = [/rebobin/, /bobinag/, /enrolament/, /espira/, /\bpasso\b/, /\bfio\b|\bawg\b/, /ranhur|\bcanais\b/, /\bbobina/, /\bdados\b/, /\bcv\b|\bhp\b/, /\bpolos\b/];
+// Cada sinal vale 1. Os títulos dos rebobinadores costumam ser só os dados: "WEG 2CV MONOFASICO 220V 2 POLOS 90×70".
+const BONS = [
+  /rebobin/,
+  /bobinag/,
+  /enrolament/,
+  /espira/,
+  /\bpass[oe]s?\b/,
+  /\bfio\b|\bawg\b/,
+  /ranhur|\bcanais\b|\d\s*canal\b/,
+  /\bbobina/,
+  /\bdados\b/,
+  /\d\s*(?:cv|hp|kva|kw)\b|\bcv\b|\bhp\b/, // "2CV", "1/2cv", "3,5kva"
+  /\bpolos\b/,
+  /monofasic|trifasic|bifasic/,
+  /\b\d{2,3}\s*[x×*]\s*\d{2,3}\b/, // pacote × diâmetro: "90×70"
+  /esquema|ligac|estrela|triangulo|dahlander/,
+  new RegExp(`\\b(?:${MARCAS.map((m) => normalizarTexto(m)).join('|')})\\b`),
+];
 const RUINS = [/\bcurso\b|\baula \d|\bmodulo\b/, /energia livre|moto perpetuo|gerador infinito/, /\bdrone\b|carro eletrico|bicicleta eletrica/, /\bunboxing\b|\breview\b/];
 
 /** Nota do vídeo pelo título e pela descrição: quanto mais termos de rebobinagem, maior. Curso, energia livre etc. perdem. */
@@ -64,8 +82,22 @@ export function notaDoVideo({ titulo = '', descricao = '' } = {}) {
 export const DURACAO_MINIMA = 20;
 export const DURACAO_MAXIMA = 25 * 60;
 export const NOTA_MINIMA = 3;
-/** Nos canais que o admin escolheu basta menos: o canal já é de motores, e um título como "Rebobinando motor de esmeril" serve. */
-export const NOTA_MINIMA_PREFERIDO = 2;
+/** Motivos de fora que são só o filtro do título e da duração: nos canais preferidos esses vídeos voltam para a fila. */
+export const FORA_PELO_FILTRO = ['não parece de rebobinagem', 'curto demais', 'mais de 25 minutos'];
+
+/* ---------- vídeo longo: a IA assiste em pedaços ---------- */
+
+/** A IA assiste até 25 min de cada vez; vídeo mais longo de canal preferido é lido em pedaços, um por passo. */
+export const PEDACO_SEG = 25 * 60;
+/** No máximo 6 pedaços (2 h 30 min): o resto de uma transmissão mais longa fica sem ler. */
+export const MAX_PEDACOS = 6;
+export const pedacosDoVideo = (duracaoSeg) => (duracaoSeg > PEDACO_SEG ? Math.min(MAX_PEDACOS, Math.ceil(duracaoSeg / PEDACO_SEG)) : 1);
+
+/** O trecho do pedaço `n` (0 = o primeiro) em segundos: { inicio, fim }. */
+export function trechoDoPedaco(n, duracaoSeg) {
+  const inicio = n * PEDACO_SEG;
+  return { inicio, fim: duracaoSeg > 0 ? Math.min(duracaoSeg, inicio + PEDACO_SEG) : inicio + PEDACO_SEG };
+}
 
 /** "PT12M3S" (duração da API do YouTube) em segundos. */
 export function segundosDaDuracao(iso) {
@@ -74,13 +106,18 @@ export function segundosDaDuracao(iso) {
   return Number(m[1] || 0) * 86400 + Number(m[2] || 0) * 3600 + Number(m[3] || 0) * 60 + Number(m[4] || 0);
 }
 
-/** Por que o vídeo fica de fora (null = serve): privado, ao vivo, curto ou longo demais, sem cara de rebobinagem. */
-export function motivoDeFora(v, notaMinima = NOTA_MINIMA) {
+/**
+ * Por que o vídeo fica de fora (null = serve): privado, ao vivo, curto ou longo demais, sem cara de rebobinagem.
+ * Vídeo de canal preferido (pedido do dono, 16/12: "ele deve ver todos os vídeos do canal") só fica de fora se não é
+ * público ou se está passando ao vivo agora: o título não importa, a IA assiste e vê se tem os dados.
+ */
+export function motivoDeFora(v, { preferido = false } = {}) {
   if (!v.publico) return 'não é público';
   if (v.aoVivo) return 'transmissão ao vivo';
+  if (preferido) return null;
   if (!(v.duracaoSeg >= DURACAO_MINIMA)) return 'curto demais';
   if (v.duracaoSeg > DURACAO_MAXIMA) return 'mais de 25 minutos';
-  if (notaDoVideo(v) < notaMinima) return 'não parece de rebobinagem';
+  if (notaDoVideo(v) < NOTA_MINIMA) return 'não parece de rebobinagem';
   return null;
 }
 
@@ -381,8 +418,45 @@ export function resumoDaFicha(f) {
 /** A mesma ficha já está no acervo? Mesmo tipo, ranhuras, polos e espiras da primeira bobina (e a potência, quando as duas têm). */
 export function mesmaFicha(a, doc) {
   if (!a || !doc) return false;
-  if ((a.t === 'm' ? 1 : 3) !== doc.fase || a.z !== doc.ranhuras || a.p !== doc.polos) return false;
+  // Polos que ninguém disse (sem rotação nem passo) valem como iguais: o motor é o mesmo pelas ranhuras e espiras
+  if ((a.t === 'm' ? 1 : 3) !== doc.fase || a.z !== doc.ranhuras || (a.p ?? null) !== (doc.polos ?? null)) return false;
   const es = doc.enrolamentos?.[0]?.es?.[0];
   if (!es || es !== a.e?.[0]?.es?.[0]) return false;
   return !(a.cv && doc.potenciaCv) || Math.abs(a.cv - doc.potenciaCv) < 0.01;
+}
+
+/* ---------- mais de um motor, vídeo em pedaços e motor repetido ---------- */
+
+const vazio = (v) => v === undefined || v === null || v === '' || (typeof v === 'object' && !Object.keys(v).length);
+
+/**
+ * Junta os motores lidos (dos pedaços de um vídeo longo, ou repetidos no mesmo vídeo): o mesmo motor aparece uma vez,
+ * com o que faltava completado pelos outros pedaços. Valor diferente no mesmo campo fica com o primeiro e vai para as
+ * dúvidas. [{ motor, duvidas }] → [{ motor, duvidas }].
+ */
+export function juntarMotores(lista) {
+  const saida = [];
+  for (const item of lista ?? []) {
+    const motor = item?.motor;
+    if (!motor || !Object.keys(motor).length) continue;
+    const igual = saida.find((x) => compararMotores(motor, x.motor).parecido);
+    if (!igual) {
+      saida.push({ motor: { ...motor }, duvidas: [...(item.duvidas ?? [])] });
+      continue;
+    }
+    for (const [campo, valor] of Object.entries(motor)) {
+      if (vazio(valor)) continue;
+      if (vazio(igual.motor[campo])) igual.motor[campo] = valor;
+      else if (!mesmoValorNoCampo(campo, igual.motor[campo], valor) && !igual.duvidas.includes(campo)) igual.duvidas.push(campo);
+    }
+    for (const d of item.duvidas ?? []) if (!igual.duvidas.includes(d)) igual.duvidas.push(d);
+  }
+  return saida;
+}
+
+/** O motor da conta é o mesmo que a IA leu? Parecido (potência e mais dois de polos, ranhuras e marca) e com as mesmas espiras. */
+export function mesmoMotorCadastrado(lido, motor) {
+  if (!lido || !motor) return false;
+  if (!compararMotores(lido, motor).parecido) return false;
+  return !!lido.espiras && !!motor.espiras && mesmoValorNoCampo('espiras', lido.espiras, motor.espiras);
 }

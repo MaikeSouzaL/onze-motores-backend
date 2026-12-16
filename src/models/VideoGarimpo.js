@@ -10,13 +10,20 @@ import mongoose from 'mongoose';
  *  - lendo: a IA está assistindo.
  *  - sem-dados: a IA assistiu e o vídeo não tem os dados de rebobinagem (`falta`).
  *  - pendente: tem a ficha; espera o admin conferir no painel.
- *  - aprovado: virou a ficha `acervoChave` do acervo.
+ *  - aprovado: virou a ficha `acervoChave` do acervo (pelo admin, ou sozinho no canal preferido: decididoPor 'garimpo').
+ *  - repetido: já temos (a ficha no acervo, um motor do app com este vídeo ou com os mesmos dados); não entra de novo.
  *  - recusado: o admin recusou.
  *  - erro: a leitura falhou (`erro`).
+ *
+ * Vídeo com mais de um motor: o 1º fica neste registro e cada outro ganha o seu, com `videoId` "<id>~2", "<id>~3"...,
+ * `youtubeId` (o vídeo de verdade) e `numeroDoMotor` / `motoresNoVideo`.
  */
 const videoGarimpoSchema = new mongoose.Schema(
   {
     videoId: { type: String, required: true, unique: true },
+    youtubeId: String, // só nos motores 2, 3... de um vídeo: o id do vídeo no YouTube
+    numeroDoMotor: Number,
+    motoresNoVideo: Number,
     titulo: String,
     descricao: String,
     canal: String,
@@ -42,6 +49,11 @@ const videoGarimpoSchema = new mongoose.Schema(
     erro: String,
     lidoEm: Date,
     lidoDia: { type: String, index: true }, // AAAA-MM-DD no horário de Brasília (limite de leituras do dia)
+    leiturasNoDia: Number, // pedaços que a IA assistiu no `lidoDia` (vídeo longo: um pedaço de 25 min por passo)
+    pedacos: Number, // vídeo longo de canal preferido: em quantos pedaços a IA assiste
+    pedacosLidos: Number,
+    parcial: mongoose.Schema.Types.Mixed, // motores lidos nos pedaços já assistidos [{ motor, duvidas }]
+    transcricao: mongoose.Schema.Types.Mixed, // o que é falado, como a IA transcreveu: [{ inicio, fim, texto }]
 
     // decisão do admin
     decididoEm: Date,

@@ -36,6 +36,7 @@ import {
   removerCanalGarimpo,
   verCanalGarimpo,
   verGarimpo,
+  verVideoGarimpo,
 } from "../../controllers/v2/garimpo.js";
 import {
   listarFavoritos,
@@ -188,6 +189,7 @@ router.post("/admin/modelo-motores/treinar", exigirAdmin, limitarTaxa({ nome: "m
 // Garimpo de motores no YouTube: o estado, a fila "conferir" e aprovar ou recusar cada ficha (só admin).
 router.get("/admin/garimpo", exigirAdmin, assinc(verGarimpo));
 router.get("/admin/garimpo/videos", exigirAdmin, assinc(listarVideosGarimpo));
+router.get("/admin/garimpo/videos/:id", exigirAdmin, assinc(verVideoGarimpo));
 router.post("/admin/garimpo/procurar", exigirAdmin, limitarTaxa({ nome: "garimpoprocurar", max: 20 }), assinc(procurarAgora));
 router.post("/admin/garimpo/videos/:id/aprovar", exigirAdmin, assinc(aprovarVideoGarimpo));
 router.post("/admin/garimpo/videos/:id/recusar", exigirAdmin, assinc(recusarVideoGarimpo));

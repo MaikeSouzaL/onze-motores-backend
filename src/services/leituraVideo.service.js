@@ -193,12 +193,19 @@ export async function lerMotoresDoPdf({ base64 }) {
  * uma vez. Se o corte no tempo máximo for recusado (vídeo mais curto que o corte), tenta o vídeo inteiro.
  * Com as imagens que o YouTube tira do vídeo ([{ numero, base64 }]), a IA diz quais mostram o motor e o selo.
  */
-export async function assistirPeloLink({ url, maxSegundos, imagens = [] }) {
+export async function assistirPeloLink({ url, maxSegundos, inicio = 0, imagens = [], sistema = INSTRUCAO_VIDEO_PELO_LINK, texto = TEXTO_VIDEO }) {
   const dasImagens = imagens.flatMap((i) => [{ text: `Imagem ${i.numero} do YouTube:` }, { inlineData: { mimeType: 'image/jpeg', data: i.base64 } }]);
+  // O garimpo lê vídeo longo em pedaços: `inicio` e `maxSegundos` marcam o trecho (segundos do vídeo inteiro).
+  const trecho = (corte) => {
+    const m = {};
+    if (inicio > 0) m.startOffset = `${Math.floor(inicio)}s`;
+    if (corte && maxSegundos) m.endOffset = `${Math.ceil(maxSegundos)}s`;
+    return Object.keys(m).length ? { videoMetadata: m } : {};
+  };
   const pedido = (corte) => ({
     tipo: 'link',
-    sistema: INSTRUCAO_VIDEO_PELO_LINK,
-    partes: [{ fileData: { fileUri: url }, ...(corte ? { videoMetadata: { endOffset: `${maxSegundos}s` } } : {}) }, ...dasImagens, { text: TEXTO_VIDEO }],
+    sistema,
+    partes: [{ fileData: { fileUri: url }, ...trecho(corte) }, ...dasImagens, { text: texto }],
   });
   let r;
   try {

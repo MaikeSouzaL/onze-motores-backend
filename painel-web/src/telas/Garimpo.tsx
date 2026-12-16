@@ -1,10 +1,11 @@
 /**
  * Garimpo do YouTube (16/12/2026): o servidor procura vídeos de rebobinagem pela API oficial do YouTube, a IA assiste
- * cada um pelo link e tira os dados do motor. Nada entra no acervo sozinho: aqui o admin confere cada ficha, abre o
- * vídeo e aprova (vira ficha do acervo, com o canal e o link) ou recusa.
+ * cada um pelo link, ouve e transcreve a fala e tira os dados de todos os motores do vídeo. O da busca geral espera o
+ * admin conferir aqui (aprova: vira ficha do acervo, com o canal e o link; ou recusa).
  *
- * Canais preferidos (pedido do dono, 16/12): o admin cola o link dos canais que quer ver primeiro; o garimpo vê os
- * vídeos deles na ordem da lista e, quando acabam, volta a procurar sozinho.
+ * Canais preferidos (pedido do dono, 16/12): o admin cola o link dos canais que quer ver primeiro; o garimpo vê todos
+ * os vídeos deles na ordem da lista e o motor novo entra no acervo sozinho. O que já temos (no acervo ou no app) fica
+ * na aba "Já temos" e não entra de novo.
  */
 import * as React from 'react';
 import { ChevronDown, ChevronUp, ExternalLink, Pause, Pickaxe, Play, Plus, RefreshCw, Search, Trash2, Tv } from 'lucide-react';
@@ -21,7 +22,8 @@ import { LinhaClicavel, SetaLinha, Tabela, Td, Th } from '@/components/ui/tabela
 import { Cabecalho } from '@/components/pagina';
 import { abrirDialogo, avisar, confirmar } from '@/components/dialogos';
 
-type Situacao = 'pendente' | 'aprovado' | 'recusado' | 'sem-dados' | 'achado' | 'lendo' | 'erro' | 'fora';
+type Situacao = 'pendente' | 'aprovado' | 'repetido' | 'recusado' | 'sem-dados' | 'achado' | 'lendo' | 'erro' | 'fora';
+type Fala = { inicio?: number; fim?: number; texto: string };
 type Fio = number[];
 type Enrolamento = { n: string; es?: number[]; ps?: number[]; f?: Fio[]; cm?: string; lg?: string; bg?: number; gf?: number };
 type Ficha = {
@@ -44,6 +46,13 @@ type Ficha = {
 type Video = {
   _id: string;
   videoId: string;
+  youtubeId?: string;
+  numeroDoMotor?: number;
+  motoresNoVideo?: number;
+  pedacos?: number;
+  pedacosLidos?: number;
+  transcricao?: Fala[];
+  decididoPor?: string;
   titulo?: string;
   canal?: string;
   publicadoEm?: string;
@@ -73,7 +82,7 @@ type Estado = {
   chaveRecusada: boolean;
   iaLigada: boolean;
   desligado: boolean;
-  janela: { de: number; ate: number };
+  janela: { de: number; ate: number; passoMin?: number };
   hoje: { buscas: number; limiteBuscas: number; paginasCanais?: number; limitePaginasCanais?: number; videos: number; limiteVideos: number };
   cotaYoutubeAcabouHoje: boolean;
   iaPausadaAte: string | null;
@@ -104,6 +113,7 @@ type Canal = {
 const ABAS: Array<{ valor: Situacao; texto: string }> = [
   { valor: 'pendente', texto: 'Para conferir' },
   { valor: 'aprovado', texto: 'Aprovados' },
+  { valor: 'repetido', texto: 'Já temos' },
   { valor: 'recusado', texto: 'Recusados' },
   { valor: 'sem-dados', texto: 'Sem dados' },
   { valor: 'achado', texto: 'Na fila' },
@@ -113,6 +123,7 @@ const ABAS: Array<{ valor: Situacao; texto: string }> = [
 const VAZIO: Record<Situacao, string> = {
   pendente: 'Nenhuma ficha esperando conferência. O garimpo lê novos vídeos de madrugada.',
   aprovado: 'Nenhuma ficha aprovada ainda.',
+  repetido: 'Nenhum motor repetido. O que já está no acervo ou no app aparece aqui e não entra de novo.',
   recusado: 'Nenhum vídeo recusado.',
   'sem-dados': 'Nenhum vídeo sem dados.',
   achado: 'A fila está vazia: na próxima rodada o garimpo vê os canais preferidos ou procura mais vídeos.',
@@ -141,7 +152,18 @@ const CAMPO: Record<string, string> = {
 };
 
 const miniatura = (id: string) => `https://i.ytimg.com/vi/${encodeURIComponent(id)}/mqdefault.jpg`;
-const linkDoVideo = (id: string) => `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`;
+const linkDoVideo = (id: string, seg?: number) => `https://www.youtube.com/watch?v=${encodeURIComponent(id)}${seg ? `&t=${Math.floor(seg)}s` : ''}`;
+/** O id do vídeo no YouTube: o 2º, 3º... motor de um vídeo tem "<id>~2" no registro. */
+const idDoYoutube = (v: Video) => v.youtubeId || v.videoId;
+
+/** 75 → "1:15"; 3725 → "1:02:05" (o momento da fala no vídeo). */
+function momento(s = 0) {
+  const t = Math.max(0, Math.floor(s));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const seg = String(t % 60).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${seg}` : `${m}:${seg}`;
+}
 const virgula = (n: number) => String(n).replace('.', ',');
 
 function duracao(s?: number) {
@@ -218,11 +240,44 @@ function CampoMotivo({ aoMudar }: { aoMudar: (v: string) => void }) {
   );
 }
 
+/** O que é falado no vídeo, como a IA transcreveu: cada trecho abre o vídeo naquele momento. Vem do detalhe do vídeo. */
+function OQueFoiFalado({ v }: { v: Video }) {
+  const det = useCarregar<Video>(async () => ((await api.get(`/v2/admin/garimpo/videos/${v._id}`)) as { data: Video }).data, [v._id]);
+  if (!v.lidoEm && !v.pedacosLidos) return null;
+  if (!det.dados) return det.erro ? <FalhaAoCarregar mensagem={det.erro} tentar={det.carregar} /> : <Esqueleto linhas={2} />;
+  const falas = (det.dados.transcricao ?? []).filter((f) => f?.texto);
+  if (!falas.length) return <p className="m-0 text-sm text-mudo">A IA não transcreveu fala neste vídeo (lido antes da transcrição, ou o vídeo não tem fala).</p>;
+  const id = idDoYoutube(v);
+  return (
+    <details className="group overflow-hidden rounded-xl border border-borda">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-2.5 text-sm font-medium text-texto">
+        O que foi falado no vídeo
+        <span className="flex items-center gap-1.5 text-xs font-normal text-mudo">
+          {numero(falas.length)} {falas.length === 1 ? 'trecho' : 'trechos'}
+          <ChevronDown className="size-4 transition-transform group-open:rotate-180" aria-hidden />
+        </span>
+      </summary>
+      <ol className="m-0 max-h-80 list-none space-y-2 overflow-y-auto border-t border-borda p-4">
+        {falas.map((f, i) => (
+          <li key={i} className="flex gap-3 text-sm leading-6">
+            <a href={linkDoVideo(id, f.inicio)} target="_blank" rel="noopener noreferrer" className="shrink-0 font-medium tabular-nums text-acento hover:underline" title="Abrir o vídeo neste momento">
+              {momento(f.inicio)}
+            </a>
+            <span className="text-texto2">{f.texto}</span>
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
 function Detalhe({ v }: { v: Video }) {
+  const id = idDoYoutube(v);
+  const repetido = v.situacao === 'repetido';
   return (
     <div className="space-y-4">
-      <a href={linkDoVideo(v.videoId)} target="_blank" rel="noopener noreferrer" className="group block overflow-hidden rounded-xl border border-borda">
-        <img src={miniatura(v.videoId)} alt="" className="aspect-video w-full bg-superficie2 object-cover" loading="lazy" />
+      <a href={linkDoVideo(id)} target="_blank" rel="noopener noreferrer" className="group block overflow-hidden rounded-xl border border-borda">
+        <img src={miniatura(id)} alt="" className="aspect-video w-full bg-superficie2 object-cover" loading="lazy" />
         <span className="flex items-center gap-1.5 px-4 py-2.5 text-sm font-medium text-acento group-hover:underline">
           <ExternalLink className="size-4" aria-hidden /> Abrir no YouTube
         </span>
@@ -234,18 +289,20 @@ function Detalhe({ v }: { v: Video }) {
             v.publicadoEm ? ['Publicado em', dataBR(v.publicadoEm)] : null,
             ['Duração', duracao(v.duracaoSeg)],
             v.consulta ? ['Achado pela busca', v.consulta] : null,
+            v.motoresNoVideo && v.motoresNoVideo > 1 ? ['Motor', `${v.numeroDoMotor ?? 1} de ${v.motoresNoVideo} deste vídeo`] : null,
+            v.pedacos && v.pedacos > 1 ? ['Assistido', `${v.pedacosLidos ?? 0} de ${v.pedacos} pedaços de 25 minutos`] : null,
             v.lidoEm ? ['Lido pela IA', `${quando(v.lidoEm)}${v.modeloIA ? ` (${v.modeloIA})` : ''}`] : null,
-            v.motivo ? ['Por quê', v.motivo] : null,
+            v.motivo ? [repetido ? 'Já temos' : 'Por quê', v.motivo] : null,
             v.erro ? ['Erro', <span className="text-erro">{v.erro}</span>] : null,
             v.motivoRecusa ? ['Motivo da recusa', v.motivoRecusa] : null,
-            v.decididoEm ? ['Conferido', quando(v.decididoEm)] : null,
+            v.decididoEm ? ['Conferido', v.decididoPor === 'garimpo' ? `entrou sozinho (canal preferido), ${quando(v.decididoEm)}` : quando(v.decididoEm)] : null,
           ]}
         />
       </div>
-      {v.maisDeUmMotor ? <Aviso tipo="alerta">O vídeo mostra mais de um motor. Confira se os números são todos do mesmo.</Aviso> : null}
+      {v.maisDeUmMotor && !v.motoresNoVideo ? <Aviso tipo="alerta">O vídeo mostra mais de um motor. Confira se os números são todos do mesmo.</Aviso> : null}
       {v.parecidoCom?.length ? (
-        <Aviso tipo="alerta">
-          Parece uma ficha que já está no acervo (mesmo tipo, ranhuras, polos e espiras):{' '}
+        <Aviso tipo={repetido ? 'info' : 'alerta'}>
+          {repetido ? 'A ficha que já temos no acervo' : 'Parece uma ficha que já está no acervo (mesmo tipo, ranhuras, polos e espiras)'}:{' '}
           {v.parecidoCom.map((c, i) => (
             <React.Fragment key={c}>
               {i ? ', ' : ''}
@@ -264,6 +321,7 @@ function Detalhe({ v }: { v: Video }) {
           <DadosDaFicha f={v.ficha} />
         </div>
       ) : null}
+      <OQueFoiFalado v={v} />
       {v.situacao === 'aprovado' && v.acervoChave ? (
         <a href={`#/ficha/${encodeURIComponent(v.acervoChave)}`} className="inline-flex items-center gap-1.5 text-sm font-medium text-acento hover:underline">
           Ver a ficha no acervo
@@ -291,7 +349,8 @@ function contagemDoCanal(c: Canal) {
   return [
     v.achado ? `${numero(v.achado)} na fila` : null,
     v.pendente ? `${numero(v.pendente)} para conferir` : null,
-    v.aprovado ? `${numero(v.aprovado)} ${v.aprovado === 1 ? 'aprovado' : 'aprovados'}` : null,
+    v.aprovado ? `${numero(v.aprovado)} no acervo` : null,
+    v.repetido ? `${numero(v.repetido)} já temos` : null,
     v['sem-dados'] ? `${numero(v['sem-dados'])} sem dados` : null,
   ]
     .filter(Boolean)
@@ -356,7 +415,7 @@ function CanaisPreferidos({ temChave, aoMudar }: { temChave: boolean; aoMudar: (
     <Cartao>
       <CartaoTopo
         titulo="Canais preferidos"
-        sub="O garimpo vê os vídeos destes canais antes de tudo, na ordem da lista. Quando acabarem, volta a procurar sozinho no YouTube. Só entra vídeo com dados de rebobinagem."
+        sub="O garimpo vê todos os vídeos destes canais antes de tudo, na ordem da lista. A IA assiste cada um, ouve o que é falado e põe no acervo sozinha cada motor com os dados de rebobinagem; o que já temos não entra de novo. Quando acabarem, volta a procurar sozinho no YouTube."
       />
       <CartaoCorpo>
         <form
@@ -555,7 +614,7 @@ export default function Garimpo() {
   const topo = (
     <Cabecalho
       titulo="Garimpo do YouTube"
-      texto="De madrugada o servidor vê os vídeos dos seus canais preferidos e procura outros pela busca oficial do YouTube; a IA assiste cada um pelo link (nada é baixado). Só vem para cá o que tiver dados de rebobinagem: espiras, fio e passo ou ranhuras. Só entra no acervo o que você aprovar, com o nome do canal e o link do vídeo."
+      texto="De madrugada o servidor vê todos os vídeos dos seus canais preferidos e procura outros pela busca oficial do YouTube. A IA assiste cada um pelo link (nada é baixado), ouve o que é falado e tira os dados de todos os motores: espiras, fio e passo ou ranhuras. Motor dos canais preferidos entra no acervo sozinho; o da busca geral espera você aprovar aqui. O que já temos no acervo ou no app não entra de novo."
       acoes={
         <>
           <Botao icone={<RefreshCw />} carregando={(estado.carregando || lista.carregando) && !!e} onClick={atualizar}>
@@ -595,12 +654,16 @@ export default function Garimpo() {
       ) : null}
 
       <Cartao>
-        <CartaoTopo titulo="Hoje" sub={`Roda sozinho das ${e.janela.de}h às ${e.janela.ate}h59 (horário de Brasília), um passo a cada 15 minutos.`} />
+        <CartaoTopo
+          titulo="Hoje"
+          sub={`Roda sozinho das ${e.janela.de}h às ${e.janela.ate}h59 (horário de Brasília), um passo a cada ${e.janela.passoMin ?? 15} minutos. Vídeo longo é assistido em pedaços de 25 minutos, um por passo.`}
+        />
         <Dados
           linhas={[
             ['Buscas no YouTube', `${numero(e.hoje.buscas)} de ${numero(e.hoje.limiteBuscas)}${e.cotaYoutubeAcabouHoje ? ' (a cota grátis acabou; volta amanhã)' : ''}`],
             e.hoje.limitePaginasCanais !== undefined ? ['Páginas dos canais preferidos', `${numero(e.hoje.paginasCanais ?? 0)} de ${numero(e.hoje.limitePaginasCanais)}`] : null,
             ['Vídeos assistidos pela IA', `${numero(e.hoje.videos)} de ${numero(e.hoje.limiteVideos)}${e.iaPausadaAte ? ` (IA no limite até ${quando(e.iaPausadaAte)})` : ''}`],
+            ['Já temos (não entraram de novo)', numero(n('repetido'))],
             ['Na fila para a IA', numero(n('achado'))],
             ['Último passo', e.ultimoPasso ? `${quando(e.ultimoPasso)}${e.ultimoResultado ? `: ${e.ultimoResultado}` : ''}` : 'ainda não rodou'],
           ]}
@@ -628,7 +691,7 @@ export default function Garimpo() {
             <thead>
               <tr>
                 <Th>Vídeo</Th>
-                <Th larga>{aba === 'pendente' || aba === 'aprovado' || aba === 'recusado' ? 'O que a IA tirou' : 'Por quê'}</Th>
+                <Th larga>{aba === 'pendente' || aba === 'aprovado' || aba === 'recusado' || aba === 'repetido' ? 'O que a IA tirou' : 'Por quê'}</Th>
                 <Th larga>Quando</Th>
                 <Th larga />
               </tr>
@@ -638,16 +701,26 @@ export default function Garimpo() {
                 <LinhaClicavel key={v._id} rotulo={v.titulo} aoAbrir={() => abrir(v)}>
                   <Td>
                     <div className="flex min-w-0 items-center gap-3">
-                      <img src={miniatura(v.videoId)} alt="" loading="lazy" className="aspect-video w-24 shrink-0 rounded-md border border-borda bg-superficie2 object-cover" />
+                      <img src={miniatura(idDoYoutube(v))} alt="" loading="lazy" className="aspect-video w-24 shrink-0 rounded-md border border-borda bg-superficie2 object-cover" />
                       <div className="min-w-0">
                         <p className="m-0 line-clamp-2 text-sm font-medium text-texto">{v.titulo || v.videoId}</p>
                         <p className="m-0 mt-0.5 text-xs text-mudo">
                           {v.canal || '—'} · {duracao(v.duracaoSeg)}
                         </p>
-                        {v.parecidoCom?.length ? (
+                        {v.motoresNoVideo && v.motoresNoVideo > 1 ? (
+                          <Selo className="mt-1">
+                            motor {v.numeroDoMotor ?? 1} de {v.motoresNoVideo}
+                          </Selo>
+                        ) : v.parecidoCom?.length && v.situacao !== 'repetido' ? (
                           <Selo className="mt-1">parece uma ficha do acervo</Selo>
                         ) : v.maisDeUmMotor ? (
                           <Selo className="mt-1">mais de um motor</Selo>
+                        ) : v.situacao === 'achado' && v.pedacos && v.pedacos > 1 ? (
+                          <Selo className="mt-1">
+                            {v.pedacosLidos ?? 0} de {v.pedacos} pedaços assistidos
+                          </Selo>
+                        ) : v.decididoPor === 'garimpo' ? (
+                          <Selo className="mt-1">entrou sozinho</Selo>
                         ) : v.preferido && v.situacao === 'achado' ? (
                           <Selo className="mt-1">canal preferido</Selo>
                         ) : null}
@@ -656,6 +729,7 @@ export default function Garimpo() {
                   </Td>
                   <Td larga className="max-w-[420px] text-texto2">
                     {v.resumo || v.motivo || v.erro || '—'}
+                    {v.situacao === 'repetido' && v.resumo && v.motivo ? <p className="m-0 mt-0.5 text-xs text-mudo">{v.motivo}</p> : null}
                   </Td>
                   <Td larga className="whitespace-nowrap text-texto2" title={dataBR(v.updatedAt)}>
                     {quando(v.updatedAt)}

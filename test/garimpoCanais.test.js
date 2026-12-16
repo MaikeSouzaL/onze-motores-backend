@@ -8,16 +8,19 @@
 import './_suporte/ambiente-garimpo-canais.js';
 import test, { before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import mongoose from 'mongoose';
 import { buildApp } from '../src/app.js';
+import AcervoMotor from '../src/models/AcervoMotor.js';
 import BuscaGarimpo from '../src/models/BuscaGarimpo.js';
 import CanalGarimpo from '../src/models/CanalGarimpo.js';
+import Motor from '../src/models/Motor.js';
 import User from '../src/models/User.js';
 import VideoGarimpo from '../src/models/VideoGarimpo.js';
 import { definirFonteCertificados } from '../src/services/firebaseAuth.service.js';
 import { definirChamadaGemini } from '../src/services/leituraVideo.service.js';
-import { definirApiYoutube, estadoDoGarimpo, lerProximoVideo, passoDoGarimpo, zerarEstadoDoGarimpo } from '../src/services/garimpoYoutube.service.js';
-import { canalDaApi, canalDoLink, motivoDeFora, NOTA_MINIMA_PREFERIDO } from '../src/utils/garimpoYoutube.js';
+import { definirApiYoutube, estadoDoGarimpo, lerProximoVideo, passoDoGarimpo, recalcularPrioridades, zerarEstadoDoGarimpo } from '../src/services/garimpoYoutube.service.js';
+import { canalDaApi, canalDoLink, chaveDoVideo, juntarMotores, motivoDeFora, notaDoVideo, pedacosDoVideo, trechoDoPedaco } from '../src/utils/garimpoYoutube.js';
 import { criarEmissor } from './_suporte/firebase.js';
 
 const BANCO = 'onze-motores-test-garimpo-canais';
@@ -116,6 +119,11 @@ const LEITURAS = {
   busca000001: COM_DADOS,
 };
 let lidosPelaIA = [];
+let pedidosIA = [];
+
+// As imagens do YouTube (a capa às vezes é a própria ficha): um servidor local faz o papel do i.ytimg.com
+const CAPA_FALSA = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(6000, 7)]);
+let servidorDeImagens;
 
 before(async () => {
   assert.ok(process.env.MONGODB_URI.endsWith(`/${BANCO}`));
@@ -127,8 +135,23 @@ before(async () => {
   definirChamadaGemini(async (p) => {
     const id = (p.partes?.[0]?.fileData?.fileUri ?? '').split('v=')[1];
     lidosPelaIA.push(id);
-    return { texto: JSON.stringify(LEITURAS[id] ?? { naoEMotor: true }), modelo: 'gemini-falso' };
+    pedidosIA.push(p);
+    const l = typeof LEITURAS[id] === 'function' ? LEITURAS[id](p) : LEITURAS[id];
+    return { texto: JSON.stringify(l ?? { naoEMotor: true }), modelo: 'gemini-falso' };
   });
+  servidorDeImagens = await new Promise((ok) => {
+    const s = http
+      .createServer((req, res) => {
+        if (req.url === '/vi/ze000000010/maxresdefault.jpg') {
+          res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+          return res.end(CAPA_FALSA);
+        }
+        res.writeHead(404);
+        res.end();
+      })
+      .listen(0, '127.0.0.1', () => ok(s));
+  });
+  process.env.YOUTUBE_MINIATURA_URL = `http://127.0.0.1:${servidorDeImagens.address().port}/vi`;
   await User.create([
     { uid: 'adm', email: 'adm@t.com', name: 'adm', role: 'admin' },
     { uid: 'ana', email: 'ana@t.com', name: 'ana' },
@@ -142,6 +165,7 @@ before(async () => {
 
 after(async () => {
   await new Promise((ok) => servidor.close(ok));
+  await new Promise((ok) => servidorDeImagens.close(ok));
   definirApiYoutube();
   definirChamadaGemini();
   definirFonteCertificados();
@@ -152,6 +176,7 @@ after(async () => {
 beforeEach(() => {
   pedidosYoutube = [];
   lidosPelaIA = [];
+  pedidosIA = [];
   zerarEstadoDoGarimpo();
 });
 
@@ -181,11 +206,46 @@ test('o canal da API do YouTube vira o canal da lista', () => {
   assert.deepEqual(c, { canalId: ZE, titulo: 'Oficina do Zé', handle: '@oficinadoze', foto: `https://yt3.ggpht.com/${ZE}=s88`, videosNoCanal: 120, listaDeEnvios: `UU${ZE.slice(2)}` });
 });
 
-test('canal preferido aceita título mais curto, mas vlog continua de fora', () => {
+test('canal preferido: todo vídeo público serve, qualquer título e duração (pedido do dono, 16/12)', () => {
   const base = { publico: true, aoVivo: false, duracaoSeg: 480 };
   assert.equal(motivoDeFora({ ...base, titulo: 'Rebobinando motor de esmeril' }), 'não parece de rebobinagem');
-  assert.equal(motivoDeFora({ ...base, titulo: 'Rebobinando motor de esmeril' }, NOTA_MINIMA_PREFERIDO), null);
-  assert.equal(motivoDeFora({ ...base, titulo: 'Vlog: churrasco da oficina' }, NOTA_MINIMA_PREFERIDO), 'não parece de rebobinagem');
+  assert.equal(motivoDeFora({ ...base, titulo: 'Rebobinando motor de esmeril' }, { preferido: true }), null);
+  assert.equal(motivoDeFora({ ...base, titulo: 'Vlog: churrasco da oficina' }, { preferido: true }), null);
+  assert.equal(motivoDeFora({ ...base, titulo: 'PORQUE QUEIMOU 0005', duracaoSeg: 16 }, { preferido: true }), null);
+  assert.equal(motivoDeFora({ ...base, titulo: 'Rebobinagem gerador, ao vivo', duracaoSeg: 3660 }, { preferido: true }), null);
+  // Privado e transmissão passando agora continuam de fora
+  assert.equal(motivoDeFora({ ...base, publico: false }, { preferido: true }), 'não é público');
+  assert.equal(motivoDeFora({ ...base, aoVivo: true }, { preferido: true }), 'transmissão ao vivo');
+});
+
+test('a nota conta os títulos que são só os dados do motor', () => {
+  assert.equal(notaDoVideo({ titulo: 'WEG 2CV MONOFASICO 220V 2 POLOS 90×70' }), 5);
+  assert.ok(notaDoVideo({ titulo: 'GERADOR 3,5kva MONOFASICO BRANCO BD4000CF 85×120' }) >= 3);
+  assert.ok(notaDoVideo({ titulo: 'MOTOR ESMERIL 1/2CV MONOFASICO 220V  50×90' }) >= 3);
+  assert.equal(notaDoVideo({ titulo: 'PORQUE QUEIMOU 0005' }), 0);
+  assert.ok(notaDoVideo({ titulo: 'Gerador de energia livre 2cv' }) < 0);
+});
+
+test('vídeo longo é lido em pedaços de 25 min (no máximo 6)', () => {
+  assert.equal(pedacosDoVideo(480), 1);
+  assert.equal(pedacosDoVideo(1500), 1);
+  assert.equal(pedacosDoVideo(3660), 3);
+  assert.equal(pedacosDoVideo(5 * 3600), 6);
+  assert.deepEqual(trechoDoPedaco(0, 3660), { inicio: 0, fim: 1500 });
+  assert.deepEqual(trechoDoPedaco(2, 3660), { inicio: 3000, fim: 3660 });
+});
+
+test('o mesmo motor lido em pedaços vira um só, completo', () => {
+  const r = juntarMotores([
+    { motor: { marca: 'WEG', potencia: '2 cv', rotacao: '1720', canal: '36' }, duvidas: [] },
+    { motor: { marca: 'WEG', potencia: '2 cv', canal: '36', espiras: '35', bitolaFio: '2x20', passe: '1:8 1:10' }, duvidas: ['espiras'] },
+    { motor: { marca: 'Arno', potencia: '1/2 cv', fase: 'monofasico', canal: '24', espiras: '60' }, duvidas: [] },
+    { motor: { marca: 'WEG', potencia: '2 cv', canal: '36', rotacao: '1720', espiras: '40' }, duvidas: [] },
+  ]);
+  assert.equal(r.length, 2);
+  assert.deepEqual(r[0].motor, { marca: 'WEG', potencia: '2 cv', rotacao: '1720', canal: '36', espiras: '35', bitolaFio: '2x20', passe: '1:8 1:10' });
+  assert.deepEqual(r[0].duvidas, ['espiras']); // 35 e depois 40: fica o 1º e vai para as dúvidas
+  assert.equal(r[1].motor.marca, 'Arno');
 });
 
 /* ---------- painel ---------- */
@@ -234,9 +294,10 @@ test('canal preferido vem antes: o passo vê a 1ª página do 1º canal e a IA l
   // Um vídeo da busca das palavras já está na fila, com nota bem maior
   await VideoGarimpo.create({ videoId: 'busca000001', titulo: VIDEOS.busca000001.titulo, canalId: OUTRO, situacao: 'achado', nota: 50, duracaoSeg: 480 });
 
-  // 1º passo: sem vídeo de canal preferido na fila, vê a lista de envios do Zé (não lê, não procura pelas palavras)
+  // 1º passo: sem vídeo de canal preferido na fila, vê a lista de envios do Zé (não lê, não procura pelas palavras).
+  // Canal preferido: todos os vídeos servem, até o vlog (a IA é que vê se tem os dados)
   let feito = await passoDoGarimpo();
-  assert.match(feito, /^viu 3 vídeo\(s\) do canal preferido "Oficina do Zé": 2 servem/);
+  assert.match(feito, /^viu 3 vídeo\(s\) do canal preferido "Oficina do Zé": 3 servem/);
   assert.equal(lidosPelaIA.length, 0);
   assert.equal(
     pedidosYoutube.some((p) => p.caminho === 'search'),
@@ -250,15 +311,25 @@ test('canal preferido vem antes: o passo vê a 1ª página do 1º canal e a IA l
   assert.equal(ze.vistos, 3);
   assert.equal(ze.vistoTudo, false);
   const vlog = await VideoGarimpo.findOne({ videoId: 'ze000000003' }).lean();
-  assert.equal(vlog.situacao, 'fora');
+  assert.equal(vlog.situacao, 'achado');
 
-  // 2º e 3º passos: a IA lê os dois do Zé, mesmo com a nota menor que a do vídeo da busca
+  // 2º a 4º passos: a IA lê os três do Zé, mesmo com a nota menor que a do vídeo da busca (o de nota maior antes)
   feito = await passoDoGarimpo();
-  assert.match(feito, /^leu "Rebobina/);
+  assert.match(feito, /^leu "Rebobinagem motor WEG 1 cv dados de bobinagem espiras": cadastrou a ficha no acervo/);
   feito = await passoDoGarimpo();
-  assert.match(feito, /^leu "Rebobina/);
-  assert.deepEqual(lidosPelaIA.sort(), ['ze000000001', 'ze000000002']);
-  assert.equal((await VideoGarimpo.findOne({ videoId: 'ze000000001' }).lean()).situacao, 'pendente');
+  assert.match(feito, /^leu "Rebobinando motor de esmeril": cadastrou a ficha no acervo/);
+  feito = await passoDoGarimpo();
+  assert.match(feito, /^leu "Vlog: churrasco da oficina": o vídeo não mostra nem fala os dados de um motor/);
+  assert.deepEqual(lidosPelaIA.sort(), ['ze000000001', 'ze000000002', 'ze000000003']);
+  // Canal preferido: motor com os dados completos vira ficha do acervo sozinho
+  const ze1 = await VideoGarimpo.findOne({ videoId: 'ze000000001' }).lean();
+  assert.equal(ze1.situacao, 'aprovado');
+  assert.equal(ze1.decididoPor, 'garimpo');
+  assert.equal(ze1.acervoChave, chaveDoVideo('ze000000001'));
+  const doAcervo = await AcervoMotor.findOne({ chave: chaveDoVideo('ze000000001') }).lean();
+  assert.equal(doAcervo.video, 'https://www.youtube.com/watch?v=ze000000001');
+  assert.equal(doAcervo.origem, 'youtube');
+  assert.equal((await VideoGarimpo.findOne({ videoId: 'ze000000003' }).lean()).situacao, 'sem-dados');
 
   // 4º passo: acabou a 1ª página; vê a 2ª do Zé
   pedidosYoutube = [];
@@ -281,10 +352,14 @@ test('canal preferido vem antes: o passo vê a 1ª página do 1º canal e a IA l
   await passoDoGarimpo();
   assert.deepEqual(lidosPelaIA, ['ana00000001']);
 
-  // 8º: todos os preferidos vistos e lidos: agora sim, a IA lê o vídeo da busca
+  // 8º: todos os preferidos vistos e lidos: agora sim, a IA lê o vídeo da busca. É o mesmo motor do ze000000002, que
+  // já virou ficha do acervo: fica "repetido" e não vai para a conferência
   lidosPelaIA = [];
   feito = await passoDoGarimpo();
   assert.deepEqual(lidosPelaIA, ['busca000001']);
+  const busca = await VideoGarimpo.findOne({ videoId: 'busca000001' }).lean();
+  assert.equal(busca.situacao, 'repetido');
+  assert.deepEqual(busca.parecidoCom, [chaveDoVideo('ze000000002')]);
 
   const e = await estadoDoGarimpo();
   assert.equal(e.hoje.paginasCanais, 3);
@@ -368,11 +443,154 @@ test('tirar o canal da lista: os vídeos dele que esperavam saem da fila; as fic
   const esperando = await VideoGarimpo.findOne({ videoId: 'ze000000005' }).lean();
   assert.equal(esperando.situacao, 'fora');
   assert.equal(esperando.motivo, 'o canal saiu da lista de preferidos');
-  assert.equal((await VideoGarimpo.findOne({ videoId: 'ze000000001' }).lean()).situacao, 'pendente');
+  assert.equal((await VideoGarimpo.findOne({ videoId: 'ze000000001' }).lean()).situacao, 'aprovado');
   // A Ana sobe para o 1º lugar
   assert.equal((await VideoGarimpo.findOne({ videoId: 'ana00000003' }).lean()).prioridade, 1000);
   assert.equal((await api('DELETE', `/api/v2/admin/garimpo/canais/${ze._id}`, { token: fb('adm') })).status, 404);
   // As páginas de canal não contam no limite das buscas pelas palavras
   const e = await estadoDoGarimpo();
   assert.equal(e.hoje.buscas, await BuscaGarimpo.countDocuments({ tipo: { $ne: 'preferido' } }));
+});
+
+/* ---------- todos os vídeos do canal (pedido do dono, 16/12) ---------- */
+
+test('o que tinha ficado de fora só pelo título volta para a fila quando o canal é preferido', async () => {
+  await VideoGarimpo.create([
+    { videoId: 'ana00000010', titulo: 'WEG 2CV MONOFASICO 220V 2 POLOS 90×70', canalId: ANA, situacao: 'fora', motivo: 'não parece de rebobinagem', nota: 1, duracaoSeg: 268 },
+    { videoId: 'ana00000011', titulo: '2cv trifásico 2 polos 60×75', canalId: ANA, situacao: 'fora', motivo: 'curto demais', nota: 1, duracaoSeg: 16 },
+    { videoId: 'ana00000012', titulo: 'Rebobinagem gerador, ao vivo', canalId: ANA, situacao: 'fora', motivo: 'mais de 25 minutos', nota: 2, duracaoSeg: 3660 },
+    { videoId: 'ana00000013', titulo: 'Vídeo privado', canalId: ANA, situacao: 'fora', motivo: 'não é público', nota: 0, duracaoSeg: 60 },
+    { videoId: 'outro000010', titulo: 'WEG 1CV TRIFÁSICO', canalId: OUTRO, situacao: 'fora', motivo: 'não parece de rebobinagem', nota: 1, duracaoSeg: 200 },
+  ]);
+  await recalcularPrioridades();
+  const de = async (id) => VideoGarimpo.findOne({ videoId: id }).lean();
+  for (const id of ['ana00000010', 'ana00000011', 'ana00000012']) {
+    const x = await de(id);
+    assert.equal(x.situacao, 'achado', id);
+    assert.equal(x.preferido, true);
+    assert.equal(x.prioridade, 1000);
+    assert.equal(x.motivo, undefined);
+  }
+  assert.equal((await de('ana00000010')).nota, 5); // a nota de agora
+  assert.equal((await de('ana00000013')).situacao, 'fora'); // privado continua de fora
+  assert.equal((await de('outro000010')).situacao, 'fora'); // canal que não é preferido: a regra do título continua
+  await VideoGarimpo.deleteMany({ videoId: { $in: ['ana00000010', 'ana00000011', 'ana00000012', 'ana00000013', 'outro000010'] } });
+});
+
+test('vídeo que já virou motor do app (conta de admin) não gasta a IA: fica repetido', async () => {
+  await Motor.create({ uid: 'adm', marca: 'WEG', potencia: '3 cv', videoUrl: 'https://youtu.be/ana00000020' });
+  await VideoGarimpo.create({ videoId: 'ana00000020', titulo: 'WEG 3CV', canalId: ANA, situacao: 'achado', preferido: true, prioridade: 2000, duracaoSeg: 300 });
+  LEITURAS.ana00000020 = COM_DADOS;
+  await lerProximoVideo();
+  const v = await VideoGarimpo.findOne({ videoId: 'ana00000020' }).lean();
+  assert.equal(v.situacao, 'repetido');
+  assert.equal(v.motivo, 'este vídeo já foi usado para cadastrar um motor no app');
+  assert.equal(lidosPelaIA.includes('ana00000020'), false);
+});
+
+test('motor lido igual a um motor do app (mesma potência, polos, ranhuras e espiras) fica repetido', async () => {
+  await Motor.create({ uid: 'adm', marca: 'Voges', potencia: '5 cv', rotacao: '1730', canal: '48', fase: 'Trifásico', espiras: '22' });
+  LEITURAS.ana00000021 = { motor: { marca: 'Voges', potencia: '5 cv', fase: 'trifasico', rotacao: '1740', canal: 48, passe: '1:10 1:12', espiras: '22', bitolaFio: '2x18' } };
+  await VideoGarimpo.create({ videoId: 'ana00000021', titulo: 'VOGES 5CV', canalId: ANA, situacao: 'achado', preferido: true, prioridade: 2000, duracaoSeg: 300 });
+  await lerProximoVideo();
+  const v = await VideoGarimpo.findOne({ videoId: 'ana00000021' }).lean();
+  assert.equal(v.situacao, 'repetido');
+  assert.match(v.motivo, /já temos este motor cadastrado no app/);
+  assert.equal(await AcervoMotor.countDocuments({ chave: chaveDoVideo('ana00000021') }), 0);
+});
+
+test('vídeo com dois motores: cada um vira a sua ficha; a fala transcrita fica guardada', async () => {
+  LEITURAS.ze000000010 = {
+    transcricao: [
+      { inicio: 2, fim: 6, texto: 'esse aqui é um WEG de dois cavalos, trinta e cinco espiras' },
+      { inicio: 40, fim: 44, texto: 'e esse outro é um Arno de meio cavalo' },
+    ],
+    motores: [
+      { marca: 'WEG', potencia: '2 cv', fase: 'trifasico', canal: 36, rotacao: '1720', passe: '1:8 1:10', espiras: '35', bitolaFio: '2x20', duvidas: ['bitolaFio'] },
+      { marca: 'Arno', potencia: '1/2 cv', fase: 'monofasico', canal: 24, passe: '1:3 1:5 1:7', espiras: '31 41 51', bitolaFio: '23' },
+    ],
+  };
+  await VideoGarimpo.create({ videoId: 'ze000000010', titulo: 'DOIS MOTORES', canal: 'Oficina do Zé', canalId: ZE, situacao: 'achado', preferido: true, prioridade: 2000, duracaoSeg: 300 });
+  const v = await lerProximoVideo();
+  assert.equal(v.situacao, 'aprovado');
+  assert.equal(v.numeroDoMotor, 1);
+  assert.equal(v.motoresNoVideo, 2);
+  assert.deepEqual(v.duvidas, ['bitolaFio']);
+  assert.equal(v.transcricao.length, 2);
+  assert.match(v.transcricao[0].texto, /trinta e cinco espiras/);
+  const segundo = await VideoGarimpo.findOne({ videoId: 'ze000000010~2' }).lean();
+  assert.equal(segundo.youtubeId, 'ze000000010');
+  assert.equal(segundo.situacao, 'aprovado');
+  assert.equal(segundo.numeroDoMotor, 2);
+  assert.equal(segundo.ficha.m, 'Arno');
+  assert.equal((await AcervoMotor.findOne({ chave: chaveDoVideo('ze000000010~2') }).lean()).video, 'https://www.youtube.com/watch?v=ze000000010');
+  // A IA recebeu a instrução do garimpo (transcrever a fala e devolver todos os motores) e a capa do vídeo
+  const p = pedidosIA.find((x) => x.partes?.[0]?.fileData?.fileUri?.endsWith('ze000000010'));
+  assert.match(p.sistema, /Primeiro transcreva a fala/);
+  assert.match(p.sistema, /"motores"/);
+  assert.equal(p.partes[1].text, 'Imagem 1 do YouTube:');
+  assert.equal(p.partes[2].inlineData.data, CAPA_FALSA.toString('base64'));
+  assert.match(p.partes.at(-1).text, /Título do vídeo: DOIS MOTORES/);
+
+  // O painel mostra a transcrição no detalhe (a lista não carrega a fala)
+  const lista = await api('GET', '/api/v2/admin/garimpo/videos?situacao=aprovado', { token: fb('adm') });
+  const daLista = lista.json.data.find((x) => x.videoId === 'ze000000010');
+  assert.equal(daLista.transcricao, undefined);
+  const r = await api('GET', `/api/v2/admin/garimpo/videos/${v._id}`, { token: fb('adm') });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.data.transcricao.length, 2);
+  // O 2º motor mostra a fala do vídeo (guardada no registro do 1º)
+  const r2 = await api('GET', `/api/v2/admin/garimpo/videos/${segundo._id}`, { token: fb('adm') });
+  assert.equal(r2.json.data.transcricao.length, 2);
+  assert.equal((await api('GET', `/api/v2/admin/garimpo/videos/${v._id}`, { token: fb('ana') })).status, 403);
+  assert.equal((await api('GET', '/api/v2/admin/garimpo/videos/000000000000000000000000', { token: fb('adm') })).status, 404);
+});
+
+test('vídeo de 1 hora: a IA assiste em 3 pedaços, um por passo, e junta o motor', async () => {
+  // A placa no começo, os dados da bobinagem no meio e nada no fim
+  LEITURAS.ze000000011 = (p) => {
+    const ini = p.partes[0].videoMetadata?.startOffset;
+    if (!ini)
+      return { transcricao: [{ inicio: 10, fim: 14, texto: 'motor WEG de sete e meio cavalos' }], motores: [{ marca: 'WEG', potencia: '7,5 cv', fase: 'trifasico', rotacao: '1750', canal: 48 }] };
+    if (ini === '1500s')
+      return {
+        transcricao: [{ inicio: 1600, fim: 1605, texto: 'vinte e duas espiras, dois fios dezoito' }],
+        motores: [{ marca: 'WEG', potencia: '7,5 cv', canal: 48, passe: '1:10 1:12', espiras: '22', bitolaFio: '2x18' }],
+      };
+    return { transcricao: [], motores: [] };
+  };
+  await VideoGarimpo.create({ videoId: 'ze000000011', titulo: 'REBOBINAGEM AO VIVO', canal: 'Oficina do Zé', canalId: ZE, situacao: 'achado', preferido: true, prioridade: 2000, duracaoSeg: 3660 });
+  const antes = (await estadoDoGarimpo()).hoje.videos;
+  process.env.GARIMPO_VIDEOS_POR_DIA = String(antes + 3); // as leituras dos testes de cima já passaram das 6 do dia
+
+  let feito = await passoDoGarimpo();
+  assert.match(feito, /^assistiu o pedaço 1 de 3 de "REBOBINAGEM AO VIVO"/);
+  let v = await VideoGarimpo.findOne({ videoId: 'ze000000011' }).lean();
+  assert.equal(v.situacao, 'achado');
+  assert.equal(v.pedacosLidos, 1);
+  assert.equal(v.parcial.length, 1);
+  assert.deepEqual(pedidosIA[0].partes[0].videoMetadata, { endOffset: '1500s' });
+
+  feito = await passoDoGarimpo();
+  assert.match(feito, /pedaço 2 de 3/);
+  assert.deepEqual(pedidosIA[1].partes[0].videoMetadata, { startOffset: '1500s', endOffset: '3000s' });
+  assert.equal(pedidosIA[1].partes.length, 2); // a capa e os quadros só vão no 1º pedaço
+
+  feito = await passoDoGarimpo();
+  assert.match(feito, /^leu "REBOBINAGEM AO VIVO": cadastrou a ficha no acervo/);
+  assert.deepEqual(pedidosIA[2].partes[0].videoMetadata, { startOffset: '3000s', endOffset: '3660s' });
+  v = await VideoGarimpo.findOne({ videoId: 'ze000000011' }).lean();
+  assert.equal(v.situacao, 'aprovado');
+  assert.equal(v.parcial, undefined);
+  assert.equal(v.transcricao.length, 2);
+  assert.equal(v.ficha.cv, 7.5);
+  assert.deepEqual(v.ficha.e[0].es, [22]);
+  // Cada pedaço conta uma leitura no limite do dia: acabou o limite, o passo não lê mais hoje
+  assert.equal((await estadoDoGarimpo()).hoje.videos, antes + 3);
+  await VideoGarimpo.create({ videoId: 'ze000000012', titulo: 'OUTRO', canalId: ZE, situacao: 'achado', preferido: true, prioridade: 2000, duracaoSeg: 300 });
+  lidosPelaIA = [];
+  await passoDoGarimpo();
+  assert.deepEqual(lidosPelaIA, []);
+  delete process.env.GARIMPO_VIDEOS_POR_DIA;
+  await VideoGarimpo.deleteOne({ videoId: 'ze000000012' });
 });
