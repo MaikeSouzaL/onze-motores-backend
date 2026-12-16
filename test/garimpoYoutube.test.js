@@ -287,6 +287,16 @@ test('mesma ficha: mesmo tipo, ranhuras, polos e espiras', () => {
   assert.equal(mesmaFicha(ficha, { ...doc, enrolamentos: [{ es: [43] }] }), false);
   assert.equal(mesmaFicha(ficha, { ...doc, potenciaCv: 2 }), false);
   assert.equal(mesmaFicha(ficha, { ...doc, fase: 1 }), false);
+  // O caso de 16/12: Eberle 2 cv 15/30/35, pacote 65×100, não é o Voges 2 cv 15, pacote 130×100
+  const eberle = { m: 'Eberle', t: 'm', z: 32, p: 4, cv: 2, l: 65, di: 100, e: [{ es: [15, 30, 35], ps: [4, 6, 8] }] };
+  const voges = { marca: 'Voges', fase: 1, ranhuras: 32, polos: 4, potenciaCv: 2, comprimento: 130, diametroInterno: 100, enrolamentos: [{ es: [15] }, { es: [8] }] };
+  assert.equal(mesmaFicha(eberle, voges), false);
+  const outraEberle = { marca: 'EBERLE', fase: 1, ranhuras: 32, polos: 4, potenciaCv: 2, comprimento: 66, diametroInterno: 100, enrolamentos: [{ es: [15, 30, 35], ps: [4, 6, 8] }] };
+  assert.equal(mesmaFicha(eberle, outraEberle), true);
+  assert.equal(mesmaFicha(eberle, { ...outraEberle, marca: 'Voges' }), false, 'marca diferente');
+  assert.equal(mesmaFicha(eberle, { ...outraEberle, comprimento: 130 }), false, 'pacote diferente');
+  assert.equal(mesmaFicha(eberle, { ...outraEberle, enrolamentos: [{ es: [15, 30, 35], ps: [4, 6, 9] }] }), false, 'passo diferente');
+  assert.equal(mesmaFicha(eberle, { ...outraEberle, marca: undefined, comprimento: undefined }), true, 'o que falta não separa');
 });
 
 test('janela da madrugada no horário de Brasília', () => {

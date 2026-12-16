@@ -328,7 +328,7 @@ export async function verCanal(canal, agora = Date.now()) {
 async function parecidosNoAcervo(ficha) {
   if (!ficha?.z) return [];
   const docs = await AcervoMotor.find({ fase: ficha.t === 'm' ? 1 : 3, ranhuras: ficha.z, polos: ficha.p ?? null })
-    .select('chave fase ranhuras polos potenciaCv enrolamentos')
+    .select('chave marca fase ranhuras polos potenciaCv comprimento diametroInterno enrolamentos')
     .lean();
   return docs
     .filter((d) => mesmaFicha(ficha, d))
@@ -340,7 +340,7 @@ async function parecidosNoAcervo(ficha) {
 const youtubeDe = (v) => v.youtubeId || v.videoId;
 const escaparRegex = (t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** A ficha curta no formato do acervo (o que `mesmaFicha` compara). */
-const docDaFicha = (f) => ({ fase: f?.t === 'm' ? 1 : 3, ranhuras: f?.z, polos: f?.p, potenciaCv: f?.cv, enrolamentos: f?.e });
+const docDaFicha = (f) => ({ marca: f?.m, fase: f?.t === 'm' ? 1 : 3, ranhuras: f?.z, polos: f?.p, potenciaCv: f?.cv, comprimento: f?.l, diametroInterno: f?.di, enrolamentos: f?.e });
 const uidsDosAdmins = () => User.distinct('uid', { role: 'admin' });
 
 /**
@@ -353,8 +353,24 @@ async function videoJaCadastrado(youtubeId) {
   const ficha = await AcervoMotor.findOne({ video: re }).select('chave').lean();
   if (ficha) return { motivo: 'a ficha deste vídeo já está no acervo', parecidoCom: [ficha.chave] };
   const admins = await uidsDosAdmins();
-  if (admins.length && (await Motor.exists({ uid: { $in: admins }, videoUrl: re }))) return { motivo: 'este vídeo já foi usado para cadastrar um motor no app', parecidoCom: [] };
+  const motor = admins.length
+    ? await Motor.findOne({ uid: { $in: admins }, videoUrl: re })
+        .select('_id')
+        .lean()
+    : null;
+  if (motor) return { motivo: 'este vídeo já foi usado para cadastrar um motor no app', parecidoCom: [], parecidoMotor: String(motor._id) };
   return null;
+}
+
+/** Os motores das contas de admin (o que "já temos" no app), os mais recentes primeiro. */
+async function motoresDoApp() {
+  const admins = await uidsDosAdmins();
+  if (!admins.length) return [];
+  return Motor.find({ uid: { $in: admins } })
+    .select('marca potencia rotacao canal fase espiras bobinagem')
+    .sort({ updatedAt: -1 })
+    .limit(5000)
+    .lean();
 }
 
 /**
@@ -370,8 +386,44 @@ async function motorJaTemos(ficha, motor, { videoId, outras, doApp }) {
     .limit(500)
     .lean();
   if (pendentes.some((p) => mesmaFicha(ficha, docDaFicha(p.ficha)))) return { motivo: 'o mesmo motor já espera conferência, de outro vídeo', parecidoCom: [] };
-  if (doApp.some((m) => mesmoMotorCadastrado(motor, m))) return { motivo: 'já temos este motor cadastrado no app (mesma potência, polos, ranhuras e espiras)', parecidoCom: [] };
+  const doMesmo = doApp.find((m) => mesmoMotorCadastrado(motor, m));
+  if (doMesmo) return { motivo: 'já temos este motor cadastrado no app (mesma potência, polos, ranhuras e espiras)', parecidoCom: [], parecidoMotor: String(doMesmo._id) };
   return null;
+}
+
+/**
+ * Revê os "Já temos" pela regra de hoje, sem gastar a IA (a ficha lida fica guardada): o que não é repetido entra no
+ * acervo (canal preferido) ou vai para a conferência. Corrige o que a regra antiga juntou errado (16/12/2026: só a 1ª
+ * espira era comparada). Roda na partida do garimpo.
+ */
+export async function reverRepetidos(agora = new Date()) {
+  const lista = await VideoGarimpo.find({ situacao: 'repetido', 'ficha.z': { $exists: true }, motivo: { $nin: ['o mesmo motor já saiu deste vídeo'] } });
+  if (!lista.length) return 0;
+  const doApp = await motoresDoApp();
+  let soltos = 0;
+  for (const v of lista) {
+    if ((v.falta ?? []).length) continue;
+    const ja = await motorJaTemos(v.ficha, v.motor, { videoId: v.videoId, outras: [], doApp });
+    if (ja) {
+      // Continua "Já temos": só grava se mudou o motivo ou com quem parece
+      const igual = v.motivo === ja.motivo && (v.parecidoCom ?? []).join() === ja.parecidoCom.join() && (v.parecidoMotor ?? undefined) === ja.parecidoMotor;
+      if (igual) continue;
+      v.motivo = ja.motivo;
+      v.parecidoCom = ja.parecidoCom;
+      v.parecidoMotor = ja.parecidoMotor;
+    } else {
+      v.motivo = undefined;
+      v.parecidoCom = [];
+      v.parecidoMotor = undefined;
+      if (v.preferido) {
+        await porNoAcervo(v, agora);
+        v.decididoPor = 'garimpo';
+      } else v.situacao = 'pendente';
+      soltos++;
+    }
+    await v.save();
+  }
+  return soltos;
 }
 
 /** A ficha do vídeo entra no acervo com o canal e o link do vídeo. Pôr de novo não cria outra. */
@@ -428,14 +480,7 @@ async function concluirLeitura(v, motores, agora) {
     await v.save();
     return;
   }
-  const admins = await uidsDosAdmins();
-  const doApp = admins.length
-    ? await Motor.find({ uid: { $in: admins } })
-        .select('marca potencia rotacao canal fase espiras bobinagem')
-        .sort({ updatedAt: -1 })
-        .limit(5000)
-        .lean()
-    : [];
+  const doApp = await motoresDoApp();
   const feitas = [];
   for (const [i, { motor, duvidas }] of motores.entries()) {
     const alvo = i === 0 ? v : await registroDoMotor(v, i + 1, motores.length);
@@ -455,6 +500,7 @@ async function concluirLeitura(v, motores, agora) {
         alvo.situacao = 'repetido';
         alvo.motivo = ja.motivo;
         alvo.parecidoCom = ja.parecidoCom;
+        alvo.parecidoMotor = ja.parecidoMotor;
       } else if (v.preferido) {
         await porNoAcervo(alvo, agora);
         alvo.decididoPor = 'garimpo';
@@ -489,6 +535,7 @@ export async function lerProximoVideo(agora = Date.now()) {
       c.situacao = 'repetido';
       c.motivo = ja.motivo;
       c.parecidoCom = ja.parecidoCom;
+      c.parecidoMotor = ja.parecidoMotor;
       await c.save();
     }
   }
@@ -627,6 +674,10 @@ export function iniciarGarimpo() {
   VideoGarimpo.updateMany({ situacao: 'lendo' }, { $set: { situacao: 'achado' } }).catch(() => {});
   // Canal preferido vê todos os vídeos: o que ficou de fora só pelo título (regra antiga) volta para a fila
   recalcularPrioridades().catch(() => {});
+  // O que a regra antiga marcou como "Já temos" por engano entra agora (sem gastar a IA)
+  reverRepetidos()
+    .then((n) => n && console.log(`[garimpo] ${n} motor(es) que estavam em "Já temos" por engano entraram`))
+    .catch(() => {});
   relogio = setInterval(() => {
     if (dentroDaJanela()) passoDoGarimpo().catch(() => {});
   }, intervaloDoPasso());

@@ -16,6 +16,7 @@ import User from "../../models/User.js";
 import Subscription from "../../models/Subscription.js";
 import Motor from "../../models/Motor.js";
 import AcervoMotor from "../../models/AcervoMotor.js";
+import VideoGarimpo from "../../models/VideoGarimpo.js";
 import EsquemaPedido from "../../models/EsquemaPedido.js";
 import PedidoExclusao from "../../models/PedidoExclusao.js";
 import RecompensaAnuncio from "../../models/RecompensaAnuncio.js";
@@ -197,8 +198,12 @@ async function motoresPelasMedidas(filtro, medidas, campos) {
 /**
  * GET /api/v2/admin/painel/motores?origem=todos|contas|acervo&q=&dono=todos|admin&uid=&pagina=&limite=
  *   (só para o acervo: &marca=&fase=&polos=&ranhuras=)
- * Uma lista só: primeiro os motores das contas (mais recentes primeiro), depois as fichas do acervo de fábrica
- * (por marca), paginadas juntas. "Da minha conta" e "de uma pessoa" são só das contas: o acervo fica de fora.
+ * Uma lista só, paginada junta, do mais novo para o mais velho (pedido do dono, 16/12/2026): os motores das contas
+ * (pela última mudança) e as fichas que o garimpo do YouTube pôs no acervo (pelo dia em que entraram) vêm misturados
+ * pela data. O que o garimpo achou e "já temos" também sobe, pelo dia em que foi visto no YouTube: a ficha de fábrica
+ * ou o motor do app que já tínhamos. As outras fichas de fábrica, que não têm data, vêm no fim, por marca. Com medidas
+ * na busca ("90x70"), a medida mais perto vem primeiro, como antes. "Da minha conta" e "de uma pessoa" são só das
+ * contas: o acervo fica de fora.
  */
 export async function listarMotoresPainel(req, res) {
   const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 80) : "";
@@ -223,21 +228,74 @@ export async function listarMotoresPainel(req, res) {
   const CAMPOS = "uid marca modelo potencia rotacao voltagem fase frequencia totalFotos fotoPlacaUrl fotosMotorUrls miniaturaUrl fotosSemMotor bobinagem.fases bobinagem.polos bobinagem.ranhuras createdAt updatedAt";
   // Pacote e diâmetro dos motores das contas são texto ("130mm"): com medidas, a conta é feita aqui, a mais perto primeiro.
   const porMedida = comContas && medidas ? await motoresPelasMedidas(filtro, medidas, CAMPOS) : null;
-  const [totalContas, totalAcervo] = await Promise.all([
+  // Sem medidas, pela data: as fichas do garimpo (origem "youtube") e o que ele viu e "já temos" entram junto com os
+  // motores das contas.
+  const porData = !medidas && !filtrosAcervo.comprimento && !filtrosAcervo.diametro;
+  const comYoutube = comAcervo && porData;
+  const fichaVista = new Map();
+  const motorVisto = new Map();
+  if (comYoutube) {
+    const maisNovo = (mapa, chave, em) => (!mapa.has(chave) || mapa.get(chave) < em) && mapa.set(chave, em);
+    // O dia em que o garimpo viu o vídeo (lidoEm); o registro antigo sem ele, o da última mudança
+    for (const r of await VideoGarimpo.find({ situacao: "repetido" }).select("parecidoCom parecidoMotor lidoEm updatedAt").lean()) {
+      const visto = r.lidoEm ?? r.updatedAt;
+      for (const c of r.parecidoCom ?? []) maisNovo(fichaVista, c, visto);
+      if (r.parecidoMotor) maisNovo(motorVisto, r.parecidoMotor, visto);
+    }
+  }
+  const chavesVistas = [...fichaVista.keys()];
+  const filtroYoutube = { $and: [filtroAcervo, { $or: [{ origem: "youtube" }, { chave: { $in: chavesVistas } }] }] };
+  const filtroFabrica = comYoutube ? { $and: [filtroAcervo, { origem: { $ne: "youtube" } }, { chave: { $nin: chavesVistas } }] } : filtroAcervo;
+  const [totalContas, totalAcervo, totalYoutube] = await Promise.all([
     comContas ? (porMedida ? porMedida.length : Motor.countDocuments(filtro)) : 0,
     comAcervo ? AcervoMotor.countDocuments(filtroAcervo) : 0,
+    comYoutube ? AcervoMotor.countDocuments(filtroYoutube) : 0,
   ]);
   const pular = (pagina - 1) * limite;
-  const docs = !comContas || pular >= totalContas ? [] : porMedida ? porMedida.slice(pular, pular + limite) : await Motor.find(filtro).select(CAMPOS).sort({ updatedAt: -1 }).skip(pular).limit(limite).lean();
-  // O resto da página vem do acervo, logo depois do último motor das contas.
-  const falta = limite - docs.length;
-  const fichas = comAcervo && falta > 0 ? await paginaDoAcervo(filtroAcervo, { filtros: filtrosAcervo, ordemEscolhida: null, ordem: "marca", pular: Math.max(0, pular - totalContas), limite: falta }) : [];
+  // O topo: contas + fichas do garimpo, a mais nova primeiro.
+  const recentes = totalContas + totalYoutube;
+  let topo = [];
+  if (pular < recentes) {
+    const ate = Math.min(recentes, pular + limite);
+    if (porMedida) topo = porMedida.slice(pular, ate).map((conta) => ({ conta }));
+    else {
+      const quando = (d) => (d ? new Date(d).getTime() : 0);
+      const idsVistos = comContas ? [...motorVisto.keys()].filter(idValido) : [];
+      const [contas, contasVistas, doYoutube] = await Promise.all([
+        comContas ? Motor.find(filtro).select(CAMPOS).sort({ updatedAt: -1 }).limit(ate).lean() : [],
+        idsVistos.length ? Motor.find({ $and: [filtro, { _id: { $in: idsVistos } }] }).select(CAMPOS).lean() : [],
+        // Só a chave e a data de cada ficha do topo: a página busca as fichas inteiras depois
+        totalYoutube ? AcervoMotor.find(filtroYoutube).select("chave origem aprovadoEm").lean() : [],
+      ]);
+      // Motor do app que o garimpo viu de novo: vale a data mais nova (a mudança ou o dia em que foi visto)
+      const porId = new Map();
+      for (const d of [...contas, ...contasVistas]) {
+        const visto = motorVisto.get(String(d._id));
+        porId.set(String(d._id), { conta: d, em: Math.max(quando(d.updatedAt), quando(visto)), visto: visto ?? null });
+      }
+      const fichasDoTopo = doYoutube.map((d) => {
+        const visto = d.origem === "youtube" ? null : (fichaVista.get(d.chave) ?? null);
+        return { chave: d.chave, em: quando(d.origem === "youtube" ? d.aprovadoEm : visto), visto };
+      });
+      // Mesma data: o motor da conta antes; depois pelo id, para as páginas não repetirem nem pularem
+      const idDe = (x) => (x.conta ? `0${x.conta._id}` : `1${x.chave}`);
+      const juntos = [...porId.values(), ...fichasDoTopo].sort((a, b) => b.em - a.em || idDe(a).localeCompare(idDe(b))).slice(pular, ate);
+      const chaves = juntos.filter((x) => x.chave).map((x) => x.chave);
+      const inteiras = chaves.length ? await AcervoMotor.find({ chave: { $in: chaves } }).select("-busca -textoOcr").lean() : [];
+      const porChave = new Map(inteiras.map((d) => [d.chave, d]));
+      topo = juntos.map((x) => (x.conta ? { conta: x.conta, visto: x.visto } : { ficha: porChave.get(x.chave), visto: x.visto })).filter((x) => x.conta || x.ficha);
+    }
+  }
+  // O resto da página vem das fichas de fábrica, logo depois do último do topo.
+  const falta = limite - topo.length;
+  const fichas = comAcervo && falta > 0 ? await paginaDoAcervo(filtroFabrica, { filtros: filtrosAcervo, ordemEscolhida: null, ordem: "marca", pular: Math.max(0, pular - recentes), limite: falta }) : [];
   const total = totalContas + totalAcervo;
+  const docs = topo.filter((x) => x.conta).map((x) => x.conta);
   const donos = await User.find({ uid: { $in: [...new Set(docs.map((d) => d.uid))] } })
     .select("uid name email role")
     .lean();
   const porUid = new Map(donos.map((d) => [d.uid, d]));
-  const itens = docs.map((d) => {
+  const itemDaConta = (d, visto = null) => {
     const dono = porUid.get(d.uid);
     return {
       id: String(d._id),
@@ -256,10 +314,20 @@ export async function listarMotoresPainel(req, res) {
       criadoEm: d.createdAt,
       atualizadoEm: d.updatedAt,
       dono: { uid: d.uid, nome: dono?.name ?? null, email: dono?.email ?? null, admin: dono?.role === "admin", eu: d.uid === req.user.uid },
+      vistoNoYoutubeEm: visto,
     };
+  };
+  // A ficha do garimpo mostra o dia em que entrou no acervo; a de fábrica, o dia da correção no painel (se teve).
+  const itemDaFicha = (d, visto = null) => ({
+    ...docParaItemAcervo(d),
+    origem: "acervo",
+    editadoNoPainel: d.editadoNoPainel === true,
+    atualizadoEm: d.editadoEm ?? null,
+    cadastradoEm: d.origem === "youtube" ? (d.aprovadoEm ?? null) : null,
+    vistoNoYoutubeEm: visto,
   });
-  for (const d of fichas) itens.push({ ...docParaItemAcervo(d), origem: "acervo", editadoNoPainel: d.editadoNoPainel === true, atualizadoEm: d.editadoEm ?? null });
-  return res.status(200).json({ success: true, data: { total, totalContas, totalAcervo, pagina, limite, itens } });
+  const itens = [...topo.map((x) => (x.conta ? itemDaConta(x.conta, x.visto) : itemDaFicha(x.ficha, x.visto))), ...fichas.map((d) => itemDaFicha(d))];
+  return res.status(200).json({ success: true, data: { total, totalContas, totalAcervo, totalYoutube, ordem: porData ? "data" : "medida", pagina, limite, itens } });
 }
 
 /** GET /api/v2/admin/painel/motores/:id  (sem o desenho antigo, que o painel não edita) */

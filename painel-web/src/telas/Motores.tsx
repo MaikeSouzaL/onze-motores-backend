@@ -35,10 +35,16 @@ export type MotorLista = {
   foto?: string | null;
   dono: { eu?: boolean; nome?: string; email?: string };
   atualizadoEm?: string;
+  /** O garimpo achou este motor num vídeo do YouTube e viu que já temos ("Já temos"). */
+  vistoNoYoutubeEm?: string | null;
 };
 
-/** Ficha do acervo na lista: `atualizadoEm` é a data da última correção feita no painel. */
-export type FichaLista = ItemAcervo & { origem: 'acervo'; editadoNoPainel?: boolean; atualizadoEm?: string | null };
+/**
+ * Ficha do acervo na lista: `atualizadoEm` é a data da última correção feita no painel; `cadastradoEm`, o dia em que o
+ * garimpo do YouTube pôs a ficha no acervo; `vistoNoYoutubeEm`, o dia em que o garimpo achou num vídeo a ficha de
+ * fábrica que já temos.
+ */
+export type FichaLista = ItemAcervo & { origem: 'acervo'; editadoNoPainel?: boolean; atualizadoEm?: string | null; cadastradoEm?: string | null; vistoNoYoutubeEm?: string | null };
 export type ItemLista = MotorLista | FichaLista;
 const doAcervo = (i: ItemLista): i is FichaLista => i.origem === 'acervo';
 
@@ -65,7 +71,7 @@ export const nomeDoMotor = (m: Partial<MotorLista>) => [m.marca, m.modelo].filte
 type Dono = 'todos' | 'admin' | 'uid';
 type Origem = 'todos' | 'contas' | 'acervo';
 type Fase = 'todas' | '1' | '3';
-type Resposta = { itens: ItemLista[]; total: number; totalContas?: number; totalAcervo?: number; limite: number };
+type Resposta = { itens: ItemLista[]; total: number; totalContas?: number; totalAcervo?: number; totalYoutube?: number; ordem?: 'data' | 'medida'; limite: number };
 /** Busca e filtros. Marca, polos e ranhuras só valem para o acervo; "de quem" só para as contas. */
 type Filtro = { q: string; origem: Origem; dono: Dono; fase: Fase; marca: string; polos: string; ranhuras: string };
 
@@ -275,7 +281,7 @@ export default function Motores() {
                 <Th>Motor</Th>
                 <Th larga>Núcleo</Th>
                 <Th>De onde vem</Th>
-                <Th larga>Atualizado</Th>
+                <Th larga>Quando</Th>
                 <Th larga direita>
                   <span className="sr-only">Abrir</span>
                 </Th>
@@ -329,10 +335,35 @@ export default function Motores() {
 }
 
 function textoDoTotal(d: Resposta, f: Filtro) {
-  if (f.origem === 'acervo') return `${numero(d.total)} ${d.total === 1 ? 'ficha' : 'fichas'} do acervo · por marca`;
+  const fichas = (n: number) => `${numero(n)} ${n === 1 ? 'ficha' : 'fichas'}`;
+  const doYoutube = d.totalYoutube ?? 0;
+  if (f.origem === 'acervo') {
+    if (d.ordem === 'medida') return `${fichas(d.total)} do acervo · a medida mais perto primeiro`;
+    if (!doYoutube) return `${fichas(d.total)} do acervo · por marca`;
+    return `${fichas(d.total)} do acervo · ${numero(doYoutube)} do YouTube primeiro (mais novas antes), depois por marca`;
+  }
   const motores = `${numero(d.total)} ${d.total === 1 ? 'motor' : 'motores'}`;
-  if (!d.totalAcervo) return `${motores} · mais recentes primeiro`;
-  return `${motores} · ${numero(d.totalContas ?? 0)} das contas (mais recentes primeiro), depois ${numero(d.totalAcervo)} do acervo`;
+  if (!d.totalAcervo) return `${motores} · mais novos primeiro`;
+  if (d.ordem === 'medida') return `${motores} · ${numero(d.totalContas ?? 0)} das contas e ${numero(d.totalAcervo)} do acervo · a medida mais perto primeiro`;
+  const recentes = doYoutube ? `${numero(d.totalContas ?? 0)} das contas e ${numero(doYoutube)} do YouTube` : `${numero(d.totalContas ?? 0)} das contas`;
+  return `${motores} · mais novos primeiro: ${recentes}, depois ${fichas(d.totalAcervo - doYoutube)} de fábrica por marca`;
+}
+
+/** O selo "YouTube" de quem o garimpo achou num vídeo: cadastrado por ele ou "já temos". */
+function SeloYoutube({ cadastradoEm, vistoEm }: { cadastradoEm?: string | null; vistoEm?: string | null }) {
+  if (cadastradoEm)
+    return (
+      <span title={`O garimpo do YouTube cadastrou em ${dataBR(cadastradoEm)}`}>
+        <Selo ponto>YouTube</Selo>
+      </span>
+    );
+  if (vistoEm)
+    return (
+      <span title={`O garimpo achou este motor num vídeo do YouTube em ${dataBR(vistoEm)} e viu que já temos`}>
+        <Selo>Visto no YouTube</Selo>
+      </span>
+    );
+  return null;
 }
 
 function LinhaDaConta({ m, abrir }: { m: MotorLista; abrir: (c: string) => void }) {
@@ -348,16 +379,35 @@ function LinhaDaConta({ m, abrir }: { m: MotorLista; abrir: (c: string) => void 
       <Td larga className="text-texto2">
         {nucleoCurto(m) || <span className="text-mudo">—</span>}
       </Td>
-      <Td className="max-w-[200px]">{m.dono.eu ? <Selo forte>Sua conta</Selo> : <span className="block truncate text-texto2">{m.dono.nome || m.dono.email || 'Conta apagada'}</span>}</Td>
-      <Td larga className="num whitespace-nowrap text-texto2" title={dataBR(m.atualizadoEm)}>
-        {dataCurta(m.atualizadoEm)}
+      <Td className="max-w-[200px]">
+        <span className="flex flex-wrap items-center gap-1">
+          {m.dono.eu ? <Selo forte>Sua conta</Selo> : <span className="block max-w-full truncate text-texto2">{m.dono.nome || m.dono.email || 'Conta apagada'}</span>}
+          <SeloYoutube vistoEm={m.vistoNoYoutubeEm} />
+        </span>
+      </Td>
+      <Td larga className="num whitespace-nowrap text-texto2" title={dataBR(maisNova(m.atualizadoEm, m.vistoNoYoutubeEm))}>
+        {dataCurta(maisNova(m.atualizadoEm, m.vistoNoYoutubeEm))}
       </Td>
       <SetaLinha />
     </LinhaClicavel>
   );
 }
 
+/** A data mais nova das duas (texto ISO). */
+function maisNova(a?: string | null, b?: string | null) {
+  if (!a || !b) return a || b || undefined;
+  return new Date(a).getTime() >= new Date(b).getTime() ? a : b;
+}
+
 function LinhaDoAcervo({ i, abrir }: { i: FichaLista; abrir: (c: string) => void }) {
+  const quando = maisNova(maisNova(i.atualizadoEm, i.cadastradoEm), i.vistoNoYoutubeEm);
+  const porque = !quando
+    ? undefined
+    : quando === i.atualizadoEm
+      ? `Corrigida no painel em ${dataBR(quando)}`
+      : quando === i.cadastradoEm
+        ? `Cadastrada pelo garimpo do YouTube em ${dataBR(quando)}`
+        : `Vista num vídeo do YouTube em ${dataBR(quando)}`;
   return (
     <LinhaClicavel rotulo={tituloAcervo(i)} aoAbrir={() => abrir(`ficha/${encodeURIComponent(i.id)}`)}>
       <Td className="max-w-0 min-w-[200px]">
@@ -372,12 +422,13 @@ function LinhaDoAcervo({ i, abrir }: { i: FichaLista; abrir: (c: string) => void
       </Td>
       <Td className="max-w-[200px]">
         <span className="flex flex-wrap gap-1">
-          <Selo>Acervo de fábrica</Selo>
+          {i.cadastradoEm ? null : <Selo>Acervo de fábrica</Selo>}
+          <SeloYoutube cadastradoEm={i.cadastradoEm} vistoEm={i.vistoNoYoutubeEm} />
           {i.editadoNoPainel ? <Selo ponto>Corrigida</Selo> : null}
         </span>
       </Td>
-      <Td larga className="num whitespace-nowrap text-texto2" title={i.atualizadoEm ? `Corrigida no painel em ${dataBR(i.atualizadoEm)}` : undefined}>
-        {i.atualizadoEm ? dataCurta(i.atualizadoEm) : <span className="text-mudo">—</span>}
+      <Td larga className="num whitespace-nowrap text-texto2" title={porque}>
+        {quando ? dataCurta(quando) : <span className="text-mudo">—</span>}
       </Td>
       <SetaLinha />
     </LinhaClicavel>

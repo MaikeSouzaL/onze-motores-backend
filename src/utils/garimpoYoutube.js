@@ -420,8 +420,21 @@ export function mesmaFicha(a, doc) {
   if (!a || !doc) return false;
   // Polos que ninguém disse (sem rotação nem passo) valem como iguais: o motor é o mesmo pelas ranhuras e espiras
   if ((a.t === 'm' ? 1 : 3) !== doc.fase || a.z !== doc.ranhuras || (a.p ?? null) !== (doc.polos ?? null)) return false;
-  const es = doc.enrolamentos?.[0]?.es?.[0];
-  if (!es || es !== a.e?.[0]?.es?.[0]) return false;
+  // Todas as espiras e os passos do 1º enrolamento (só a 1ª espira juntava motores diferentes: o Eberle 2 cv
+  // 15/30/35 com pacote 65 caiu como o Voges 2 cv 15 com pacote 130, 16/12/2026)
+  const igual = (x = [], y = []) => x.length === y.length && x.every((n, i) => n === y[i]);
+  const esA = a.e?.[0]?.es ?? [];
+  if (!esA.length || !igual(esA, doc.enrolamentos?.[0]?.es)) return false;
+  const psA = a.e?.[0]?.ps ?? [];
+  const psD = doc.enrolamentos?.[0]?.ps ?? [];
+  if (psA.length && psD.length && !igual(psA, psD)) return false;
+  // Pacote e diâmetro, quando os dois têm (até 3 mm de diferença na medida)
+  const perto = (x, y) => !(x && y) || Math.abs(x - y) <= 3;
+  if (!perto(a.l, doc.comprimento) || !perto(a.di, doc.diametroInterno)) return false;
+  // Marcas diferentes são motores diferentes ("WEG" e "Weg Motores" são a mesma)
+  const ma = normalizarTexto(a.m ?? '').trim();
+  const md = normalizarTexto(doc.marca ?? '').trim();
+  if (ma && md && !ma.includes(md) && !md.includes(ma)) return false;
   return !(a.cv && doc.potenciaCv) || Math.abs(a.cv - doc.potenciaCv) < 0.01;
 }
 

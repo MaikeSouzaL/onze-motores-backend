@@ -23,6 +23,7 @@ const videoGarimpoSchema = new mongoose.Schema(
     videoId: { type: String, required: true, unique: true },
     youtubeId: String, // só nos motores 2, 3... de um vídeo: o id do vídeo no YouTube
     numeroDoMotor: Number,
+    parecidoMotor: String, // "Já temos" um motor do app (conta de admin): o id dele
     motoresNoVideo: Number,
     titulo: String,
     descricao: String,

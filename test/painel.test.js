@@ -21,6 +21,7 @@ import Integracao from "../src/models/Integracao.js";
 import AppConfig from "../src/models/AppConfig.js";
 import AcervoMotor from "../src/models/AcervoMotor.js";
 import UsoDiario from "../src/models/UsoDiario.js";
+import VideoGarimpo from "../src/models/VideoGarimpo.js";
 import { criarEmissor } from "./_suporte/firebase.js";
 import { formVazio, formDeMotor, mudancasDoMotor, payloadDeForm, linkDoYoutube, validar } from "../painel-web/src/lib/motorForm.js";
 import { semearAcervo } from "../src/utils/acervoSeed.js";
@@ -254,6 +255,51 @@ test("motores com o acervo: uma lista só (contas primeiro, depois o acervo), or
   } finally {
     await Motor.deleteOne({ _id: conta._id });
     await AcervoMotor.deleteMany({ chave: { $in: FICHAS_TESTE.map((x) => x.chave) } });
+  }
+});
+
+test("motores do mais novo para o mais velho: as fichas do garimpo e o que ele viu e já temos sobem pela data", async () => {
+  const adm = fb("adm");
+  const agora = Date.now();
+  const esperar = () => new Promise((ok) => setTimeout(ok, 15));
+  const dia = 24 * 3600_000;
+  // B: motor do app antigo, que o garimpo viu de novo hoje; A: motor do app de agora
+  const [b] = await Motor.create([{ uid: "ana", marca: "Zztestmarca", modelo: "visto no youtube" }]);
+  await Motor.collection.updateOne({ _id: b._id }, { $set: { updatedAt: new Date(agora - 2 * dia) } });
+  const [a] = await Motor.create([{ uid: "ana", marca: "Zztestmarca", modelo: "da conta" }]);
+  const yt = (chave, quando) => ({ chave, marca: "Zztestmarca", tipo: "t", fase: 3, polos: 2, ranhuras: 24, busca: "zztestmarca youtube", origem: "youtube", video: "https://www.youtube.com/watch?v=abcdefghijk", aprovadoEm: new Date(quando) });
+  await AcervoMotor.create([...FICHAS_TESTE, yt("a_yyyyyyyyyyyyyyy1", agora - dia), yt("a_yyyyyyyyyyyyyyy2", agora + dia)]);
+  await esperar();
+  // O garimpo achou o motor B e a ficha de fábrica 2 ("Já temos"), nessa ordem
+  await VideoGarimpo.create({ videoId: "zztestvid01", situacao: "repetido", parecidoCom: [], parecidoMotor: String(b._id) });
+  await esperar();
+  await VideoGarimpo.create({ videoId: "zztestvid02", situacao: "repetido", parecidoCom: ["a_aaaaaaaaaaaaaaa2"] });
+  try {
+    const lista = (qs) => api("GET", `/api/v2/admin/painel/motores?${qs}`, { token: adm }).then((r) => r.json.data);
+    const todos = await lista("q=zztestmarca");
+    assert.deepEqual([todos.total, todos.totalContas, todos.totalAcervo, todos.totalYoutube, todos.ordem], [7, 2, 5, 3, "data"]);
+    assert.deepEqual(
+      todos.itens.map((m) => m.id),
+      ["a_yyyyyyyyyyyyyyy2", "a_aaaaaaaaaaaaaaa2", String(b._id), String(a._id), "a_yyyyyyyyyyyyyyy1", "a_aaaaaaaaaaaaaaa3", "a_aaaaaaaaaaaaaaa1"],
+      "a mais nova primeiro; as fichas de fábrica que ninguém viu no fim, por marca",
+    );
+    const [y2, f2, vistoB] = todos.itens;
+    assert.ok(y2.cadastradoEm && y2.video, "ficha do garimpo: o dia em que entrou e o vídeo");
+    assert.ok(f2.vistoNoYoutubeEm && !f2.cadastradoEm, "ficha de fábrica vista no YouTube");
+    assert.ok(vistoB.vistoNoYoutubeEm, "motor do app visto no YouTube");
+    assert.equal(todos.itens[3].vistoNoYoutubeEm, null);
+    // Páginas juntas, sem repetir nem pular.
+    const paginas = [];
+    for (let p = 1; p <= 4; p++) paginas.push(...(await lista(`q=zztestmarca&limite=2&pagina=${p}`)).itens.map((m) => m.id));
+    assert.deepEqual(paginas, todos.itens.map((m) => m.id));
+    // Só o acervo: as do garimpo e a vista primeiro, depois as de fábrica por marca.
+    assert.deepEqual((await lista("q=zztestmarca&origem=acervo")).itens.map((m) => m.id), ["a_yyyyyyyyyyyyyyy2", "a_aaaaaaaaaaaaaaa2", "a_yyyyyyyyyyyyyyy1", "a_aaaaaaaaaaaaaaa3", "a_aaaaaaaaaaaaaaa1"]);
+    // Com medidas na busca, a medida mais perto manda (como antes).
+    assert.equal((await lista("q=zztestmarca 90x70")).ordem, "medida");
+  } finally {
+    await Motor.deleteMany({ _id: { $in: [a._id, b._id] } });
+    await AcervoMotor.deleteMany({ chave: { $in: [...FICHAS_TESTE.map((x) => x.chave), "a_yyyyyyyyyyyyyyy1", "a_yyyyyyyyyyyyyyy2"] } });
+    await VideoGarimpo.deleteMany({ videoId: { $in: ["zztestvid01", "zztestvid02"] } });
   }
 });
 

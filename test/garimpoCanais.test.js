@@ -19,8 +19,8 @@ import User from '../src/models/User.js';
 import VideoGarimpo from '../src/models/VideoGarimpo.js';
 import { definirFonteCertificados } from '../src/services/firebaseAuth.service.js';
 import { definirChamadaGemini } from '../src/services/leituraVideo.service.js';
-import { definirApiYoutube, estadoDoGarimpo, lerProximoVideo, passoDoGarimpo, recalcularPrioridades, zerarEstadoDoGarimpo } from '../src/services/garimpoYoutube.service.js';
-import { canalDaApi, canalDoLink, chaveDoVideo, juntarMotores, motivoDeFora, notaDoVideo, pedacosDoVideo, trechoDoPedaco } from '../src/utils/garimpoYoutube.js';
+import { definirApiYoutube, estadoDoGarimpo, lerProximoVideo, passoDoGarimpo, recalcularPrioridades, reverRepetidos, zerarEstadoDoGarimpo } from '../src/services/garimpoYoutube.service.js';
+import { canalDaApi, canalDoLink, chaveDoVideo, fichaDoVideo, juntarMotores, motivoDeFora, notaDoVideo, pedacosDoVideo, trechoDoPedaco } from '../src/utils/garimpoYoutube.js';
 import { criarEmissor } from './_suporte/firebase.js';
 
 const BANCO = 'onze-motores-test-garimpo-canais';
@@ -478,24 +478,26 @@ test('o que tinha ficado de fora só pelo título volta para a fila quando o can
 });
 
 test('vídeo que já virou motor do app (conta de admin) não gasta a IA: fica repetido', async () => {
-  await Motor.create({ uid: 'adm', marca: 'WEG', potencia: '3 cv', videoUrl: 'https://youtu.be/ana00000020' });
+  const doApp = await Motor.create({ uid: 'adm', marca: 'WEG', potencia: '3 cv', videoUrl: 'https://youtu.be/ana00000020' });
   await VideoGarimpo.create({ videoId: 'ana00000020', titulo: 'WEG 3CV', canalId: ANA, situacao: 'achado', preferido: true, prioridade: 2000, duracaoSeg: 300 });
   LEITURAS.ana00000020 = COM_DADOS;
   await lerProximoVideo();
   const v = await VideoGarimpo.findOne({ videoId: 'ana00000020' }).lean();
   assert.equal(v.situacao, 'repetido');
   assert.equal(v.motivo, 'este vídeo já foi usado para cadastrar um motor no app');
+  assert.equal(v.parecidoMotor, String(doApp._id));
   assert.equal(lidosPelaIA.includes('ana00000020'), false);
 });
 
 test('motor lido igual a um motor do app (mesma potência, polos, ranhuras e espiras) fica repetido', async () => {
-  await Motor.create({ uid: 'adm', marca: 'Voges', potencia: '5 cv', rotacao: '1730', canal: '48', fase: 'Trifásico', espiras: '22' });
+  const voges = await Motor.create({ uid: 'adm', marca: 'Voges', potencia: '5 cv', rotacao: '1730', canal: '48', fase: 'Trifásico', espiras: '22' });
   LEITURAS.ana00000021 = { motor: { marca: 'Voges', potencia: '5 cv', fase: 'trifasico', rotacao: '1740', canal: 48, passe: '1:10 1:12', espiras: '22', bitolaFio: '2x18' } };
   await VideoGarimpo.create({ videoId: 'ana00000021', titulo: 'VOGES 5CV', canalId: ANA, situacao: 'achado', preferido: true, prioridade: 2000, duracaoSeg: 300 });
   await lerProximoVideo();
   const v = await VideoGarimpo.findOne({ videoId: 'ana00000021' }).lean();
   assert.equal(v.situacao, 'repetido');
   assert.match(v.motivo, /já temos este motor cadastrado no app/);
+  assert.equal(v.parecidoMotor, String(voges._id));
   assert.equal(await AcervoMotor.countDocuments({ chave: chaveDoVideo('ana00000021') }), 0);
 });
 
@@ -593,4 +595,55 @@ test('vídeo de 1 hora: a IA assiste em 3 pedaços, um por passo, e junta o moto
   assert.deepEqual(lidosPelaIA, []);
   delete process.env.GARIMPO_VIDEOS_POR_DIA;
   await VideoGarimpo.deleteOne({ videoId: 'ze000000012' });
+});
+
+test('"Já temos" errado pela regra antiga (só a 1ª espira) é revisto sozinho e entra no acervo, sem a IA', async () => {
+  // O caso de 16/12: o Eberle 2 cv 15/30/35, pacote 65×100, caiu como o Voges 2 cv 15, pacote 130×100
+  await AcervoMotor.create({
+    chave: 'a_vogesteste00001',
+    seedVersao: 's1',
+    marca: 'Voges',
+    tipo: 'm',
+    fase: 1,
+    polos: 4,
+    ranhuras: 32,
+    potenciaCv: 2,
+    comprimento: 130,
+    diametroInterno: 100,
+    enrolamentos: [
+      { n: 'prin', es: [15] },
+      { n: 'auxi', es: [8] },
+    ],
+  });
+  const eberle = {
+    marca: 'Eberle',
+    potencia: '2 cv',
+    fase: 'monofasico',
+    rotacao: '1690',
+    pacote: '65 mm',
+    diametro: '100 mm',
+    canal: 32,
+    passe: '1:4 1:6 1:8',
+    espiras: '15 30 35',
+    bitolaFio: '2x19',
+  };
+  const { ficha } = fichaDoVideo({ motor: eberle, video: { titulo: 'EBERLE 2CV', canal: 'Ana Bobinadora' } });
+  const comum = { canal: 'Ana Bobinadora', canalId: ANA, preferido: true, situacao: 'repetido', motivo: 'esta ficha já está no acervo', motor: eberle, ficha, falta: [] };
+  await VideoGarimpo.create({ ...comum, videoId: 'ana00000040', titulo: 'EBERLE 2CV 4 POLOS 65×100', parecidoCom: ['a_vogesteste00001'] });
+  lidosPelaIA = [];
+  assert.equal(await reverRepetidos(), 1);
+  assert.deepEqual(lidosPelaIA, []);
+  const v = await VideoGarimpo.findOne({ videoId: 'ana00000040' }).lean();
+  assert.equal(v.situacao, 'aprovado');
+  assert.equal(v.decididoPor, 'garimpo');
+  assert.equal(v.motivo, undefined);
+  const doAcervo = await AcervoMotor.findOne({ chave: chaveDoVideo('ana00000040') }).lean();
+  assert.equal(doAcervo.marca, 'Eberle');
+  assert.equal(doAcervo.video, 'https://www.youtube.com/watch?v=ana00000040');
+  // O mesmo Eberle de outro vídeo agora bate com a ficha que acabou de entrar: fica "Já temos", apontando para ela
+  await VideoGarimpo.create({ ...comum, videoId: 'ana00000041', titulo: 'EBERLE 2CV DE NOVO', parecidoCom: [] });
+  assert.equal(await reverRepetidos(), 0);
+  const outro = await VideoGarimpo.findOne({ videoId: 'ana00000041' }).lean();
+  assert.equal(outro.situacao, 'repetido');
+  assert.deepEqual(outro.parecidoCom, [chaveDoVideo('ana00000040')]);
 });
