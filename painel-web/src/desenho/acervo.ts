@@ -43,6 +43,8 @@ export interface ItemAcervo {
   foto?: string | null;
   /** Ficha do garimpo do YouTube: o link do vídeo de onde os dados saíram. */
   video?: string | null;
+  /** Ficha do garimpo do YouTube: as imagens do vídeo que mostram o motor e o selo (o motor primeiro). */
+  fotos?: { id: string; tipo: 'motor' | 'selo' }[];
   /** Só na ficha aberta: o texto lido da tabela de origem. */
   textoOcr?: string | null;
 }

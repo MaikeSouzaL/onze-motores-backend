@@ -26,6 +26,8 @@
  *    ficha leva o canal e o link do vídeo; o app baixa o acervo novo e a IA de motores treina de novo sozinha.
  * GARIMPO_DESLIGADO=1 desliga. Sem a chave do YouTube, nada roda.
  */
+import { createHash } from 'node:crypto';
+import AcervoFoto from '../models/AcervoFoto.js';
 import AcervoMotor from '../models/AcervoMotor.js';
 import BuscaGarimpo from '../models/BuscaGarimpo.js';
 import CanalGarimpo from '../models/CanalGarimpo.js';
@@ -52,10 +54,10 @@ import {
   trechoDoPedaco,
   videoDaApi,
 } from '../utils/garimpoYoutube.js';
-import { INSTRUCAO_GARIMPO, leituraDoGarimpo, linkDoVideo, textoDoGarimpo } from '../utils/leituraVideo.js';
+import { INSTRUCAO_GARIMPO, escolherFotos, leituraDoGarimpo, linkDoVideo, textoDoGarimpo } from '../utils/leituraVideo.js';
 import { ErroLeituraIA } from './leituraIA.service.js';
-import { assistirPeloLink, videoIaLigada } from './leituraVideo.service.js';
-import { baixarImagensDoYoutube, baixarMiniatura } from './videoFerramentas.service.js';
+import { assistirPeloLink, fotosDoMotorNoVideo, videoIaLigada } from './leituraVideo.service.js';
+import { baixarImagemDoYoutube } from './videoFerramentas.service.js';
 
 const API = 'https://www.googleapis.com/youtube/v3';
 const CANAL_DE_NOVO_MS = 7 * 24 * 3600_000;
@@ -436,13 +438,82 @@ async function porNoAcervo(v, agora) {
   v.situacao = 'aprovado';
   v.acervoChave = chave;
   v.decididoEm = agora;
+  // As fotos da ficha, como no cadastro por vídeo: as imagens do vídeo que a IA disse mostrar o motor e o selo
+  if (Array.isArray(v.imagens)) await guardarFotosDaFicha(chave, youtubeDe(v), v.imagens).catch((e) => console.warn('[garimpo] fotos da ficha:', e?.message || e));
 }
 
-/** A capa do vídeo e as 3 imagens que o YouTube tira dele: a IA lê os dados escritos nelas também (a capa às vezes é a ficha). */
-async function imagensDoVideo(id) {
-  const [capa, quadros] = await Promise.all([baixarMiniatura(id).catch(() => null), baixarImagensDoYoutube(id).catch(() => [])]);
-  const lista = [...(capa ? [capa] : []), ...quadros.map((q) => q.buffer)];
-  return lista.map((buffer, i) => ({ numero: i + 1, base64: buffer.toString('base64') }));
+/**
+ * A capa do vídeo (imagem 1) e as 3 imagens que o YouTube tira dele (2 a 4), sempre com o mesmo número: a IA lê os
+ * dados escritos nelas (a capa às vezes é a ficha) e diz quais mostram cada motor. [{ numero, buffer }]
+ */
+async function baixarImagensDoVideo(id) {
+  const lista = await Promise.all([1, 2, 3, 4].map(async (numero) => ({ numero, buffer: await baixarImagemDoYoutube(id, numero).catch(() => null) })));
+  return lista.filter((i) => i.buffer);
+}
+
+const imagensDoVideo = async (id) => (await baixarImagensDoVideo(id)).map((i) => ({ numero: i.numero, base64: i.buffer.toString('base64') }));
+
+/**
+ * Grava as fotos da ficha do garimpo (pedido do dono em 16/12/2026: "da mesma forma que no cadastro por vídeo"): das
+ * imagens do vídeo que mostram o motor ou o selo ([{ numero, mostra }]), no máximo 3, o selo nítido escolhe primeiro
+ * (escolherFotos). Cada uma vai para "acervofotos" (grande e a de 320 px do YouTube para a lista); a ficha ganha
+ * `fotos` (o motor primeiro) e `foto` = a primeira do motor, nunca o selo. `fotosEm` marca que já viu, mesmo sem foto.
+ * `baixadas`: as imagens já baixadas ([{ numero, buffer }]), para não baixar de novo.
+ */
+export async function guardarFotosDaFicha(chave, youtubeId, imagens, { baixadas = [] } = {}) {
+  const escolhidas = escolherFotos({ imagens: imagens ?? [] });
+  const fotos = [];
+  for (const e of escolhidas) {
+    const grande = baixadas.find((b) => b.numero === e.numero)?.buffer ?? (await baixarImagemDoYoutube(youtubeId, e.numero));
+    if (!grande) continue;
+    const mini = (await baixarImagemDoYoutube(youtubeId, e.numero, { pequena: true })) ?? grande;
+    const id = createHash('sha1').update(grande).digest('hex').slice(0, 16);
+    await AcervoFoto.updateOne({ _id: id }, { $setOnInsert: { grande, mini, arquivo: `YouTube ${youtubeId}, imagem ${e.numero}` } }, { upsert: true });
+    if (!fotos.some((f) => f.id === id)) fotos.push({ id, tipo: e.tipo === 'placa' ? 'selo' : 'motor' });
+  }
+  const foto = fotos.find((f) => f.tipo === 'motor')?.id ?? null;
+  await AcervoMotor.updateOne({ chave }, { $set: { fotos, foto, fotosEm: new Date() } });
+  return fotos;
+}
+
+/**
+ * As fichas do garimpo que entraram no acervo sem fotos (antes desta mudança, ou a leitura não disse as imagens): a IA
+ * olha as imagens do vídeo e diz quais mostram o motor e o selo. Uma chamada da IA por ficha, no máximo `max` por vez;
+ * com a IA no limite, para e tenta na próxima partida. Devolve quantas fichas ganharam foto.
+ */
+export async function fotosQueFaltam({ max = 10 } = {}) {
+  const fichas = await AcervoMotor.find({ origem: 'youtube', fotosEm: { $exists: false } })
+    .select('chave video marca potenciaCv')
+    .sort({ aprovadoEm: -1 })
+    .limit(max)
+    .lean();
+  let comFoto = 0;
+  for (const f of fichas) {
+    const v = await VideoGarimpo.findOne({ acervoChave: f.chave }).select('videoId youtubeId imagens resumo').lean();
+    const youtubeId = v ? youtubeDe(v) : (/[?&]v=([A-Za-z0-9_-]{11})/.exec(f.video ?? '') ?? [])[1];
+    if (!youtubeId) continue;
+    let imagens = Array.isArray(v?.imagens) ? v.imagens : null;
+    let baixadas = [];
+    if (!imagens) {
+      if (!videoIaLigada()) break;
+      baixadas = await baixarImagensDoVideo(youtubeId);
+      if (!baixadas.length) {
+        await AcervoMotor.updateOne({ chave: f.chave }, { $set: { fotos: [], fotosEm: new Date() } });
+        continue;
+      }
+      try {
+        imagens = await fotosDoMotorNoVideo({ imagens: baixadas.map((b) => ({ numero: b.numero, base64: b.buffer.toString('base64') })), resumo: v?.resumo });
+      } catch (e) {
+        if (e instanceof ErroLeituraIA && (e.ocupado || e.codigo === 'ia-desligada')) break;
+        console.warn('[garimpo] fotos da ficha', f.chave, e?.message || e);
+        continue;
+      }
+      if (v) await VideoGarimpo.updateOne({ _id: v._id }, { $set: { imagens } }, { timestamps: false });
+    }
+    const fotos = await guardarFotosDaFicha(f.chave, youtubeId, imagens, { baixadas });
+    if (fotos.length) comFoto++;
+  }
+  return comFoto;
 }
 
 /** Conta a leitura da IA no dia (o limite do dia conta pedaços: vídeo longo gasta uma leitura por pedaço). */
@@ -482,8 +553,9 @@ async function concluirLeitura(v, motores, agora) {
   }
   const doApp = await motoresDoApp();
   const feitas = [];
-  for (const [i, { motor, duvidas }] of motores.entries()) {
+  for (const [i, { motor, duvidas, imagens }] of motores.entries()) {
     const alvo = i === 0 ? v : await registroDoMotor(v, i + 1, motores.length);
+    alvo.imagens = Array.isArray(imagens) ? imagens : undefined;
     if (motores.length > 1) {
       alvo.numeroDoMotor = i + 1;
       alvo.motoresNoVideo = motores.length;
@@ -556,6 +628,8 @@ export async function lerProximoVideo(agora = Date.now()) {
     });
     v.modeloIA = r.modelo;
     lido = leituraDoGarimpo(r.obj, { duracao: v.duracaoSeg });
+    // Sem imagens neste pedaço, a IA não tinha como dizer as fotos
+    if (!imagens.length) for (const m of lido.motores) m.imagens = null;
   } catch (e) {
     const ocupado = e instanceof ErroLeituraIA && (e.ocupado || e.codigo === 'ia-desligada');
     if (ocupado) {
@@ -677,7 +751,11 @@ export function iniciarGarimpo() {
   // O que a regra antiga marcou como "Já temos" por engano entra agora (sem gastar a IA)
   reverRepetidos()
     .then((n) => n && console.log(`[garimpo] ${n} motor(es) que estavam em "Já temos" por engano entraram`))
-    .catch(() => {});
+    .catch(() => {})
+    // As fichas que entraram sem fotos ganham as imagens do vídeo que mostram o motor e o selo
+    .then(() => fotosQueFaltam())
+    .then((n) => n && console.log(`[garimpo] ${n} ficha(s) do acervo ganharam as fotos do vídeo`))
+    .catch((e) => console.warn('[garimpo] fotos que faltam:', e?.message || e));
   relogio = setInterval(() => {
     if (dentroDaJanela()) passoDoGarimpo().catch(() => {});
   }, intervaloDoPasso());

@@ -110,5 +110,7 @@ export function docParaItemAcervo(d) {
     video: d.video ?? null,
     /** Id da foto: o app abre /api/v2/midia/acervo/<foto>.jpg (ou -mini.jpg). null = sem foto própria. */
     foto: d.foto ?? null,
+    // Ficha do garimpo: as imagens do vídeo que mostram o motor e o selo ([{ id, tipo }]); só quando há
+    ...(d.fotos?.length ? { fotos: d.fotos.map((f) => ({ id: f.id, tipo: f.tipo })) } : {}),
   };
 }

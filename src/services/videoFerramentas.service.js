@@ -214,6 +214,17 @@ export async function baixarImagensDoYoutube(videoId) {
   return saida;
 }
 
+/**
+ * Uma imagem pública do vídeo no YouTube pelo número do garimpo: 1 é a capa; 2, 3 e 4 são as 3 imagens que o YouTube
+ * tira do vídeo. `pequena`: a de 320 px (a miniatura da lista); sem ela, null. Nunca baixa o vídeo.
+ */
+export function baixarImagemDoYoutube(videoId, numero, { pequena = false } = {}) {
+  const n = numero - 1;
+  if (numero === 1) return imagemDoYoutube(videoId, pequena ? ['mqdefault'] : ['maxresdefault', 'sddefault', 'hqdefault']);
+  if (!(n >= 1 && n <= 3)) return Promise.resolve(null);
+  return imagemDoYoutube(videoId, pequena ? [`mq${n}`] : [`maxres${n}`, `sd${n}`, `hq${n}`]);
+}
+
 /** Duração (segundos) e se o arquivo tem imagem e som. Arquivo que não é vídeo: ErroVideo("nao-e-video"). */
 export async function medirVideo(arquivo) {
   let r;

@@ -48,6 +48,11 @@ const acervoSchema = new mongoose.Schema(
     // Foto do motor (id em "acervofotos"), gravada por `npm run seed:acervo-fotos`; o seed do acervo não mexe nela.
     foto: String,
     fotoVersao: String, // versão do lote de fotos: entra na versão do pacote offline
+    // Ficha do garimpo do YouTube: as imagens do vídeo que mostram o motor e o selo (ids em "acervofotos"), o motor
+    // primeiro; `foto` é a primeira do motor (nunca o selo). `fotosEm`: quando o garimpo viu as fotos (entra na versão
+    // do pacote offline); sem ele, ainda falta ver.
+    fotos: { type: [{ id: String, tipo: { type: String, enum: ["motor", "selo"] }, _id: false }], default: undefined },
+    fotosEm: Date,
 
     busca: String, // texto normalizado (sem acento, minúsculo) para busca "contém"
 

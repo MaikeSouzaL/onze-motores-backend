@@ -453,10 +453,13 @@ export function juntarMotores(lista) {
     const motor = item?.motor;
     if (!motor || !Object.keys(motor).length) continue;
     const igual = saida.find((x) => compararMotores(motor, x.motor).parecido);
+    // As imagens do vídeo que mostram o motor (null = a IA não disse; só o 1º pedaço recebe as imagens)
+    const imagens = Array.isArray(item.imagens) ? item.imagens : null;
     if (!igual) {
-      saida.push({ motor: { ...motor }, duvidas: [...(item.duvidas ?? [])] });
+      saida.push({ motor: { ...motor }, duvidas: [...(item.duvidas ?? [])], imagens });
       continue;
     }
+    if (imagens) igual.imagens = [...(igual.imagens ?? []), ...imagens.filter((i) => !(igual.imagens ?? []).some((x) => x.numero === i.numero))];
     for (const [campo, valor] of Object.entries(motor)) {
       if (vazio(valor)) continue;
       if (vazio(igual.motor[campo])) igual.motor[campo] = valor;

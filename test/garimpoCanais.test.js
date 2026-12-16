@@ -8,9 +8,11 @@
 import './_suporte/ambiente-garimpo-canais.js';
 import test, { before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import mongoose from 'mongoose';
 import { buildApp } from '../src/app.js';
+import AcervoFoto from '../src/models/AcervoFoto.js';
 import AcervoMotor from '../src/models/AcervoMotor.js';
 import BuscaGarimpo from '../src/models/BuscaGarimpo.js';
 import CanalGarimpo from '../src/models/CanalGarimpo.js';
@@ -19,7 +21,17 @@ import User from '../src/models/User.js';
 import VideoGarimpo from '../src/models/VideoGarimpo.js';
 import { definirFonteCertificados } from '../src/services/firebaseAuth.service.js';
 import { definirChamadaGemini } from '../src/services/leituraVideo.service.js';
-import { definirApiYoutube, estadoDoGarimpo, lerProximoVideo, passoDoGarimpo, recalcularPrioridades, reverRepetidos, zerarEstadoDoGarimpo } from '../src/services/garimpoYoutube.service.js';
+import {
+  definirApiYoutube,
+  estadoDoGarimpo,
+  fotosQueFaltam,
+  lerProximoVideo,
+  passoDoGarimpo,
+  recalcularPrioridades,
+  reverRepetidos,
+  zerarEstadoDoGarimpo,
+} from '../src/services/garimpoYoutube.service.js';
+import { versaoAtual } from '../src/controllers/v2/acervo.js';
 import { canalDaApi, canalDoLink, chaveDoVideo, fichaDoVideo, juntarMotores, motivoDeFora, notaDoVideo, pedacosDoVideo, trechoDoPedaco } from '../src/utils/garimpoYoutube.js';
 import { criarEmissor } from './_suporte/firebase.js';
 
@@ -123,7 +135,12 @@ let pedidosIA = [];
 
 // As imagens do YouTube (a capa às vezes é a própria ficha): um servidor local faz o papel do i.ytimg.com
 const CAPA_FALSA = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(6000, 7)]);
+// As outras imagens públicas (quadros e as de 320 px): uma imagem diferente para cada nome
+const imagemFalsa = (nome) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(nome.padEnd(20, '.')), Buffer.alloc(6000, 9)]);
+const IMAGENS_DO_YOUTUBE = new Set(['ze000000010/mqdefault', 'ze000000010/maxres1', 'ze000000010/mq1', 'ze000000010/maxres2', 'ze000000010/mq2', 'ana00000050/maxres3', 'ana00000050/mq3']);
 let servidorDeImagens;
+// Resposta da IA falsa quando ela escolhe as fotos de uma ficha (fotosQueFaltam)
+let fotosPelaIA = { imagens: [] };
 
 before(async () => {
   assert.ok(process.env.MONGODB_URI.endsWith(`/${BANCO}`));
@@ -133,6 +150,10 @@ before(async () => {
   definirFonteCertificados(emissor.fonte);
   definirApiYoutube(youtubeFalso);
   definirChamadaGemini(async (p) => {
+    if (p.tipo === 'miniatura') {
+      pedidosIA.push(p);
+      return { texto: JSON.stringify(fotosPelaIA), modelo: 'gemini-falso' };
+    }
     const id = (p.partes?.[0]?.fileData?.fileUri ?? '').split('v=')[1];
     lidosPelaIA.push(id);
     pedidosIA.push(p);
@@ -145,6 +166,11 @@ before(async () => {
         if (req.url === '/vi/ze000000010/maxresdefault.jpg') {
           res.writeHead(200, { 'Content-Type': 'image/jpeg' });
           return res.end(CAPA_FALSA);
+        }
+        const nome = /^\/vi\/(.+)\.jpg$/.exec(req.url)?.[1];
+        if (IMAGENS_DO_YOUTUBE.has(nome)) {
+          res.writeHead(200, { 'Content-Type': 'image/jpeg' });
+          return res.end(imagemFalsa(nome));
         }
         res.writeHead(404);
         res.end();
@@ -508,8 +534,24 @@ test('vídeo com dois motores: cada um vira a sua ficha; a fala transcrita fica 
       { inicio: 40, fim: 44, texto: 'e esse outro é um Arno de meio cavalo' },
     ],
     motores: [
-      { marca: 'WEG', potencia: '2 cv', fase: 'trifasico', canal: 36, rotacao: '1720', passe: '1:8 1:10', espiras: '35', bitolaFio: '2x20', duvidas: ['bitolaFio'] },
-      { marca: 'Arno', potencia: '1/2 cv', fase: 'monofasico', canal: 24, passe: '1:3 1:5 1:7', espiras: '31 41 51', bitolaFio: '23' },
+      {
+        marca: 'WEG',
+        potencia: '2 cv',
+        fase: 'trifasico',
+        canal: 36,
+        rotacao: '1720',
+        passe: '1:8 1:10',
+        espiras: '35',
+        bitolaFio: '2x20',
+        duvidas: ['bitolaFio'],
+        // A capa mostra o WEG e o 2º quadro (imagem 3) o selo dele
+        imagens: [
+          { numero: 1, mostra: 'motor' },
+          { numero: 3, mostra: 'selo' },
+          { numero: 9, mostra: 'motor' },
+        ],
+      },
+      { marca: 'Arno', potencia: '1/2 cv', fase: 'monofasico', canal: 24, passe: '1:3 1:5 1:7', espiras: '31 41 51', bitolaFio: '23', imagens: [{ numero: 2, mostra: 'motor' }] },
     ],
   };
   await VideoGarimpo.create({ videoId: 'ze000000010', titulo: 'DOIS MOTORES', canal: 'Oficina do Zé', canalId: ZE, situacao: 'achado', preferido: true, prioridade: 2000, duracaoSeg: 300 });
@@ -532,6 +574,34 @@ test('vídeo com dois motores: cada um vira a sua ficha; a fala transcrita fica 
   assert.match(p.sistema, /"motores"/);
   assert.equal(p.partes[1].text, 'Imagem 1 do YouTube:');
   assert.equal(p.partes[2].inlineData.data, CAPA_FALSA.toString('base64'));
+  assert.deepEqual(
+    p.partes.filter((x) => x.text?.startsWith('Imagem')).map((x) => x.text),
+    ['Imagem 1 do YouTube:', 'Imagem 2 do YouTube:', 'Imagem 3 do YouTube:'],
+  );
+  assert.match(p.sistema, /"imagens"/);
+
+  // As fotos de cada ficha, como no cadastro por vídeo: o motor primeiro, o selo depois; a da lista nunca é o selo
+  const id = (b) => createHash('sha1').update(b).digest('hex').slice(0, 16);
+  const weg = await AcervoMotor.findOne({ chave: chaveDoVideo('ze000000010') }).lean();
+  assert.deepEqual(weg.fotos, [
+    { id: id(CAPA_FALSA), tipo: 'motor' },
+    { id: id(imagemFalsa('ze000000010/maxres2')), tipo: 'selo' },
+  ]);
+  assert.equal(weg.foto, id(CAPA_FALSA));
+  assert.ok(weg.fotosEm);
+  const capa = await AcervoFoto.findById(id(CAPA_FALSA)).lean();
+  assert.equal(Buffer.from(capa.mini.buffer).toString('latin1').slice(4, 24), 'ze000000010/mqdefaul', 'a da lista é a de 320 px do YouTube');
+  const arnoFicha = await AcervoMotor.findOne({ chave: chaveDoVideo('ze000000010~2') }).lean();
+  assert.deepEqual(arnoFicha.fotos, [{ id: id(imagemFalsa('ze000000010/maxres1')), tipo: 'motor' }]);
+  assert.deepEqual(segundo.imagens, [{ numero: 2, mostra: 'motor' }]);
+  // A ficha mostra as fotos e a miniatura por /midia/acervo
+  const ficha = await api('GET', `/api/v2/admin/painel/motores?origem=acervo&q=weg`, { token: fb('adm') });
+  assert.equal(ficha.status, 200, JSON.stringify(ficha.json));
+  const daFicha = ficha.json.data.itens.find((x) => x.id === chaveDoVideo('ze000000010'));
+  assert.equal(daFicha.foto, id(CAPA_FALSA));
+  assert.equal(daFicha.fotos.length, 2);
+  const mini = await fetch(`${base}/api/v2/midia/acervo/${id(CAPA_FALSA)}-mini.jpg`);
+  assert.equal(mini.status, 200);
   assert.match(p.partes.at(-1).text, /Título do vídeo: DOIS MOTORES/);
 
   // O painel mostra a transcrição no detalhe (a lista não carrega a fala)
@@ -646,4 +716,46 @@ test('"Já temos" errado pela regra antiga (só a 1ª espira) é revisto sozinho
   const outro = await VideoGarimpo.findOne({ videoId: 'ana00000041' }).lean();
   assert.equal(outro.situacao, 'repetido');
   assert.deepEqual(outro.parecidoCom, [chaveDoVideo('ana00000040')]);
+});
+
+test('fichas do garimpo que entraram sem fotos: a IA olha as imagens do vídeo e elas ganham a foto do motor e do selo', async () => {
+  await AcervoMotor.create({
+    chave: 'a_semfoto00000001',
+    marca: 'WEG',
+    tipo: 't',
+    fase: 3,
+    polos: 2,
+    ranhuras: 24,
+    origem: 'youtube',
+    video: 'https://www.youtube.com/watch?v=ana00000050',
+    aprovadoEm: new Date(),
+  });
+  await VideoGarimpo.create({ videoId: 'ana00000050', titulo: 'WEG 7,5CV', canalId: ANA, situacao: 'aprovado', acervoChave: 'a_semfoto00000001', resumo: 'WEG · 7,5 cv · 2 polos' });
+  const antes = (await versaoAtual()).versao;
+  pedidosIA = [];
+  // A imagem 4 (o 3º quadro) mostra o motor; a 2 não existe no YouTube (é ignorada)
+  fotosPelaIA = {
+    imagens: [
+      { numero: 4, mostra: 'motor' },
+      { numero: 2, mostra: 'selo' },
+    ],
+  };
+  assert.equal(await fotosQueFaltam(), 1);
+  const p = pedidosIA.find((x) => x.tipo === 'miniatura');
+  assert.match(p.sistema, /o que ela mostra do motor/);
+  assert.match(p.partes.at(-1).text, /WEG · 7,5 cv · 2 polos/);
+  assert.deepEqual(
+    p.partes.filter((x) => x.text?.startsWith('Imagem')).map((x) => x.text),
+    ['Imagem 4:'],
+  );
+  const f = await AcervoMotor.findOne({ chave: 'a_semfoto00000001' }).lean();
+  const id = createHash('sha1').update(imagemFalsa('ana00000050/maxres3')).digest('hex').slice(0, 16);
+  assert.deepEqual(f.fotos, [{ id, tipo: 'motor' }]);
+  assert.equal(f.foto, id);
+  assert.notEqual((await versaoAtual()).versao, antes, 'o app baixa o pacote de novo e recebe a foto');
+  assert.deepEqual((await VideoGarimpo.findOne({ videoId: 'ana00000050' }).lean()).imagens, fotosPelaIA.imagens);
+  // Rodar de novo não chama a IA nem muda nada
+  pedidosIA = [];
+  assert.equal(await fotosQueFaltam(), 0);
+  assert.equal(pedidosIA.length, 0);
 });

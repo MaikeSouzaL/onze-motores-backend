@@ -12,12 +12,15 @@
 import { ErroLeituraIA, configDaIA, extrairJson, modelosDaIA } from './leituraIA.service.js';
 import {
   INSTRUCAO_DADOS_NAS_IMAGENS,
+  INSTRUCAO_FOTOS_DO_VIDEO,
   INSTRUCAO_TRANSCRICAO,
   INSTRUCAO_VIDEO,
   INSTRUCAO_VIDEO_PELO_LINK,
   TEXTO_DADOS_NAS_IMAGENS,
   TEXTO_TRANSCRICAO,
   TEXTO_VIDEO,
+  fotosDaResposta,
+  textoDasFotosDoVideo,
   transcricaoEmTexto,
 } from '../utils/leituraVideo.js';
 import { INSTRUCAO_MINIATURA, TEXTO_MINIATURA } from '../utils/miniaturaMotor.js';
@@ -179,6 +182,17 @@ export async function escolherFotoDoMotor({ imagens = [] }) {
   partes.push({ text: TEXTO_MINIATURA });
   const r = await chamada({ tipo: 'miniatura', sistema: INSTRUCAO_MINIATURA, partes });
   return jsonDa(r, 'Não conseguimos escolher a foto do motor.');
+}
+
+/**
+ * Fotos da ficha do garimpo (pedido do dono em 16/12/2026): com as imagens do vídeo ([{ numero, base64 }]) e o resumo
+ * do motor, a IA diz quais mostram o motor e o selo. Devolve [{ numero, mostra }].
+ */
+export async function fotosDoMotorNoVideo({ imagens = [], resumo }) {
+  const partes = imagens.flatMap((i) => [{ text: `Imagem ${i.numero}:` }, { inlineData: { mimeType: 'image/jpeg', data: i.base64 } }]);
+  partes.push({ text: textoDasFotosDoVideo(resumo) });
+  const r = await chamada({ tipo: 'miniatura', sistema: INSTRUCAO_FOTOS_DO_VIDEO, partes });
+  return fotosDaResposta(jsonDa(r, 'Não conseguimos escolher as fotos do vídeo.').obj);
 }
 
 /** Cadastro por PDF: a IA lê o PDF inteiro (base64) e devolve { obj: { motores: [...] }, modelo }. */

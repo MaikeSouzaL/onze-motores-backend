@@ -24,6 +24,9 @@ const videoGarimpoSchema = new mongoose.Schema(
     youtubeId: String, // só nos motores 2, 3... de um vídeo: o id do vídeo no YouTube
     numeroDoMotor: Number,
     parecidoMotor: String, // "Já temos" um motor do app (conta de admin): o id dele
+    // As imagens do vídeo que mostram este motor (1 = capa; 2 a 4 = quadros do YouTube), como a IA disse na leitura:
+    // viram as fotos da ficha no acervo. Sem o campo, a IA não disse (as fotos saem depois, por fotosQueFaltam).
+    imagens: { type: [{ numero: Number, mostra: { type: String, enum: ['motor', 'selo'] }, _id: false }], default: undefined },
     motoresNoVideo: Number,
     titulo: String,
     descricao: String,

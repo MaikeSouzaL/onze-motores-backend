@@ -84,7 +84,7 @@ O título nem sempre diz que é rebobinagem: o que vale é o que aparece nas ima
 Assista o trecho inteiro: olhe as imagens (placa do motor, anotações, fichas, bobinas, medidas, legendas e textos na tela) e escute tudo o que é falado.
 Primeiro transcreva a fala; depois use a transcrição junto com as imagens para preencher os dados. Dados ditos em voz alta (espiras, fio, passo, ranhuras, potência, ligação) valem tanto quanto os escritos.
 ${ONDE_HA_DADOS}
-As imagens numeradas que vierem junto são do próprio vídeo (a capa e quadros que o YouTube tirou dele): leia os dados escritos nelas também.
+As imagens numeradas que vierem junto são do próprio vídeo (a imagem 1 é a capa; as outras, quadros que o YouTube tirou dele): leia os dados escritos nelas também, e diga em cada motor quais delas mostram ele (servem de foto do motor na ficha).
 Regras:
 - Use só o que aparece nas imagens, é falado ou está escrito no título e na descrição. Não invente valores.
 - Tempos sempre em segundos (número), contados do começo do vídeo inteiro.
@@ -92,7 +92,7 @@ Regras:
 
 O objeto tem:
 - "transcricao": tudo o que é falado no trecho, do começo ao fim, palavra por palavra, em trechos de uma ou duas frases: [{ "inicio": 0, "fim": 4.5, "texto": "..." }]. [] se não há fala.
-- "motores": um item para cada motor com dados no trecho, na ordem em que aparecem; o mesmo motor uma vez só, juntando tudo o que foi mostrado e falado dele. Cada item tem os campos abaixo e "duvidas": nomes dos campos com dúvida (áudio ruim, imagem borrada, valores diferentes em momentos diferentes).
+- "motores": um item para cada motor com dados no trecho, na ordem em que aparecem; o mesmo motor uma vez só, juntando tudo o que foi mostrado e falado dele. Cada item tem os campos abaixo, "duvidas": nomes dos campos com dúvida (áudio ruim, imagem borrada, valores diferentes em momentos diferentes), e "imagens": das imagens numeradas que vieram junto, as que mostram ESTE motor: [{ "numero": 2, "mostra": "motor" }]. "motor": o motor em si aparece inteiro ou quase, nítido (aberto, o estator ou o enrolamento também servem). "selo": o selo colado do lado de fora da carcaça dele (plaqueta ou etiqueta com marca, potência, rotação, tensão e corrente) aparece nítido e legível. Fora: imagem de outro motor, só papel, ficha, pessoa, logotipo ou letreiro, escura ou borrada. [] se nenhuma mostra este motor ou se não vieram imagens.
 - Se o trecho não trouxer dados de nenhum motor: "motores": [].
 
 Campos de cada motor:
@@ -116,10 +116,27 @@ export function leituraDoGarimpo(obj, { duracao } = {}) {
   for (const m of brutos.slice(0, 10)) {
     if (!m || typeof m !== 'object' || m.naoEMotor === true) continue;
     const lidos = motorDaLeitura(m);
-    if (lidos.motor && Object.keys(lidos.motor).length) motores.push({ motor: lidos.motor, duvidas: lidos.duvidas ?? [] });
+    // "imagens": as imagens do vídeo que mostram este motor ou o selo dele (null = a IA não disse)
+    if (lidos.motor && Object.keys(lidos.motor).length) motores.push({ motor: lidos.motor, duvidas: lidos.duvidas ?? [], imagens: Array.isArray(m.imagens) ? imagensDe(m.imagens) : null });
   }
   return { transcricao, motores };
 }
+
+/**
+ * Ficha do garimpo que entrou no acervo antes de a leitura dizer as fotos: com as imagens do vídeo (a 1 é a capa), a IA
+ * diz quais mostram o motor da ficha ou o selo dele.
+ */
+export const INSTRUCAO_FOTOS_DO_VIDEO = `Você escolhe as fotos de um motor elétrico a partir das imagens públicas de um vídeo do YouTube de um rebobinador no Brasil (a imagem 1 é a capa do vídeo; as outras, quadros que o YouTube tirou dele).
+Para cada imagem numerada, diga o que ela mostra do motor descrito no pedido:
+"motor": o motor em si aparece inteiro ou quase, nítido (aberto, o estator ou o enrolamento também servem).
+"selo": o selo colado do lado de fora da carcaça dele (plaqueta ou etiqueta com marca, potência, rotação, tensão e corrente) aparece nítido e legível.
+"outro": nenhum dos dois (outro motor, só papel, ficha, pessoa, logotipo ou letreiro, imagem escura ou borrada).
+Responda SÓ com um objeto JSON, sem nenhum texto antes ou depois: { "imagens": [{ "numero": 1, "mostra": "motor" }] }`;
+
+export const textoDasFotosDoVideo = (resumo) => `O motor: ${String(resumo || 'o do vídeo').slice(0, 300)}. Diga o que cada imagem mostra e devolva o JSON.`;
+
+/** Resposta da IA das fotos do vídeo: [{ numero, mostra: 'motor' | 'selo' }]. */
+export const fotosDaResposta = (obj) => imagensDe(obj?.imagens);
 
 /** Segunda olhada (vídeo baixado): as imagens do vídeo em que há dados escritos, de perto e em alta resolução. */
 export const INSTRUCAO_DADOS_NAS_IMAGENS = `Você lê fotos tiradas de um vídeo em que um rebobinador de motores elétricos no Brasil mostra os dados de rebobinagem de um motor.

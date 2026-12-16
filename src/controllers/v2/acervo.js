@@ -120,7 +120,15 @@ let cachePacote = { versao: null, json: null, gzip: null };
 export async function versaoAtual() {
   const [r] = await AcervoMotor.aggregate([
     {
-      $group: { _id: null, total: { $sum: 1 }, seed: { $max: "$seedVersao" }, fotos: { $max: "$fotoVersao" }, edicao: { $max: "$editadoEm" }, garimpo: { $max: "$aprovadoEm" } },
+      $group: {
+        _id: null,
+        total: { $sum: 1 },
+        seed: { $max: "$seedVersao" },
+        fotos: { $max: "$fotoVersao" },
+        edicao: { $max: "$editadoEm" },
+        garimpo: { $max: "$aprovadoEm" },
+        fotosGarimpo: { $max: "$fotosEm" },
+      },
     },
   ]);
   const total = r?.total || 0;
@@ -131,7 +139,9 @@ export async function versaoAtual() {
   // Fichas aprovadas no garimpo do YouTube: a última aprovação também entra (aprovar uma e recusar outra no mesmo dia
   // não deixa o total igual com conteúdo diferente).
   const garimpo = r?.garimpo ? `:g${new Date(r.garimpo).getTime()}` : "";
-  return { total, versao: `${r?.seed || "vazio"}:${total}${r?.fotos ? `:f${r.fotos}` : ""}${edicao}${garimpo}` };
+  // As fotos que o garimpo pôs depois numa ficha também (o app baixa de novo e recebe a `foto` dela)
+  const fotosGarimpo = r?.fotosGarimpo ? `:p${new Date(r.fotosGarimpo).getTime()}` : "";
+  return { total, versao: `${r?.seed || "vazio"}:${total}${r?.fotos ? `:f${r.fotos}` : ""}${edicao}${garimpo}${fotosGarimpo}` };
 }
 
 /** GET /api/v2/acervo/pacote/versao -> { versao, total } (consulta barata) */

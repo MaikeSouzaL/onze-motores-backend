@@ -210,7 +210,33 @@ export default function FichaAcervo() {
               {item.editadoEm ? ` em ${dataBR(item.editadoEm)}` : ''}. O seed do acervo não desfaz a correção.
             </Aviso>
           ) : null}
-          {urlFoto ? (
+          {item.fotos?.length ? (
+            <Bloco
+              titulo="Fotos do vídeo"
+              sub={`Imagens do próprio vídeo de origem em que aparece${item.fotos.some((f) => f.tipo === 'selo') ? 'm o motor e o selo dele' : ' o motor'}. A primeira do motor é a da lista.`}
+            >
+              <div className={`grid gap-3 ${item.fotos.length > 2 ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'}`}>
+                {item.fotos.map((f) => {
+                  const url = urlFotoAcervo(f.id, 'grande');
+                  if (!url) return null;
+                  const nome = f.tipo === 'selo' ? 'Selo do motor' : 'Motor';
+                  return (
+                    <figure key={f.id} className="m-0 grid gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => verFoto(url, `${nome} · ${tituloAcervo(item)}`)}
+                        aria-label={`Ampliar a foto: ${nome.toLowerCase()}`}
+                        className="block w-full cursor-zoom-in overflow-hidden rounded-lg border border-borda bg-superficie2 p-0"
+                      >
+                        <Foto src={url} alt={`${nome}: ${tituloAcervo(item)}`} className="aspect-video w-full object-cover" />
+                      </button>
+                      <figcaption className="text-xs text-mudo">{nome}</figcaption>
+                    </figure>
+                  );
+                })}
+              </div>
+            </Bloco>
+          ) : urlFoto ? (
             <Bloco titulo="Foto" sub="Foto de referência deste modelo, achada na internet: o motor da bancada pode ter outra cor ou acabamento.">
               <button
                 type="button"
