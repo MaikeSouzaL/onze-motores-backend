@@ -10,7 +10,9 @@
     "test": "node --test --test-force-exit \"test/*.test.js\"",
     "seed:acervo": "node scripts/seedAcervo.js",
     "seed:acervo-fotos": "node scripts/seedAcervoFotos.js",
-    "arquivos:copiar-do-drive": "node scripts/copiarArquivosDoDrive.js"
+    "arquivos:copiar-do-drive": "node scripts/copiarArquivosDoDrive.js",
+    "ia:rebobinagem": "node scripts/ia/construirRebobinagem.mjs",
+    "ia:treinar": "node scripts/ia/treinarAgora.js"
   },
   "keywords": [
     "stripe",

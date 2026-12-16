@@ -10,6 +10,7 @@ import { startMotorWatcher } from "./services/motorWatcher.service.js";
 import { iniciarReconferenciaPlay } from "./services/googlePlay.service.js";
 import { enviarPrecosPendentes } from "./services/playPrecos.service.js";
 import { iniciarExclusoesAgendadas } from "./services/exclusaoAgendada.service.js";
+import { iniciarTreinoContinuo } from "./services/modeloMotores.service.js";
 import { corrigirIndicesFavoritos } from "./services/indicesFavoritos.service.js";
 import { retomarLeiturasDeVideo } from "./services/cadastroPorVideo.service.js";
 import { retomarLeiturasDePdf } from "./services/cadastroPorPdf.service.js";
@@ -41,6 +42,7 @@ async function createApp() {
       console.log("✅ Serviço de backup automático iniciado");
     }
     await iniciarExclusoesAgendadas(); // Apaga de hora em hora as contas cujo prazo de 30 dias acabou
+    iniciarTreinoContinuo(); // Modelo de motores: treina de novo sozinho quando entram motores (IA_MOTORES_DESLIGADO=1 desliga)
   } catch (error) {
     console.error("❌ Erro ao inicializar serviços:", error);
   }

@@ -23,6 +23,7 @@ import { lerVideoDoYoutube, lerVideoDoArquivo, obterLeituraVideo, listarLeituras
 import { lerPdf, obterLeituraPdf, listarLeiturasPdf } from "../../controllers/v2/cadastroPorPdf.js";
 import { listarAcervo, obterAcervo, pacoteAcervo, versaoDoPacote } from "../../controllers/v2/acervo.js";
 import { editarAcervoPainel, obterAcervoPainel } from "../../controllers/v2/painelAcervo.js";
+import { conferirMotorModelo, preverModelo, treinarModeloAdmin, verModelo, verModeloAdmin } from "../../controllers/v2/modeloMotores.js";
 import {
   listarFavoritos,
   adicionarFavorito,
@@ -124,6 +125,10 @@ router.get("/acervo", assinc(listarAcervo));
 router.get("/acervo/pacote/versao", assinc(versaoDoPacote));
 router.get("/acervo/pacote", assinc(pacoteAcervo));
 router.get("/acervo/:id", assinc(obterAcervo));
+// Modelo de motores (aprende com o acervo e os cadastros): sugestões para a calculadora e conferência do cadastro.
+router.get("/modelo-motores", assinc(verModelo));
+router.post("/modelo-motores/prever", limitarTaxa({ nome: "modeloprever", max: 120 }), assinc(preverModelo));
+router.post("/modelo-motores/conferir", limitarTaxa({ nome: "modeloconferir", max: 60 }), assinc(conferirMotorModelo));
 
 router.get("/favoritos", assinc(listarFavoritos));
 router.post("/favoritos", assinc(adicionarFavorito));
@@ -165,6 +170,8 @@ router.get("/admin/painel/motores", exigirAdmin, assinc(listarMotoresPainel));
 router.get("/admin/painel/motores/:id", exigirAdmin, assinc(obterMotorPainel));
 // Fichas do acervo no painel: abrir e corrigir (só admin, sem as regras de plano do app).
 router.get("/admin/painel/acervo/:id", exigirAdmin, assinc(obterAcervoPainel));
+router.get("/admin/modelo-motores", exigirAdmin, assinc(verModeloAdmin));
+router.post("/admin/modelo-motores/treinar", exigirAdmin, limitarTaxa({ nome: "modelotreinar", max: 6 }), assinc(treinarModeloAdmin));
 router.put("/admin/painel/acervo/:id", exigirAdmin, assinc(editarAcervoPainel));
 router.get("/admin/painel/usuarios/:uid", exigirAdmin, assinc(usuarioPainel));
 // Devolver um pagamento do Stripe pelo painel: o dinheiro volta e a conta volta ao gratuito na hora.

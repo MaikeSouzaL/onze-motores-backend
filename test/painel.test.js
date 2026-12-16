@@ -410,7 +410,7 @@ test("cadastro pelo painel: o formulário passa no validador, vai para a conta d
   assert.equal(salvo.area, "Ranhura: fundo 4 · boca — · altura 15 mm");
   assert.equal(salvo.passe, "8-10-12");
   assert.equal(salvo.bitolaFio, "2×18 AWG");
-  assert.equal(salvo.ligacao, "Triângulo, 12 pontas, paralelo");
+  assert.equal(salvo.ligacao, "Triângulo, 12 pontas, grupos em paralelo");
   assert.deepEqual(salvo.tags, ["bomba", "compressor"]);
   assert.equal(salvo.videoUrl, "https://youtube.com/watch?v=abc123", "link sem https vira link completo");
   assert.deepEqual(
