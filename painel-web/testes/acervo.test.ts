@@ -4,7 +4,19 @@
  */
 import { describe, expect, it } from 'vitest';
 import { analisarMotorSalvo } from '@/desenho/ficha';
-import { analisarAcervo, especAcervo, potenciaAcervo, potenciaCvConfiavel, registroDoItem, tituloAcervo, urlFotoAcervo, type ItemAcervo } from '@/desenho/acervo';
+import {
+  analisarAcervo,
+  canalDaOrigem,
+  capaDoVideo,
+  especAcervo,
+  idDoVideoYoutube,
+  potenciaAcervo,
+  potenciaCvConfiavel,
+  registroDoItem,
+  tituloAcervo,
+  urlFotoAcervo,
+  type ItemAcervo,
+} from '@/desenho/acervo';
 
 /** Motor do app antigo: tudo em texto, como está no banco. */
 const antigoTri = {
@@ -138,5 +150,25 @@ describe('ficha do acervo', () => {
     expect(urlFotoAcervo('../../etc', 'mini')).toBeNull();
     expect(urlFotoAcervo('https://x.com/a.jpg', 'grande')).toBeNull();
     expect(urlFotoAcervo(null, 'mini')).toBeNull();
+  });
+});
+
+describe('ficha do garimpo do YouTube', () => {
+  it('a capa é a imagem oficial do YouTube, só para links do YouTube', () => {
+    expect(capaDoVideo('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+    expect(capaDoVideo('https://youtu.be/dQw4w9WgXcQ?t=30')).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+    expect(idDoVideoYoutube('https://m.youtube.com/watch?feature=share&v=dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+    expect(idDoVideoYoutube('https://www.youtube.com/shorts/dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+    expect(capaDoVideo('https://exemplo.com/watch?v=dQw4w9WgXcQ')).toBeNull();
+    expect(capaDoVideo('https://www.youtube.com/watch?v=dQw4w9WgXcQextra')).toBeNull();
+    expect(capaDoVideo('https://www.youtube.com/@canal')).toBeNull();
+    expect(capaDoVideo('javascript:alert(1)')).toBeNull();
+    expect(capaDoVideo(null)).toBeNull();
+  });
+
+  it('o canal sai da origem "YouTube · <canal>"', () => {
+    expect(canalDaOrigem('YouTube · Oficina do Zé')).toBe('Oficina do Zé');
+    expect(canalDaOrigem('Eberle/ficha.pdf')).toBeNull();
+    expect(canalDaOrigem(null)).toBeNull();
   });
 });

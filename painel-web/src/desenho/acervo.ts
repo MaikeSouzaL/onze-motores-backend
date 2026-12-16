@@ -41,6 +41,8 @@ export interface ItemAcervo {
   enrolamentos: EnrolamentoAcervo[];
   /** Id da foto deste modelo no servidor (16 hex); null = sem foto própria. */
   foto?: string | null;
+  /** Ficha do garimpo do YouTube: o link do vídeo de onde os dados saíram. */
+  video?: string | null;
   /** Só na ficha aberta: o texto lido da tabela de origem. */
   textoOcr?: string | null;
 }
@@ -184,4 +186,24 @@ export function textoConfiabilidade(cf: string | null | undefined): string {
 export function urlFotoAcervo(id: string | null | undefined, tamanho: 'mini' | 'grande'): string | null {
   if (!id || !/^[0-9a-f]{16}$/.test(id)) return null;
   return `/api/v2/midia/acervo/${id}${tamanho === 'mini' ? '-mini' : ''}.jpg`;
+}
+
+/* ---------- ficha do garimpo do YouTube (features/motores/origemAcervo.ts do app) ---------- */
+
+/** Canal da ficha tirada de um vídeo: o servidor grava a origem como "YouTube · <canal>". */
+export function canalDaOrigem(arquivo: string | null | undefined): string | null {
+  const doVideo = /^YouTube\s*·\s*(.+)$/i.exec((arquivo ?? '').trim());
+  return doVideo ? doVideo[1].trim() || null : null;
+}
+
+/** Id do vídeo no link guardado na ficha; só endereços do YouTube (watch, shorts, embed, live ou youtu.be). */
+export function idDoVideoYoutube(link: string | null | undefined): string | null {
+  const m = /^https?:\/\/(?:(?:www\.|m\.|music\.)?youtube\.com\/(?:watch\?(?:[^#\s]*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([\w-]{11})(?![\w-])/i.exec(String(link ?? '').trim());
+  return m ? m[1] : null;
+}
+
+/** Capa oficial do vídeo de origem, a imagem que o próprio YouTube publica (480×360, com faixas pretas no 16:9). */
+export function capaDoVideo(link: string | null | undefined): string | null {
+  const id = idDoVideoYoutube(link);
+  return id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null;
 }

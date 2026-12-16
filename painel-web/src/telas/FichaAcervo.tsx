@@ -5,7 +5,7 @@
  * Não cria nem apaga fichas.
  */
 import * as React from 'react';
-import { ArrowLeft, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Play, Plus, Trash2 } from 'lucide-react';
 import { lerFichaAcervo, salvarFichaAcervo, type ErroApi } from '@/lib/api';
 import { cn } from '@/lib/cn';
 import { dataBR, mensagemDeErro, plural } from '@/lib/util';
@@ -19,12 +19,52 @@ import { BarraSalvar, Cabecalho } from '@/components/pagina';
 import { avisar } from '@/components/dialogos';
 import { Foto, verFoto } from '@/components/foto';
 import { PainelDesenhos } from '@/desenho/PreviaDesenhos';
-import { analisarAcervo, especAcervo, partesDaPotencia, potenciaAcervo, textoConfiabilidade, tituloAcervo, urlFotoAcervo, type ItemAcervo } from '@/desenho/acervo';
+import { analisarAcervo, canalDaOrigem, capaDoVideo, especAcervo, partesDaPotencia, potenciaAcervo, textoConfiabilidade, tituloAcervo, urlFotoAcervo, type ItemAcervo } from '@/desenho/acervo';
 import { CAMPOS_TEXTO, MAX_ENROLAMENTOS, TIPOS_ENROLAMENTO, formDeFicha, formDoEnrolamento, lerFormFicha, type FaseForm, type FormEnrolamento, type FormFicha } from '@/desenho/fichaForm';
 
 /** A ficha como o painel recebe: a do app e quem a corrigiu por último. */
 type FichaPainel = ItemAcervo & { editadoNoPainel?: boolean; editadoEm?: string | null; editadoPor?: { uid: string; nome: string | null; email: string | null } | null };
 type SetF = (parte: Partial<FormFicha>) => void;
+
+/** Ficha do garimpo do YouTube: a capa oficial do vídeo de origem com link para ele. Capa que não abre some e fica o link. */
+function VideoDeOrigem({ video, capa, canal }: { video: string; capa: string; canal: string | null }) {
+  const [falhou, setFalhou] = React.useState(false);
+  return (
+    <Bloco titulo="Vídeo de origem" sub={`Os dados desta ficha saíram deste vídeo${canal ? ` do canal ${canal}` : ''}. A capa é a do próprio YouTube.`}>
+      {!falhou ? (
+        <a
+          href={video}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`Assistir no YouTube o vídeo de origem${canal ? ` do canal ${canal}` : ''}`}
+          className="group relative mb-3 block overflow-hidden rounded-lg border border-borda bg-superficie2"
+        >
+          {/* Vídeo apagado: o YouTube não dá erro, manda uma imagem cinza de 120×90 (a capa de verdade tem 480 de largura). */}
+          <img
+            src={capa}
+            alt=""
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setFalhou(true)}
+            onLoad={(e) => {
+              if (e.currentTarget.naturalWidth < 200) setFalhou(true);
+            }}
+            className="aspect-video w-full object-cover"
+          />
+          <span className="absolute inset-0 flex items-center justify-center" aria-hidden>
+            <span className="flex size-14 items-center justify-center rounded-full bg-black/60 text-white transition-transform group-hover:scale-105">
+              <Play className="size-6 fill-current" />
+            </span>
+          </span>
+        </a>
+      ) : null}
+      <a href={video} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-texto2 hover:text-texto hover:underline">
+        Abrir no YouTube
+        <ExternalLink className="size-3.5" aria-hidden />
+      </a>
+    </Bloco>
+  );
+}
 
 const numero = (v: string) => v.replace(/[^0-9.,]/g, '').slice(0, 10);
 const inteiro = (v: string) => v.replace(/\D/g, '').slice(0, 6);
@@ -153,6 +193,9 @@ export default function FichaAcervo() {
     );
 
   const urlFoto = urlFotoAcervo(item.foto, 'grande');
+  // Ficha do garimpo do YouTube: a capa oficial do vídeo de origem, com link para ele (o garimpo não baixa vídeo).
+  const capa = capaDoVideo(item.video);
+  const canal = canalDaOrigem(item.arquivoOrigem);
   const incompleta = a.estado === 'faltam' || a.estado === 'inconsistente';
   const quem = item.editadoPor ? item.editadoPor.nome || item.editadoPor.email || item.editadoPor.uid : null;
 
@@ -179,6 +222,7 @@ export default function FichaAcervo() {
               </button>
             </Bloco>
           ) : null}
+          {capa && item.video ? <VideoDeOrigem video={item.video} capa={capa} canal={canal} /> : null}
           {incompleta ? (
             <Aviso tipo="alerta">
               {a.estado === 'inconsistente'
@@ -206,7 +250,7 @@ export default function FichaAcervo() {
               className="pt-1"
               linhas={[
                 ['Confiabilidade', textoConfiabilidade(item.confiabilidade)],
-                item.arquivoOrigem ? ['Origem', `${item.arquivoOrigem}${item.pagina ? `, página ${item.pagina}` : ''}`] : null,
+                item.arquivoOrigem ? ['Origem', canal ? `Vídeo do canal ${canal} no YouTube` : `${item.arquivoOrigem}${item.pagina ? `, página ${item.pagina}` : ''}`] : null,
                 item.codigo ? ['Código', item.codigo] : null,
               ]}
             />
