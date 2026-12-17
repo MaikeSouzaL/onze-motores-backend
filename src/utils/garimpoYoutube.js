@@ -13,7 +13,8 @@
  */
 import crypto from 'node:crypto';
 import * as calc from '../ia/rebobinagem.gerado.js';
-import { compararMotores, idDoYoutube, mesmoValorNoCampo } from './leituraVideo.js';
+import { AVISO_FICHA_DO_VIDEO } from './acervoNormalizacao.js';
+import { chaveDoOutro, compararMotores, idDoYoutube, mesmoValorNoCampo, outrosDe } from './leituraVideo.js';
 import { normalizarTexto } from './seguranca.js';
 
 /* ---------- o que procurar ---------- */
@@ -308,6 +309,80 @@ function ligacaoEmTexto(bobinagem, motor, tri) {
   return livre ? livre.slice(0, 80) : undefined;
 }
 
+/* ---------- outros dados: nada do que foi dito fica de fora (pedido do dono, 17/12) ---------- */
+
+const TIPOS_DE_ENROLAMENTO = { conc: 'concêntrico', polos: 'concêntrico por polos', imb: 'imbricado por polos', imbc: 'imbricado', dupla: 'camada dupla' };
+const PARTIDAS_MONO = { cp: 'capacitor de partida', fd: 'fase dividida (sem capacitor)', psc: 'capacitor permanente', c2: 'dois capacitores', rev: 'reversível de 3 fios' };
+const PARTIDAS_TRI = { yd: 'estrela-triângulo', sp: 'série-paralelo', pw: 'enrolamento parcial (part winding)', soft: 'soft-starter', inv: 'inversor de frequência' };
+const TIPOS_DE_MOTOR = {
+  dc: 'Dahlander triângulo/dupla estrela (conjugado constante)',
+  dv: 'Dahlander estrela/dupla estrela (ventilador e bomba)',
+  '2e': 'dois enrolamentos, duas velocidades',
+  st: 'trifásico ligado em rede monofásica com capacitor',
+  ps: 'polo sombreado',
+};
+
+/**
+ * Dado que a IA disse e que tem campo na ficha, mas não na leitura do cadastro (ex.: corrente a vazio): vai para o
+ * campo, não para "Outros dados". { chave curta da ficha, valor } ou null.
+ */
+function campoDoOutro(o) {
+  const nome = chaveDoOutro(o.nome);
+  const comUnidade = `${o.valor} ${o.unidade ?? ''}`;
+  if (/^corrente (a |em )?vazio$|^corrente sem carga$/.test(nome)) return { campo: 'io', valor: entre(numero(o.valor), 0.01, 5000) };
+  if (/^diametro externo( do estator| do pacote)?$/.test(nome)) return { campo: 'de', valor: milimetros(comUnidade, 15, 2000) };
+  if (/^diametro (do |externo do )?rotor$/.test(nome)) return { campo: 'dr', valor: milimetros(comUnidade, 10, 1500) };
+  if (/^aplicacao$/.test(nome)) return { campo: 'a', valor: String(o.valor).slice(0, 120) };
+  if (/^carcaca$/.test(nome)) return { campo: 'c', valor: String(o.valor).slice(0, 40) };
+  if (/^potencia (em )?kw$/.test(nome) || (/^potencia$/.test(nome) && /^kw$/i.test(o.unidade ?? ''))) return { campo: 'kw', valor: entre(numero(o.valor), 0.01, 5000) };
+  return null;
+}
+
+/**
+ * Os "Outros dados" da ficha: tudo o que a leitura trouxe e a ficha não guarda num campo (o texto como foi dito, os
+ * códigos da ligação em palavras, o que a IA pôs em "outros"). Os dados com campo na ficha vão para o campo.
+ */
+function outrosDaLeitura(motor, b, ficha, mono) {
+  const saida = [];
+  const por = (nome, valor, unidade) => {
+    const v = String(valor ?? '').trim();
+    if (v && !saida.some((x) => chaveDoOutro(x.nome) === chaveDoOutro(nome))) saida.push({ nome, valor: v.slice(0, 200), ...(unidade ? { unidade } : {}) });
+  };
+  // Campos do cadastro sem lugar na ficha
+  por('Grau de proteção', motor.ip);
+  por('Área da ranhura', motor.area);
+  por('Condutores por ranhura', motor.condutorPorRanhura);
+  // O que foi dito e não coube no número da ficha (duas rotações, duas correntes, medida sem número)
+  if (motor.rotacao && (/\//.test(String(motor.rotacao)) || ficha.rpm === undefined)) por('Rotação (como foi dito)', motor.rotacao);
+  if (motor.amperagem && (/\//.test(String(motor.amperagem)) || ficha.in === undefined)) por('Corrente (como foi dita)', motor.amperagem);
+  if (motor.diametro && ficha.di === undefined) por('Diâmetro interno (como foi dito)', motor.diametro);
+  if (motor.pacote && ficha.l === undefined) por('Pacote (como foi dito)', motor.pacote);
+  if (motor.frequencia && ficha.hz === undefined) por('Frequência', motor.frequencia);
+  // Os códigos da bobinagem em palavras
+  if (TIPOS_DE_ENROLAMENTO[b.tipoEnrolamento]) por('Tipo de enrolamento', TIPOS_DE_ENROLAMENTO[b.tipoEnrolamento]);
+  const codigo = typeof b.ligacao === 'string' && b.ligacao.includes('=') ? Object.fromEntries(b.ligacao.split(';').map((p) => p.split('='))) : {};
+  if (PARTIDAS_MONO[codigo.partida]) por('Partida', PARTIDAS_MONO[codigo.partida]);
+  if (PARTIDAS_TRI[codigo.pt]) por('Partida', PARTIDAS_TRI[codigo.pt]);
+  if (codigo.rede) por('Rede', codigo.rede === 'ff' ? 'duas fases' : 'fase e neutro');
+  if (codigo.saida) por('Cabos de saída', codigo.saida);
+  if (codigo.bivolt) por('Bivolt', 'sim (principal em duas metades)');
+  if (codigo.g === 'o') por('Grupos', 'opostos (os grupos de cada ramo de frente um para o outro)');
+  if (TIPOS_DE_MOTOR[codigo.t]) por('Tipo de motor', TIPOS_DE_MOTOR[codigo.t]);
+  if (codigo.p2) por('Polos da outra velocidade', codigo.p2);
+  if (mono && motor.possuiAuxiliar === false) por('Bobina auxiliar', 'não tem');
+  por('Observações', motor.observacoes);
+  // O que a IA pôs em "outros": com campo na ficha vai para o campo; o resto fica aqui
+  for (const o of outrosDe(motor.outros)) {
+    const c = campoDoOutro(o);
+    if (c && c.valor !== undefined && c.valor !== '' && ficha[c.campo] === undefined) {
+      ficha[c.campo] = c.valor;
+      continue;
+    }
+    if (!saida.some((x) => chaveDoOutro(x.nome) === chaveDoOutro(o.nome) && x.valor === o.valor)) saida.push(o);
+  }
+  return saida.slice(0, 40);
+}
+
 const semVazios = (o) => {
   for (const k of Object.keys(o)) if (o[k] === undefined || o[k] === null || o[k] === '' || (Array.isArray(o[k]) && !o[k].length)) delete o[k];
   return o;
@@ -384,10 +459,15 @@ export function fichaDoVideo({ motor = {}, video = {} } = {}) {
     in: entre(numero(motor.amperagem), 0.05, 5000),
     rpm: entre(numero(motor.rotacao), 300, 4000),
     cf: 't',
-    av: [`Tirado do vídeo ${titulo ? `"${titulo.slice(0, 120)}" ` : ''}do canal ${canal} no YouTube. Confira no motor antes de rebobinar.`],
+    // Sem citar o canal nem o garimpo: a ficha é do acervo de fábrica como as outras (pedido do dono, 17/12)
+    av: [AVISO_FICHA_DO_VIDEO],
     arq: `YouTube · ${canal}`.slice(0, 200),
     e: enrolamentos,
   });
+
+  // Nada do que foi dito fica de fora: o que não tem campo na ficha vai para "Outros dados" ({ n, v, u })
+  const outros = outrosDaLeitura(motor, b, ficha, mono);
+  if (outros.length) ficha.ex = outros.map((o) => semVazios({ n: o.nome, v: o.valor, u: o.unidade }));
 
   const falta = [];
   if (!principal.es?.length) falta.push('espiras');
@@ -462,6 +542,11 @@ export function juntarMotores(lista) {
     if (imagens) igual.imagens = [...(igual.imagens ?? []), ...imagens.filter((i) => !(igual.imagens ?? []).some((x) => x.numero === i.numero))];
     for (const [campo, valor] of Object.entries(motor)) {
       if (vazio(valor)) continue;
+      // Os outros dados dos dois pedaços somam (o mesmo dado com o mesmo valor uma vez só)
+      if (campo === 'outros') {
+        igual.motor.outros = outrosDe([...(igual.motor.outros ?? []), ...valor]);
+        continue;
+      }
       if (vazio(igual.motor[campo])) igual.motor[campo] = valor;
       else if (!mesmoValorNoCampo(campo, igual.motor[campo], valor) && !igual.duvidas.includes(campo)) igual.duvidas.push(campo);
     }

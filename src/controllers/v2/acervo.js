@@ -141,7 +141,8 @@ export async function versaoAtual() {
   const garimpo = r?.garimpo ? `:g${new Date(r.garimpo).getTime()}` : "";
   // As fotos que o garimpo pôs depois numa ficha também (o app baixa de novo e recebe a `foto` dela)
   const fotosGarimpo = r?.fotosGarimpo ? `:p${new Date(r.fotosGarimpo).getTime()}` : "";
-  return { total, versao: `${r?.seed || "vazio"}:${total}${r?.fotos ? `:f${r.fotos}` : ""}${edicao}${garimpo}${fotosGarimpo}` };
+  // ":o1": as fichas do garimpo deixaram de mandar a origem (17/12/2026); o app que já tem o pacote baixa de novo.
+  return { total, versao: `${r?.seed || "vazio"}:${total}${r?.fotos ? `:f${r.fotos}` : ""}${edicao}${garimpo}${fotosGarimpo}:o1` };
 }
 
 /** GET /api/v2/acervo/pacote/versao -> { versao, total } (consulta barata) */

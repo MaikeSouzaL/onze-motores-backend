@@ -7,6 +7,7 @@ import mongoose from 'mongoose';
 import {
   ErroGarimpo,
   adicionarCanal,
+  adicionarMotoresAgora,
   aprovarVideo,
   estadoDoGarimpo,
   listarCanais,
@@ -16,6 +17,7 @@ import {
   pausarCanal,
   recusarVideo,
   removerCanal,
+  salvarAjustes,
   verCanalAgora,
   verVideo,
 } from '../../services/garimpoYoutube.service.js';
@@ -30,6 +32,30 @@ function responderErro(res, e) {
 /** GET /admin/garimpo: ligado, limites do dia, contagem por situação e as últimas buscas. */
 export async function verGarimpo(_req, res) {
   res.json({ success: true, data: await estadoDoGarimpo() });
+}
+
+/** POST /admin/garimpo/adicionar-motores: a IA assiste agora os vídeos dos canais até pôr N motores no acervo. */
+export async function adicionarMotoresGarimpo(req, res) {
+  try {
+    const l = await adicionarMotoresAgora(req.user?.uid);
+    res.status(202).json({
+      success: true,
+      message: `Começou: a IA vai assistir os vídeos dos canais e pôr ${l.pedidos} motor(es) no acervo. Leva alguns minutos por vídeo; a tela se atualiza sozinha.`,
+      data: await estadoDoGarimpo(),
+    });
+  } catch (e) {
+    return responderErro(res, e);
+  }
+}
+
+/** PUT /admin/garimpo/ajustes: { soCanais?: boolean, videosPorDia?: 0..100 } (pedido do dono, 17/12). */
+export async function salvarAjustesGarimpo(req, res) {
+  try {
+    await salvarAjustes(req.body, req.user?.uid);
+    res.json({ success: true, message: 'Ajustes salvos.', data: await estadoDoGarimpo() });
+  } catch (e) {
+    responderErro(res, e);
+  }
 }
 
 /** GET /admin/garimpo/videos?situacao=pendente&pagina=1 */

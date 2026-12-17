@@ -51,7 +51,7 @@ const comToken = (caminho, extra = {}) => fetch(base + caminho, { headers: { Aut
 
 test("sem fotos: ficha com foto null e versão do pacote no formato antigo", async () => {
   const v = await (await comToken("/api/v2/acervo/pacote/versao")).json();
-  assert.equal(v.versao, "s1:2");
+  assert.equal(v.versao, "s1:2:o1");
   const lista = await (await comToken("/api/v2/acervo")).json();
   assert.deepEqual(lista.itens.map((i) => i.foto), [null, null]);
 });
@@ -62,9 +62,9 @@ test("com fotos: lista, ficha e pacote trazem o id da foto e a versão do pacote
   await AcervoMotor.updateOne({ chave: "a_2222222222222222" }, { $set: { fotoVersao: "lote1" } });
 
   const v = await (await comToken("/api/v2/acervo/pacote/versao")).json();
-  assert.equal(v.versao, "s1:2:flote1");
+  assert.equal(v.versao, "s1:2:flote1:o1");
   const pacote = await (await comToken("/api/v2/acervo/pacote")).json();
-  assert.equal(pacote.versao, "s1:2:flote1");
+  assert.equal(pacote.versao, "s1:2:flote1:o1");
   const porId = Object.fromEntries(pacote.motores.map((m) => [m.id, m.foto]));
   assert.deepEqual(porId, { a_1111111111111111: ID, a_2222222222222222: null });
   const ficha = await (await comToken("/api/v2/acervo/a_1111111111111111")).json();

@@ -8,6 +8,7 @@ import {
   ClipboardList,
   Cog,
   LayoutDashboard,
+  ListPlus,
   LogOut,
   Menu,
   Moon,
@@ -52,6 +53,7 @@ export const NAV: Array<{ grupo: string | null; itens: Item[] }> = [
       { rota: 'motores', texto: 'Motores', icone: <Cog /> },
       { rota: 'ia-motores', texto: 'IA de motores', icone: <BrainCircuit /> },
       { rota: 'garimpo', texto: 'Garimpo do YouTube', icone: <Pickaxe /> },
+      { rota: 'dados-sem-campo', texto: 'Dados sem campo', icone: <ListPlus /> },
     ],
   },
   {

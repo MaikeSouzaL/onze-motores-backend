@@ -4,19 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { analisarMotorSalvo } from '@/desenho/ficha';
-import {
-  analisarAcervo,
-  canalDaOrigem,
-  capaDoVideo,
-  especAcervo,
-  idDoVideoYoutube,
-  potenciaAcervo,
-  potenciaCvConfiavel,
-  registroDoItem,
-  tituloAcervo,
-  urlFotoAcervo,
-  type ItemAcervo,
-} from '@/desenho/acervo';
+import { analisarAcervo, capaDoVideo, especAcervo, idDoVideoYoutube, potenciaAcervo, potenciaCvConfiavel, registroDoItem, tituloAcervo, urlFotoAcervo, type ItemAcervo } from '@/desenho/acervo';
 
 /** Motor do app antigo: tudo em texto, como está no banco. */
 const antigoTri = {
@@ -164,11 +152,5 @@ describe('ficha do garimpo do YouTube', () => {
     expect(capaDoVideo('https://www.youtube.com/@canal')).toBeNull();
     expect(capaDoVideo('javascript:alert(1)')).toBeNull();
     expect(capaDoVideo(null)).toBeNull();
-  });
-
-  it('o canal sai da origem "YouTube · <canal>"', () => {
-    expect(canalDaOrigem('YouTube · Oficina do Zé')).toBe('Oficina do Zé');
-    expect(canalDaOrigem('Eberle/ficha.pdf')).toBeNull();
-    expect(canalDaOrigem(null)).toBeNull();
   });
 });

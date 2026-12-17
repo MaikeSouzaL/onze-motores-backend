@@ -60,6 +60,9 @@ const acervoSchema = new mongoose.Schema(
     // O seed não mexe nela e o --limpar não a apaga.
     origem: String,
     video: String, // link do vídeo de onde os dados foram tirados (crédito a quem gravou)
+    // "Outros dados" (17/12/2026, pedido do dono: "nenhuma informação de fora"): o que foi dito do motor e não tem campo
+    // na ficha. A tela "Dados sem campo" do painel junta os nomes e mostra como criar o campo.
+    extras: { type: [{ nome: String, valor: String, unidade: String, _id: false }], default: undefined },
     aprovadoEm: Date, // quando o admin aprovou (entra na versão do pacote offline)
 
     // Correção feita pelo admin no painel (o seed pula estas fichas).

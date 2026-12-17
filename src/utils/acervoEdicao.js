@@ -1,9 +1,11 @@
 /**
  * Edição de uma ficha do acervo pelo painel admin: confere cada campo enviado e devolve o que gravar.
- * Só os campos técnicos da ficha mudam; a chave, a origem (arquivo, página, OCR), a foto e a versão do seed nunca.
+ * Só os campos técnicos da ficha e o link do vídeo no YouTube mudam; a chave, a origem (arquivo, página, OCR), a foto
+ * e a versão do seed nunca.
  * Campo vazio (null ou "") apaga o valor. Campo desconhecido é recusado.
  */
 import { textoDeBuscaAcervo } from "./acervoNormalizacao.js";
+import { idDoYoutube, linkDoVideo } from "./leituraVideo.js";
 
 const TEXTOS = { marca: 60, aplicacao: 120, tensao: 40, carcaca: 40, capacitor: 60, potenciaCvTexto: 80 };
 /** Limites de cada número. Sem `min`, o valor só precisa ser maior que zero. */
@@ -43,6 +45,7 @@ const NOMES = {
   fase: "Fase",
   cabos: "Cabos",
   enrolamentos: "Enrolamentos",
+  video: "Vídeo no YouTube",
 };
 
 const numeroFinito = (v) => typeof v === "number" && Number.isFinite(v);
@@ -134,6 +137,12 @@ export function validarEdicaoAcervo(corpo, atual) {
       )
         erros.cabos = "Cabos: até 30 linhas de terminal e cor (por exemplo T1/U1: AZ).";
       else set.cabos = Object.fromEntries(Object.entries(valor).map(([k, v]) => [k.trim(), v.trim()]));
+    } else if (campo === "video") {
+      // Como o "Vídeo no YouTube" do motor (pedido do dono, 17/12/2026): o app mostra o botão "Assistir ao vídeo".
+      const id = vazio(valor) ? null : typeof valor === "string" ? idDoYoutube(valor) : null;
+      if (vazio(valor)) unset.video = "";
+      else if (!id) erros.video = "Vídeo no YouTube: cole o link do vídeo, por exemplo https://youtu.be/...";
+      else set.video = linkDoVideo(id);
     } else if (campo === "enrolamentos") {
       if (!Array.isArray(valor) || valor.length > 4) erros.enrolamentos = "Enrolamentos: até 4.";
       else {

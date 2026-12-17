@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import mongoose from 'mongoose';
 import { buildApp } from '../src/app.js';
 import AcervoMotor from '../src/models/AcervoMotor.js';
+import AjusteGarimpo from '../src/models/AjusteGarimpo.js';
 import BuscaGarimpo from '../src/models/BuscaGarimpo.js';
 import User from '../src/models/User.js';
 import VideoGarimpo from '../src/models/VideoGarimpo.js';
@@ -19,6 +20,7 @@ import { definirChamadaGemini } from '../src/services/leituraVideo.service.js';
 import {
   ErroYoutube,
   aprovarVideo,
+  carregarAjustes,
   definirApiYoutube,
   dentroDaJanela,
   diaEHora,
@@ -142,6 +144,9 @@ before(async () => {
   await mongoose.connect(process.env.MONGODB_URI);
   await mongoose.connection.dropDatabase();
   await mongoose.syncIndexes();
+  // Estes testes são da busca geral pelas palavras: desliga o "só os canais da lista" (padrão desde 17/12)
+  await AjusteGarimpo.create({ _id: 'garimpo', soCanais: false });
+  await carregarAjustes();
   definirFonteCertificados(emissor.fonte);
   definirApiYoutube(youtubeFalso);
   definirChamadaGemini(async (p) => {
@@ -193,7 +198,8 @@ test('motor trifásico lido do vídeo vira ficha do acervo com espiras, passos, 
   assert.equal(ficha.v, '220/380');
   assert.equal(ficha.cf, 't');
   assert.equal(ficha.arq, 'YouTube · Oficina do Zé');
-  assert.match(ficha.av[0], /Oficina do Zé.*Confira no motor/);
+  // O canal fica só no banco (arq); a ficha do app não cita o garimpo nem o canal (pedido do dono, 17/12)
+  assert.deepEqual(ficha.av, ['Dados tirados do vídeo deste motor. Confira no motor antes de rebobinar.']);
   assert.deepEqual(ficha.e, [{ n: 'trif', es: [42], ps: [8, 10, 12], f: [[2, 21]], lg: 'triângulo' }]);
   assert.equal(resumoDaFicha(ficha), 'WEG · trifásico · 1,5 cv · 4 polos · 36 ranhuras · 42 espiras · 2 × AWG 21 · 1:8, 1:10, 1:12');
 });

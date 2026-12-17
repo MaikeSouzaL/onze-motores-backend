@@ -8,6 +8,7 @@ import AcervoMotor from "../../models/AcervoMotor.js";
 import User from "../../models/User.js";
 import { docParaItemAcervo } from "../../utils/acervoNormalizacao.js";
 import { validarEdicaoAcervo } from "../../utils/acervoEdicao.js";
+import { dadosSemCampo } from "../../services/dadosSemCampo.service.js";
 
 const idDoAcervo = (id) => typeof id === "string" && /^a_[0-9a-f]{16}(-\d+)?$/.test(id);
 
@@ -24,6 +25,11 @@ async function fichaDoPainel(doc) {
     editadoEm: doc.editadoEm ?? null,
     editadoPor: doc.editadoPor ? { uid: doc.editadoPor, nome: quem?.name ?? null, email: quem?.email ?? null } : null,
   };
+}
+
+/** GET /admin/painel/dados-sem-campo: o que a IA ouviu e a ficha não tem onde guardar, com como criar o campo. */
+export async function dadosSemCampoPainel(_req, res) {
+  res.json({ success: true, data: await dadosSemCampo() });
 }
 
 /** GET /api/v2/admin/painel/acervo/:id */

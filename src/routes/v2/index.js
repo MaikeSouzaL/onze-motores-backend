@@ -22,7 +22,7 @@ import { lerAnotacaoMotor } from "../../controllers/v2/leituraMotor.js";
 import { lerVideoDoYoutube, lerVideoDoArquivo, obterLeituraVideo, listarLeiturasVideo, escolherNaLeituraVideo } from "../../controllers/v2/cadastroPorVideo.js";
 import { lerPdf, obterLeituraPdf, listarLeiturasPdf } from "../../controllers/v2/cadastroPorPdf.js";
 import { listarAcervo, obterAcervo, pacoteAcervo, versaoDoPacote } from "../../controllers/v2/acervo.js";
-import { editarAcervoPainel, obterAcervoPainel } from "../../controllers/v2/painelAcervo.js";
+import { dadosSemCampoPainel, editarAcervoPainel, obterAcervoPainel } from "../../controllers/v2/painelAcervo.js";
 import { conferirMotorModelo, preverModelo, treinarModeloAdmin, verModelo, verModeloAdmin } from "../../controllers/v2/modeloMotores.js";
 import {
   adicionarCanalGarimpo,
@@ -34,6 +34,8 @@ import {
   procurarAgora,
   recusarVideoGarimpo,
   removerCanalGarimpo,
+  salvarAjustesGarimpo,
+  adicionarMotoresGarimpo,
   verCanalGarimpo,
   verGarimpo,
   verVideoGarimpo,
@@ -184,10 +186,13 @@ router.get("/admin/painel/motores", exigirAdmin, assinc(listarMotoresPainel));
 router.get("/admin/painel/motores/:id", exigirAdmin, assinc(obterMotorPainel));
 // Fichas do acervo no painel: abrir e corrigir (só admin, sem as regras de plano do app).
 router.get("/admin/painel/acervo/:id", exigirAdmin, assinc(obterAcervoPainel));
+router.get("/admin/painel/dados-sem-campo", exigirAdmin, assinc(dadosSemCampoPainel));
 router.get("/admin/modelo-motores", exigirAdmin, assinc(verModeloAdmin));
 router.post("/admin/modelo-motores/treinar", exigirAdmin, limitarTaxa({ nome: "modelotreinar", max: 6 }), assinc(treinarModeloAdmin));
 // Garimpo de motores no YouTube: o estado, a fila "conferir" e aprovar ou recusar cada ficha (só admin).
 router.get("/admin/garimpo", exigirAdmin, assinc(verGarimpo));
+router.put("/admin/garimpo/ajustes", exigirAdmin, assinc(salvarAjustesGarimpo));
+router.post("/admin/garimpo/adicionar-motores", exigirAdmin, limitarTaxa({ nome: "garimpomotores", max: 10 }), assinc(adicionarMotoresGarimpo));
 router.get("/admin/garimpo/videos", exigirAdmin, assinc(listarVideosGarimpo));
 router.get("/admin/garimpo/videos/:id", exigirAdmin, assinc(verVideoGarimpo));
 router.post("/admin/garimpo/procurar", exigirAdmin, limitarTaxa({ nome: "garimpoprocurar", max: 20 }), assinc(procurarAgora));

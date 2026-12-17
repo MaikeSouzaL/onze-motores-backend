@@ -24,10 +24,13 @@
  *    conferência também fica de fora.
  *  - Motor novo de canal preferido vira ficha do acervo sozinho; o da busca geral espera o OK do admin no painel. A
  *    ficha leva o canal e o link do vídeo; o app baixa o acervo novo e a IA de motores treina de novo sozinha.
+ *  - Ajustes do painel (17/12, pedido do dono): "Só os canais da lista" (padrão: sim) desliga a busca geral, a volta
+ *    aos canais bons e a leitura dos vídeos que a busca achou; "Vídeos por dia" vale mais que o GARIMPO_VIDEOS_POR_DIA.
  * GARIMPO_DESLIGADO=1 desliga. Sem a chave do YouTube, nada roda.
  */
 import { createHash } from 'node:crypto';
 import AcervoFoto from '../models/AcervoFoto.js';
+import AjusteGarimpo from '../models/AjusteGarimpo.js';
 import AcervoMotor from '../models/AcervoMotor.js';
 import BuscaGarimpo from '../models/BuscaGarimpo.js';
 import CanalGarimpo from '../models/CanalGarimpo.js';
@@ -61,7 +64,8 @@ import { baixarImagemDoYoutube } from './videoFerramentas.service.js';
 
 const API = 'https://www.googleapis.com/youtube/v3';
 const CANAL_DE_NOVO_MS = 7 * 24 * 3600_000;
-const PREFERIDO_DE_NOVO_MS = 24 * 3600_000;
+// Os vídeos novos dos canais da lista: a 1ª página de cada um é conferida de novo depois de 6 h (uma vez por noite)
+const PREFERIDO_DE_NOVO_MS = 6 * 3600_000;
 const PREFERIDO_COM_ERRO_MS = 6 * 3600_000;
 const FILA_CHEIA = 30;
 export const MAX_CANAIS = 50;
@@ -72,7 +76,52 @@ const inteiroDoEnv = (nome, padrao, min, max) => {
   return Number.isFinite(n) && n >= min && n <= max ? n : padrao;
 };
 export const limiteDeBuscas = () => inteiroDoEnv('GARIMPO_BUSCAS_POR_DIA', 20, 0, 90);
-export const limiteDeVideos = () => inteiroDoEnv('GARIMPO_VIDEOS_POR_DIA', 6, 0, 200);
+/** Vídeos por dia do .env: o padrão de quando ninguém escolheu no painel. */
+export const videosPorDiaDoEnv = () => inteiroDoEnv('GARIMPO_VIDEOS_POR_DIA', 6, 0, 200);
+export const MAX_VIDEOS_POR_DIA = 100;
+
+/* ---------- ajustes do painel ---------- */
+
+let ajustes = { soCanais: true, videosPorDia: null };
+/** Os ajustes como estão agora (guardados na memória; o banco é lido na partida e a cada passo). */
+export const soOsCanais = () => ajustes.soCanais !== false;
+export const limiteDeVideos = () => (Number.isInteger(ajustes.videosPorDia) ? ajustes.videosPorDia : videosPorDiaDoEnv());
+
+/** Lê os ajustes do banco (sem documento: só os canais, e os vídeos por dia do .env). Erro no banco: fica o que tinha. */
+export async function carregarAjustes() {
+  try {
+    const a = await AjusteGarimpo.findById('garimpo').lean();
+    ajustes = { soCanais: a?.soCanais !== false, videosPorDia: Number.isInteger(a?.videosPorDia) ? a.videosPorDia : null };
+  } catch {
+    /* fica o que tinha */
+  }
+  return ajustes;
+}
+
+/** O admin muda os ajustes no painel. Vídeos por dia: de 0 (não assiste nenhum) a 100. */
+export async function salvarAjustes(corpo, uid) {
+  const set = {};
+  if (corpo?.soCanais !== undefined) {
+    if (typeof corpo.soCanais !== 'boolean') throw new ErroGarimpo(400, 'DADOS_INVALIDOS', 'Escolha se o garimpo vê só os canais da lista.');
+    set.soCanais = corpo.soCanais;
+  }
+  if (corpo?.videosPorDia !== undefined) {
+    const n = corpo.videosPorDia;
+    if (!Number.isInteger(n) || n < 0 || n > MAX_VIDEOS_POR_DIA) throw new ErroGarimpo(400, 'DADOS_INVALIDOS', `Vídeos por dia: um número inteiro de 0 a ${MAX_VIDEOS_POR_DIA}.`);
+    set.videosPorDia = n;
+  }
+  if (!Object.keys(set).length) throw new ErroGarimpo(400, 'SEM_MUDANCAS', 'Nada mudou nos ajustes.');
+  await AjusteGarimpo.updateOne({ _id: 'garimpo' }, { $set: { ...set, atualizadoPor: uid ?? null } }, { upsert: true });
+  await carregarAjustes();
+  // Com mais (ou menos) vídeos por dia, o passo fica mais perto (ou mais longe) para caber na janela da madrugada
+  if (relogio) programarRelogio();
+  return ajustes;
+}
+
+/** Para os testes: volta aos ajustes de fábrica (só os canais, vídeos do .env). */
+export function zerarAjustesDoGarimpo(novos = {}) {
+  ajustes = { soCanais: true, videosPorDia: null, ...novos };
+}
 export const limiteDePaginasDeCanais = () => inteiroDoEnv('GARIMPO_PAGINAS_CANAIS_POR_DIA', 40, 0, 500);
 
 /**
@@ -152,6 +201,8 @@ let estado = { rodando: false, ultimoPasso: null, ultimoResultado: null, ultimoE
 /** Para os testes: começa do zero. */
 export function zerarEstadoDoGarimpo() {
   estado = { rodando: false, ultimoPasso: null, ultimoResultado: null, ultimoErro: null, iaPausadaAte: 0, cotaYoutubeDia: null, chaveRecusada: false };
+  lote = null;
+  loteRodando = null;
 }
 
 /* ---------- procurar ---------- */
@@ -161,7 +212,7 @@ export function zerarEstadoDoGarimpo() {
  * Vídeos de canal preferido entram com a prioridade do canal (e a nota mínima menor); os que o garimpo já conhecia
  * na fila ganham a prioridade, e os que tinham ficado de fora só pela nota voltam para a fila.
  */
-async function guardarVideos(ids, consulta, { preferido = false, prioridade = 0 } = {}) {
+async function guardarVideos(ids, consulta, { preferido = false, prioridade = 0, novo = false } = {}) {
   const ja = new Set(await VideoGarimpo.find({ videoId: { $in: ids } }).distinct('videoId'));
   const novos = ids.filter((id) => !ja.has(id));
   let servem = 0;
@@ -189,6 +240,7 @@ async function guardarVideos(ids, consulta, { preferido = false, prioridade = 0 
           situacao: motivo ? 'fora' : 'achado',
           ...(motivo ? { motivo } : {}),
           ...(preferido ? { preferido: true, prioridade } : {}),
+          ...(novo ? { novo: true } : {}),
         },
       },
       { upsert: true },
@@ -270,22 +322,36 @@ export async function recalcularPrioridades() {
   }
 }
 
-/** O canal preferido da vez: o 1º da lista que ainda tem vídeo para ver, ou que não é conferido há um dia (vídeo novo). */
-async function canalParaVer(agora) {
-  const canais = await CanalGarimpo.find({ pausado: { $ne: true } }).sort({ ordem: 1 });
+const canalComErroRecente = (c, agora) => c.erroEm && agora - new Date(c.erroEm).getTime() < PREFERIDO_COM_ERRO_MS;
+
+/**
+ * O canal da lista que tem de ser conferido por vídeos novos (a 1ª página não é vista há 6 h): já começou a ser visto,
+ * esteja vendo os antigos ou já tenha visto todos. Vem antes de tudo no passo: vídeo novo é assistido logo.
+ */
+async function canalComNovidade(agora) {
+  const canais = await CanalGarimpo.find({ pausado: { $ne: true }, ultimaVez: { $ne: null } }).sort({ ordem: 1 });
   for (const c of canais) {
-    if (c.erroEm && agora - new Date(c.erroEm).getTime() < PREFERIDO_COM_ERRO_MS) continue;
-    if (!c.vistoTudo) return c;
-    if (!c.ultimaVez || agora - new Date(c.ultimaVez).getTime() > PREFERIDO_DE_NOVO_MS) return c;
+    if (canalComErroRecente(c, agora)) continue;
+    const desde = c.novosEm ?? (c.vistoTudo ? c.ultimaVez : c.createdAt);
+    if (!desde || agora - new Date(desde).getTime() > PREFERIDO_DE_NOVO_MS) return c;
   }
   return null;
 }
 
+/** O canal preferido da vez para ver os vídeos antigos: o 1º da lista que ainda tem vídeo para ver. */
+async function canalParaVer(agora) {
+  const canais = await CanalGarimpo.find({ pausado: { $ne: true }, vistoTudo: { $ne: true } }).sort({ ordem: 1 });
+  return canais.find((c) => !canalComErroRecente(c, agora)) ?? null;
+}
+
 /**
  * Uma página (50 vídeos) da lista de envios de um canal preferido: 2 unidades da cota grátis. Os vídeos que servem
- * entram na fila com a prioridade do canal. Canal todo visto: lê só a 1ª página, onde aparecem os vídeos novos.
+ * entram na fila com a prioridade do canal. Canal todo visto, ou `novos` (a conferência de toda noite): lê só a 1ª
+ * página, onde aparecem os vídeos novos, e o vídeo novo entra na frente da fila.
  */
-export async function verCanal(canal, agora = Date.now()) {
+export async function verCanal(canal, agora = Date.now(), { novos: soNovos = false } = {}) {
+  const novidade = soNovos || !!canal.vistoTudo;
+  const primeira = novidade || !canal.proximaPagina;
   const { dia } = diaEHora(new Date(agora));
   const registro = { tipo: 'preferido', canalId: canal.canalId, consulta: canal.titulo || canal.canalId, dia };
   try {
@@ -293,12 +359,17 @@ export async function verCanal(canal, agora = Date.now()) {
       part: 'contentDetails',
       playlistId: canal.listaDeEnvios || listaDeEnviosDoCanal(canal.canalId),
       maxResults: 50,
-      pageToken: canal.vistoTudo ? undefined : canal.proximaPagina,
+      pageToken: primeira ? undefined : canal.proximaPagina,
     });
     const ids = [...new Set((r?.items ?? []).map((i) => i?.contentDetails?.videoId).filter(Boolean))];
     const antes = await CanalGarimpo.countDocuments({ ordem: { $lt: canal.ordem } });
-    const { novos, servem } = await guardarVideos(ids, `canal preferido: ${registro.consulta}`, { preferido: true, prioridade: PRIORIDADE_MAX - antes });
-    if (!canal.vistoTudo) {
+    const { novos, servem } = await guardarVideos(ids, `canal preferido: ${registro.consulta}`, { preferido: true, prioridade: PRIORIDADE_MAX - antes, novo: novidade });
+    if (primeira) canal.novosEm = new Date(agora);
+    if (novidade && novos) {
+      canal.novosAchados = (canal.novosAchados ?? 0) + novos;
+      canal.ultimoNovoEm = new Date(agora);
+    }
+    if (!novidade) {
       canal.vistos = (canal.vistos ?? 0) + ids.length;
       if (r?.nextPageToken) canal.proximaPagina = r.nextPageToken;
       else {
@@ -590,15 +661,16 @@ async function concluirLeitura(v, motores, agora) {
  * devolve todos os motores. Vídeo longo de canal preferido: um pedaço de 25 min por vez (o vídeo volta para a fila até
  * o último). Vídeo que já virou cadastro fica "repetido" sem gastar a IA. Devolve o vídeo lido (ou null com a fila vazia).
  */
-export async function lerProximoVideo(agora = Date.now()) {
+export async function lerProximoVideo(agora = Date.now(), { soPreferidos = soOsCanais() } = {}) {
   const { dia } = diaEHora(new Date(agora));
   const pausados = await canaisPausados();
   let v = null;
   for (let i = 0; i < 50 && !v; i++) {
     const c = await VideoGarimpo.findOneAndUpdate(
-      { situacao: 'achado', canalId: { $nin: pausados } },
+      { situacao: 'achado', canalId: { $nin: pausados }, ...(soPreferidos ? { preferido: true } : {}) },
       { $set: { situacao: 'lendo', lidoEm: new Date(agora) } },
-      { sort: { prioridade: -1, nota: -1, publicadoEm: -1 }, returnDocument: 'after' },
+      // Vídeo novo de canal da lista primeiro (a conferência de toda noite), depois a ordem dos canais
+      { sort: { novo: -1, prioridade: -1, nota: -1, publicadoEm: -1 }, returnDocument: 'after' },
     );
     if (!c) return null;
     const ja = c.pedacosLidos ? null : await videoJaCadastrado(youtubeDe(c));
@@ -684,10 +756,13 @@ function textoDaLeitura(v) {
 export async function passoDoGarimpo(agora = Date.now()) {
   if (garimpoDesligado()) return 'desligado';
   if (!youtubeLigado()) return 'sem a chave do YouTube';
+  if (lote?.rodando) return 'o botão "Adicionar motores" está rodando';
   if (estado.rodando) return 'já está rodando';
   estado.rodando = true;
   estado.ultimoPasso = new Date(agora);
   try {
+    await carregarAjustes();
+    const soCanais = soOsCanais();
     const { dia } = diaEHora(new Date(agora));
     const pausados = await canaisPausados();
     const [buscas, paginas, lidos, fila, filaPreferida] = await Promise.all([
@@ -701,6 +776,8 @@ export async function passoDoGarimpo(agora = Date.now()) {
     const podeProcurar = buscas < limiteDeBuscas() && youtubeOk;
     const podeLer = lidos < limiteDeVideos() && agora >= estado.iaPausadaAte && videoIaLigada();
     const lerPreferido = podeLer && filaPreferida > 0;
+    // Vídeos novos dos canais da lista: a 1ª página de cada um, uma vez por noite, antes de tudo
+    const novidade = youtubeOk && paginas < limiteDePaginasDeCanais() ? await canalComNovidade(agora) : null;
     // Fila cheia não para a lista do canal quando a IA já leu o do dia: a cota do YouTube que sobra conhece o canal
     // inteiro, e a IA lê primeiro os vídeos que mais parecem ter os dados
     const canal = !lerPreferido && youtubeOk && paginas < limiteDePaginasDeCanais() && (filaPreferida < FILA_CHEIA || !podeLer) ? await canalParaVer(agora) : null;
@@ -709,11 +786,17 @@ export async function passoDoGarimpo(agora = Date.now()) {
       return v ? textoDaLeitura(v) : 'fila vazia';
     };
     let feito;
-    if (lerPreferido) {
+    if (novidade) {
+      const b = await verCanal(novidade, agora, { novos: true });
+      feito = `conferiu os vídeos novos do canal preferido "${b.consulta}": ${b.novos} novo(s), ${b.servem} servem`;
+    } else if (lerPreferido) {
       feito = await ler();
     } else if (canal) {
       const b = await verCanal(canal, agora);
       feito = `viu ${b.achados} vídeo(s) do canal preferido "${b.consulta}": ${b.servem} servem`;
+    } else if (soCanais) {
+      // Só os canais da lista (ajuste do painel): nada de busca geral nem dos vídeos que ela achou
+      feito = podeLer ? 'nada a fazer agora: os canais da lista não têm vídeo novo para assistir' : 'nada a fazer agora (limite do dia)';
     } else if (podeLer && fila > 0) {
       feito = await ler();
     } else if (podeProcurar && fila < FILA_CHEIA) {
@@ -733,7 +816,108 @@ export async function passoDoGarimpo(agora = Date.now()) {
   }
 }
 
+/* ---------- "Adicionar motores" (pedido do dono, 17/12) ---------- */
+
+/*
+ * O botão do painel: "pega o valor que cadastramos para ele assistir, por exemplo 10, e ele assiste 10 e cadastra os
+ * 10". A IA assiste agora, fora da madrugada, os vídeos dos canais da lista até pôr no acervo de fábrica esse número
+ * de motores (os "Vídeos por dia"). Antes confere os vídeos novos dos canais e, com a fila vazia, vê mais páginas
+ * deles. Não espera o limite do dia (gasta agora a cota do Gemini); para quando a IA chega no limite, quando os canais
+ * não têm mais vídeo ou depois de assistir o dobro do pedido (vídeo sem dados ou que já temos não vira motor).
+ */
+const MAX_PAGINAS_DO_LOTE = 20;
+let lote = null;
+let loteRodando = null;
+
+/** Como está o "Adicionar motores" (para o painel): null = nunca rodou desde que o servidor ligou. */
+export const estadoDoLote = () => (lote ? { ...lote } : null);
+/** Para os testes: espera o "Adicionar motores" acabar. */
+export const esperarLote = () => loteRodando ?? Promise.resolve();
+
+const fichasDoLote = (desde) => AcervoMotor.countDocuments({ origem: 'youtube', createdAt: { $gte: desde } });
+
+export async function adicionarMotoresAgora(uid, { quantos } = {}) {
+  if (garimpoDesligado()) throw new ErroGarimpo(503, 'GARIMPO_DESLIGADO', 'O garimpo está desligado neste servidor.');
+  if (!youtubeLigado()) throw new ErroGarimpo(503, 'SEM_CHAVE_YOUTUBE', 'Falta a chave da API do YouTube no servidor.');
+  if (!videoIaLigada()) throw new ErroGarimpo(503, 'IA_DESLIGADA', 'A IA que assiste os vídeos está sem chave no servidor.');
+  if (lote?.rodando) throw new ErroGarimpo(409, 'JA_RODANDO', `Já está adicionando: ${lote.adicionados} de ${lote.pedidos} motores no acervo.`);
+  if (estado.rodando) throw new ErroGarimpo(409, 'GARIMPO_OCUPADO', 'O garimpo está assistindo um vídeo agora. Tente de novo em alguns minutos.');
+  await carregarAjustes();
+  const n = quantos ?? limiteDeVideos();
+  if (!Number.isInteger(n) || n < 1 || n > MAX_VIDEOS_POR_DIA) throw new ErroGarimpo(400, 'QUANTOS_INVALIDO', `Ponha em "Vídeos por dia" um número de 1 a ${MAX_VIDEOS_POR_DIA}.`);
+  if (Date.now() < estado.iaPausadaAte) throw new ErroGarimpo(429, 'IA_NO_LIMITE', 'A IA chegou no limite por agora. Tente de novo mais tarde; de madrugada o garimpo continua sozinho.');
+  lote = { pedidos: n, adicionados: 0, assistidos: 0, paginas: 0, rodando: true, inicio: new Date(), fim: null, por: uid ?? null, ultimo: null, motivo: null };
+  const l = lote;
+  loteRodando = rodarLote(l).finally(() => {
+    if (loteRodando && lote === l) loteRodando = null;
+  });
+  return estadoDoLote();
+}
+
+async function rodarLote(l) {
+  const maxLeituras = l.pedidos * 2;
+  let leituras = 0;
+  try {
+    while (l.adicionados < l.pedidos) {
+      if (leituras >= maxLeituras) {
+        l.motivo = `já assistiu ${leituras} vídeos (o dobro do pedido): os outros não tinham dados de rebobinagem ou eram de motor que já temos`;
+        break;
+      }
+      if (Date.now() < estado.iaPausadaAte) {
+        l.motivo = 'a IA chegou no limite por agora; o resto fica para a madrugada';
+        break;
+      }
+      const agora = Date.now();
+      const { dia } = diaEHora(new Date(agora));
+      const youtubeOk = estado.cotaYoutubeDia !== dia && !estado.chaveRecusada && l.paginas < MAX_PAGINAS_DO_LOTE;
+      const novidade = youtubeOk ? await canalComNovidade(agora) : null;
+      if (novidade) {
+        await verCanal(novidade, agora, { novos: true });
+        l.paginas++;
+        continue;
+      }
+      const fila = await VideoGarimpo.countDocuments({ situacao: 'achado', preferido: true, canalId: { $nin: await canaisPausados() } });
+      if (fila > 0) {
+        const v = await lerProximoVideo(agora, { soPreferidos: true });
+        if (v) {
+          leituras++;
+          if (!(v.situacao === 'achado' && v.pedacos > 1)) l.assistidos++;
+          l.ultimo = textoDaLeitura(v);
+        }
+        l.adicionados = await fichasDoLote(l.inicio);
+        continue;
+      }
+      const canal = youtubeOk ? await canalParaVer(agora) : null;
+      if (canal) {
+        await verCanal(canal, agora);
+        l.paginas++;
+        continue;
+      }
+      l.motivo = l.paginas >= MAX_PAGINAS_DO_LOTE ? `já viu ${l.paginas} páginas dos canais neste pedido` : 'os canais da lista não têm mais vídeo para assistir';
+      break;
+    }
+  } catch (e) {
+    const ocupado = e instanceof ErroLeituraIA && (e.ocupado || e.codigo === 'ia-desligada');
+    l.motivo = ocupado ? 'a IA chegou no limite por agora; o resto fica para a madrugada' : `deu um erro: ${String(e?.message ?? 'falhou').slice(0, 200)}`;
+  } finally {
+    l.adicionados = await fichasDoLote(l.inicio).catch(() => l.adicionados);
+    l.rodando = false;
+    l.fim = new Date();
+    estado.ultimoResultado = `Adicionar motores: ${l.adicionados} de ${l.pedidos} no acervo, ${l.assistidos} vídeo(s) assistido(s)${l.motivo ? ` (${l.motivo})` : ''}`;
+    console.log(`[garimpo] ${estado.ultimoResultado}`);
+  }
+}
+
 let relogio = null;
+/** O relógio dos passos: de novo quando os vídeos por dia mudam (o intervalo depende deles). */
+function programarRelogio() {
+  if (relogio) clearInterval(relogio);
+  relogio = setInterval(() => {
+    if (dentroDaJanela()) passoDoGarimpo().catch(() => {});
+  }, intervaloDoPasso());
+  relogio.unref?.();
+}
+
 /** Liga o garimpo de madrugada. Vídeo que estava sendo lido quando o servidor caiu volta para a fila. */
 export function iniciarGarimpo() {
   if (relogio) return;
@@ -756,25 +940,29 @@ export function iniciarGarimpo() {
     .then(() => fotosQueFaltam())
     .then((n) => n && console.log(`[garimpo] ${n} ficha(s) do acervo ganharam as fotos do vídeo`))
     .catch((e) => console.warn('[garimpo] fotos que faltam:', e?.message || e));
-  relogio = setInterval(() => {
-    if (dentroDaJanela()) passoDoGarimpo().catch(() => {});
-  }, intervaloDoPasso());
-  relogio.unref?.();
-  const { de, ate } = janela();
-  console.log(`[garimpo] ligado: das ${de}h às ${ate}h59 (Brasília), até ${limiteDeBuscas()} buscas e ${limiteDeVideos()} vídeos por dia`);
+  programarRelogio();
+  // Os ajustes do painel (só os canais, vídeos por dia) valem desde a partida
+  carregarAjustes().then(() => {
+    programarRelogio();
+    const { de, ate } = janela();
+    const busca = soOsCanais() ? 'só os canais da lista' : `até ${limiteDeBuscas()} buscas`;
+    console.log(`[garimpo] ligado: das ${de}h às ${ate}h59 (Brasília), ${busca} e até ${limiteDeVideos()} vídeos por dia`);
+  });
 }
 
 /* ---------- painel ---------- */
 
 export async function estadoDoGarimpo(agora = Date.now()) {
+  await carregarAjustes();
   const { dia } = diaEHora(new Date(agora));
   const contagem = await VideoGarimpo.aggregate([{ $group: { _id: '$situacao', n: { $sum: 1 } } }]);
   const porSituacao = Object.fromEntries(contagem.map((c) => [c._id, c.n]));
-  const [buscasHoje, paginasHoje, lidosHoje, ultimasBuscas] = await Promise.all([
+  const [buscasHoje, paginasHoje, lidosHoje, ultimasBuscas, filaDosCanais] = await Promise.all([
     BuscaGarimpo.countDocuments({ dia, tipo: { $ne: 'preferido' } }),
     BuscaGarimpo.countDocuments({ dia, tipo: 'preferido' }),
     leiturasDoDia(dia),
     BuscaGarimpo.find().sort({ createdAt: -1 }).limit(8).select('tipo consulta achados novos servem erro createdAt').lean(),
+    VideoGarimpo.countDocuments({ situacao: 'achado', preferido: true, canalId: { $nin: await canaisPausados() } }),
   ]);
   const { de, ate } = janela();
   return {
@@ -787,12 +975,17 @@ export async function estadoDoGarimpo(agora = Date.now()) {
     hoje: { buscas: buscasHoje, limiteBuscas: limiteDeBuscas(), paginasCanais: paginasHoje, limitePaginasCanais: limiteDePaginasDeCanais(), videos: lidosHoje, limiteVideos: limiteDeVideos() },
     cotaYoutubeAcabouHoje: estado.cotaYoutubeDia === dia,
     iaPausadaAte: estado.iaPausadaAte > agora ? new Date(estado.iaPausadaAte) : null,
-    rodando: estado.rodando,
+    rodando: estado.rodando || !!lote?.rodando,
+    // O botão "Adicionar motores": quantos já entraram no acervo, quantos vídeos a IA assistiu e por que parou
+    lote: estadoDoLote(),
     ultimoPasso: estado.ultimoPasso,
     ultimoResultado: estado.ultimoResultado,
     ultimoErro: estado.ultimoErro,
     porSituacao,
     ultimasBuscas,
+    // O que a IA ainda vai assistir: só os canais da lista, ou a fila toda
+    filaParaIA: soOsCanais() ? filaDosCanais : (porSituacao.achado ?? 0),
+    ajustes: { soCanais: soOsCanais(), videosPorDia: limiteDeVideos(), padraoVideosPorDia: videosPorDiaDoEnv(), maxVideosPorDia: MAX_VIDEOS_POR_DIA },
   };
 }
 
@@ -889,14 +1082,26 @@ function erroDoYoutube(e) {
   return new ErroGarimpo(502, 'YOUTUBE_FALHOU', 'O YouTube não respondeu. Tente de novo em instantes.');
 }
 
-/** Os canais preferidos na ordem, com quantos vídeos de cada um estão em cada situação. */
+/**
+ * Os canais preferidos na ordem, com quantos vídeos de cada um estão em cada situação e quantos a IA já assistiu
+ * (`assistidos`: o vídeo uma vez só, mesmo com vários motores; o longo conta quando acaba o último pedaço).
+ */
 export async function listarCanais() {
   const canais = await CanalGarimpo.find().sort({ ordem: 1 }).lean();
   const ids = canais.map((c) => c.canalId);
-  const contagem = ids.length ? await VideoGarimpo.aggregate([{ $match: { canalId: { $in: ids } } }, { $group: { _id: { c: '$canalId', s: '$situacao' }, n: { $sum: 1 } } }]) : [];
+  const [contagem, vistos] = ids.length
+    ? await Promise.all([
+        VideoGarimpo.aggregate([{ $match: { canalId: { $in: ids } } }, { $group: { _id: { c: '$canalId', s: '$situacao' }, n: { $sum: 1 } } }]),
+        VideoGarimpo.aggregate([
+          { $match: { canalId: { $in: ids }, lidoDia: { $exists: true }, youtubeId: { $exists: false }, situacao: { $nin: ['achado', 'lendo', 'erro'] } } },
+          { $group: { _id: '$canalId', n: { $sum: 1 } } },
+        ]),
+      ])
+    : [[], []];
   const porCanal = {};
   for (const { _id, n } of contagem) (porCanal[_id.c] ??= {})[_id.s] = n;
-  return canais.map((c, i) => ({ ...c, posicao: i + 1, videos: porCanal[c.canalId] ?? {} }));
+  const assistidos = Object.fromEntries(vistos.map((x) => [x._id, x.n]));
+  return canais.map((c, i) => ({ ...c, posicao: i + 1, videos: porCanal[c.canalId] ?? {}, assistidos: assistidos[c.canalId] ?? 0 }));
 }
 
 /** Põe um canal no fim da lista (link do canal, "@canal" ou link de um vídeo dele). */

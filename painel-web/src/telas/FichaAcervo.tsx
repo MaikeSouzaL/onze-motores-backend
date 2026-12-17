@@ -19,24 +19,32 @@ import { BarraSalvar, Cabecalho } from '@/components/pagina';
 import { avisar } from '@/components/dialogos';
 import { Foto, verFoto } from '@/components/foto';
 import { PainelDesenhos } from '@/desenho/PreviaDesenhos';
-import { analisarAcervo, canalDaOrigem, capaDoVideo, especAcervo, partesDaPotencia, potenciaAcervo, textoConfiabilidade, tituloAcervo, urlFotoAcervo, type ItemAcervo } from '@/desenho/acervo';
+import { analisarAcervo, capaDoVideo, especAcervo, partesDaPotencia, potenciaAcervo, textoConfiabilidade, tituloAcervo, urlFotoAcervo, type ItemAcervo } from '@/desenho/acervo';
 import { CAMPOS_TEXTO, MAX_ENROLAMENTOS, TIPOS_ENROLAMENTO, formDeFicha, formDoEnrolamento, lerFormFicha, type FaseForm, type FormEnrolamento, type FormFicha } from '@/desenho/fichaForm';
 
 /** A ficha como o painel recebe: a do app e quem a corrigiu por último. */
 type FichaPainel = ItemAcervo & { editadoNoPainel?: boolean; editadoEm?: string | null; editadoPor?: { uid: string; nome: string | null; email: string | null } | null };
 type SetF = (parte: Partial<FormFicha>) => void;
 
-/** Ficha do garimpo do YouTube: a capa oficial do vídeo de origem com link para ele. Capa que não abre some e fica o link. */
-function VideoDeOrigem({ video, capa, canal }: { video: string; capa: string; canal: string | null }) {
+/**
+ * O vídeo do motor no YouTube: a capa oficial com link para ele e o campo para pôr, trocar ou tirar o link (o app
+ * mostra "Assistir ao vídeo"). Capa que não abre some e fica o link.
+ */
+function VideoDaFicha({ video, f, erro, setF }: { video: string | null | undefined; f: FormFicha; erro?: string; setF: SetF }) {
   const [falhou, setFalhou] = React.useState(false);
+  const capa = capaDoVideo(video);
+  React.useEffect(() => setFalhou(false), [video]);
   return (
-    <Bloco titulo="Vídeo de origem" sub={`Os dados desta ficha saíram deste vídeo${canal ? ` do canal ${canal}` : ''}. A capa é a do próprio YouTube.`}>
-      {!falhou ? (
+    <Bloco
+      titulo="Vídeo no YouTube"
+      sub={video ? 'O vídeo deste motor. No app, a ficha tem o botão "Assistir ao vídeo".' : 'Cole o link de um vídeo deste motor: no app, a ficha ganha o botão "Assistir ao vídeo".'}
+    >
+      {capa && video && !falhou ? (
         <a
           href={video}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label={`Assistir no YouTube o vídeo de origem${canal ? ` do canal ${canal}` : ''}`}
+          aria-label="Assistir ao vídeo no YouTube"
           className="group relative mb-3 block overflow-hidden rounded-lg border border-borda bg-superficie2"
         >
           {/* Vídeo apagado: o YouTube não dá erro, manda uma imagem cinza de 120×90 (a capa de verdade tem 480 de largura). */}
@@ -58,10 +66,22 @@ function VideoDeOrigem({ video, capa, canal }: { video: string; capa: string; ca
           </span>
         </a>
       ) : null}
-      <a href={video} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 text-sm text-texto2 hover:text-texto hover:underline">
-        Abrir no YouTube
-        <ExternalLink className="size-3.5" aria-hidden />
-      </a>
+      {video ? (
+        <a href={video} target="_blank" rel="noopener noreferrer" className="mb-3 inline-flex items-center gap-1.5 text-sm text-texto2 hover:text-texto hover:underline">
+          Assistir no YouTube
+          <ExternalLink className="size-3.5" aria-hidden />
+        </a>
+      ) : null}
+      <Campo
+        rotulo="Link do vídeo"
+        id="video"
+        valor={f.video}
+        max={300}
+        placeholder="https://youtu.be/..."
+        erro={erro}
+        ajuda={video ? 'Apague o link para tirar o vídeo da ficha.' : undefined}
+        aoDigitar={(t) => setF({ video: t })}
+      />
     </Bloco>
   );
 }
@@ -193,9 +213,6 @@ export default function FichaAcervo() {
     );
 
   const urlFoto = urlFotoAcervo(item.foto, 'grande');
-  // Ficha do garimpo do YouTube: a capa oficial do vídeo de origem, com link para ele (o garimpo não baixa vídeo).
-  const capa = capaDoVideo(item.video);
-  const canal = canalDaOrigem(item.arquivoOrigem);
   const incompleta = a.estado === 'faltam' || a.estado === 'inconsistente';
   const quem = item.editadoPor ? item.editadoPor.nome || item.editadoPor.email || item.editadoPor.uid : null;
 
@@ -211,10 +228,7 @@ export default function FichaAcervo() {
             </Aviso>
           ) : null}
           {item.fotos?.length ? (
-            <Bloco
-              titulo="Fotos do vídeo"
-              sub={`Imagens do próprio vídeo de origem em que aparece${item.fotos.some((f) => f.tipo === 'selo') ? 'm o motor e o selo dele' : ' o motor'}. A primeira do motor é a da lista.`}
-            >
+            <Bloco titulo="Fotos do motor" sub={`${item.fotos.some((f) => f.tipo === 'selo') ? 'O motor e o selo dele' : 'O motor'}. A primeira do motor é a da lista.`}>
               <div className={`grid gap-3 ${item.fotos.length > 2 ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-2'}`}>
                 {item.fotos.map((f) => {
                   const url = urlFotoAcervo(f.id, 'grande');
@@ -248,7 +262,6 @@ export default function FichaAcervo() {
               </button>
             </Bloco>
           ) : null}
-          {capa && item.video ? <VideoDeOrigem video={item.video} capa={capa} canal={canal} /> : null}
           {incompleta ? (
             <Aviso tipo="alerta">
               {a.estado === 'inconsistente'
@@ -271,12 +284,30 @@ export default function FichaAcervo() {
               aoDigitar={(cabos) => setF({ cabos })}
             />
           </Bloco>
+          {item.extras?.length ? (
+            <Bloco
+              titulo="Outros dados"
+              sub={
+                <>
+                  O que foi dito deste motor e ainda não tem campo na ficha. Em{' '}
+                  <a href="#/dados-sem-campo" className="text-texto underline-offset-2 hover:underline">
+                    Dados sem campo
+                  </a>{' '}
+                  está como criar o campo.
+                </>
+              }
+              corpo={false}
+            >
+              <Dados className="pt-1 pb-3" linhas={item.extras.map((x) => [x.nome, x.unidade ? `${x.valor} ${x.unidade}` : x.valor])} />
+            </Bloco>
+          ) : null}
+          <VideoDaFicha video={item.video} f={f} erro={erros.video} setF={setF} />
           <Bloco titulo="De onde vem esta ficha" corpo={false}>
             <Dados
               className="pt-1"
               linhas={[
                 ['Confiabilidade', textoConfiabilidade(item.confiabilidade)],
-                item.arquivoOrigem ? ['Origem', canal ? `Vídeo do canal ${canal} no YouTube` : `${item.arquivoOrigem}${item.pagina ? `, página ${item.pagina}` : ''}`] : null,
+                item.arquivoOrigem ? ['Origem', `${item.arquivoOrigem}${item.pagina ? `, página ${item.pagina}` : ''}`] : null,
                 item.codigo ? ['Código', item.codigo] : null,
               ]}
             />

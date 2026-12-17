@@ -37,6 +37,7 @@ const videoGarimpoSchema = new mongoose.Schema(
     consulta: String, // a busca (ou "canal ...") que achou o vídeo
     nota: Number, // pelo título e pela descrição: quanto maior, antes é lido
     preferido: Boolean, // veio de um canal da lista de canais preferidos do admin
+    novo: Boolean, // vídeo novo do canal preferido (achado na conferência de toda noite): a IA assiste antes dos outros
     prioridade: { type: Number, default: 0 }, // canais preferidos: o 1º da lista tem a maior; é lido antes de todos
     situacao: { type: String, required: true, index: true },
     motivo: String,
@@ -70,5 +71,6 @@ const videoGarimpoSchema = new mongoose.Schema(
 
 videoGarimpoSchema.index({ situacao: 1, nota: -1, publicadoEm: -1 });
 videoGarimpoSchema.index({ situacao: 1, prioridade: -1, nota: -1, publicadoEm: -1 });
+videoGarimpoSchema.index({ situacao: 1, novo: -1, prioridade: -1, nota: -1, publicadoEm: -1 });
 
 export default mongoose.model('VideoGarimpo', videoGarimpoSchema);

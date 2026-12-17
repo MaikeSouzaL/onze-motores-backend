@@ -41,10 +41,12 @@ export interface ItemAcervo {
   enrolamentos: EnrolamentoAcervo[];
   /** Id da foto deste modelo no servidor (16 hex); null = sem foto própria. */
   foto?: string | null;
-  /** Ficha do garimpo do YouTube: o link do vídeo de onde os dados saíram. */
+  /** O link do vídeo do motor no YouTube ("Assistir ao vídeo" no app). */
   video?: string | null;
-  /** Ficha do garimpo do YouTube: as imagens do vídeo que mostram o motor e o selo (o motor primeiro). */
+  /** As fotos do motor e do selo tiradas do vídeo dele (o motor primeiro). */
   fotos?: { id: string; tipo: 'motor' | 'selo' }[];
+  /** "Outros dados": o que foi dito do motor e não tem campo na ficha (a tela "Dados sem campo" junta todos). */
+  extras?: { nome: string; valor: string; unidade?: string }[];
   /** Só na ficha aberta: o texto lido da tabela de origem. */
   textoOcr?: string | null;
 }
@@ -190,13 +192,7 @@ export function urlFotoAcervo(id: string | null | undefined, tamanho: 'mini' | '
   return `/api/v2/midia/acervo/${id}${tamanho === 'mini' ? '-mini' : ''}.jpg`;
 }
 
-/* ---------- ficha do garimpo do YouTube (features/motores/origemAcervo.ts do app) ---------- */
-
-/** Canal da ficha tirada de um vídeo: o servidor grava a origem como "YouTube · <canal>". */
-export function canalDaOrigem(arquivo: string | null | undefined): string | null {
-  const doVideo = /^YouTube\s*·\s*(.+)$/i.exec((arquivo ?? '').trim());
-  return doVideo ? doVideo[1].trim() || null : null;
-}
+/* ---------- vídeo do motor no YouTube (features/motores/origemAcervo.ts do app) ---------- */
 
 /** Id do vídeo no link guardado na ficha; só endereços do YouTube (watch, shorts, embed, live ou youtu.be). */
 export function idDoVideoYoutube(link: string | null | undefined): string | null {
@@ -204,7 +200,7 @@ export function idDoVideoYoutube(link: string | null | undefined): string | null
   return m ? m[1] : null;
 }
 
-/** Capa oficial do vídeo de origem, a imagem que o próprio YouTube publica (480×360, com faixas pretas no 16:9). */
+/** Capa oficial do vídeo do motor, a imagem que o próprio YouTube publica (480×360, com faixas pretas no 16:9). */
 export function capaDoVideo(link: string | null | undefined): string | null {
   const id = idDoVideoYoutube(link);
   return id ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null;

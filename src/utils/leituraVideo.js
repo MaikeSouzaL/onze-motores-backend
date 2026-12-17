@@ -93,6 +93,7 @@ Regras:
 O objeto tem:
 - "transcricao": tudo o que é falado no trecho, do começo ao fim, palavra por palavra, em trechos de uma ou duas frases: [{ "inicio": 0, "fim": 4.5, "texto": "..." }]. [] se não há fala.
 - "motores": um item para cada motor com dados no trecho, na ordem em que aparecem; o mesmo motor uma vez só, juntando tudo o que foi mostrado e falado dele. Cada item tem os campos abaixo, "duvidas": nomes dos campos com dúvida (áudio ruim, imagem borrada, valores diferentes em momentos diferentes), e "imagens": das imagens numeradas que vieram junto, as que mostram ESTE motor: [{ "numero": 2, "mostra": "motor" }]. "motor": o motor em si aparece inteiro ou quase, nítido (aberto, o estator ou o enrolamento também servem). "selo": o selo colado do lado de fora da carcaça dele (plaqueta ou etiqueta com marca, potência, rotação, tensão e corrente) aparece nítido e legível. Fora: imagem de outro motor, só papel, ficha, pessoa, logotipo ou letreiro, escura ou borrada. [] se nenhuma mostra este motor ou se não vieram imagens.
+- "outros", em cada motor: TODO dado deste motor que foi falado ou aparece escrito e não cabe em nenhum dos campos abaixo, para nada ficar de fora (ex.: corrente a vazio, resistência das bobinas, peso do fio, comprimento da bobina, altura da cabeça de bobina, diâmetro externo do estator, diâmetro do rotor, classe de isolamento, fator de serviço, rolamentos, verniz, temperatura, defeito, aplicação): [{ "nome": "Resistência da bobina", "valor": "2,4", "unidade": "ohm" }], com o nome em português e a unidade quando houver. [] se não sobrou nada.
 - Se o trecho não trouxer dados de nenhum motor: "motores": [].
 
 Campos de cada motor:
@@ -107,6 +108,39 @@ export const textoDoGarimpo = ({ titulo, inicio = 0, fim, pedaco = 1, pedacos = 
  * Resposta da IA do garimpo: a transcrição (com os tempos) e os motores [{ motor, duvidas }]. Aceita também a resposta
  * antiga, de um motor só ("motor").
  */
+const textoDoOutro = (v, max) => {
+  const s = typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v).replace('.', ',') : '';
+  return s.replace(/\s+/g, ' ').trim().slice(0, max).trim();
+};
+/** O nome de um dado sem acento, caixa nem pontuação: "Corrente a vazio" e "corrente à vazio" são o mesmo dado. */
+export const chaveDoOutro = (nome) =>
+  String(nome ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+/**
+ * "outros": os dados do motor que a IA ouviu ou leu e não cabem num campo do cadastro (pedido do dono, 17/12: "sem
+ * deixar nenhuma informação de fora"). [{ nome, valor, unidade? }], sem repetir, no máximo 40.
+ */
+export function outrosDe(lista) {
+  if (!Array.isArray(lista)) return [];
+  const saida = [];
+  for (const o of lista) {
+    if (!o || typeof o !== 'object') continue;
+    const nome = textoDoOutro(o.nome, 60);
+    const valor = textoDoOutro(o.valor, 200);
+    const unidade = textoDoOutro(o.unidade, 20);
+    if (!nome || !valor || !chaveDoOutro(nome)) continue;
+    if (saida.some((x) => chaveDoOutro(x.nome) === chaveDoOutro(nome) && x.valor === valor)) continue;
+    saida.push({ nome, valor, ...(unidade ? { unidade } : {}) });
+    if (saida.length >= 40) break;
+  }
+  return saida;
+}
+
 export function leituraDoGarimpo(obj, { duracao } = {}) {
   const o = obj && typeof obj === 'object' ? obj : {};
   const transcricao = transcricaoDe(o.transcricao, duracao);
@@ -116,8 +150,11 @@ export function leituraDoGarimpo(obj, { duracao } = {}) {
   for (const m of brutos.slice(0, 10)) {
     if (!m || typeof m !== 'object' || m.naoEMotor === true) continue;
     const lidos = motorDaLeitura(m);
+    // "outros": o que foi dito do motor e não tem campo; vai junto com o motor até a ficha ("Outros dados")
+    const outros = outrosDe(m.outros);
     // "imagens": as imagens do vídeo que mostram este motor ou o selo dele (null = a IA não disse)
-    if (lidos.motor && Object.keys(lidos.motor).length) motores.push({ motor: lidos.motor, duvidas: lidos.duvidas ?? [], imagens: Array.isArray(m.imagens) ? imagensDe(m.imagens) : null });
+    if (lidos.motor && Object.keys(lidos.motor).length)
+      motores.push({ motor: outros.length ? { ...lidos.motor, outros } : lidos.motor, duvidas: lidos.duvidas ?? [], imagens: Array.isArray(m.imagens) ? imagensDe(m.imagens) : null });
   }
   return { transcricao, motores };
 }

@@ -5,9 +5,20 @@
 import crypto from "node:crypto";
 import { normalizarTexto } from "./seguranca.js";
 
+/** O aviso das fichas tiradas de vídeo (o vídeo fica na ficha, com o botão "Assistir ao vídeo"). */
+export const AVISO_FICHA_DO_VIDEO = "Dados tirados do vídeo deste motor. Confira no motor antes de rebobinar.";
+
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const txt = (v) => (typeof v === "string" && v.trim() ? v : undefined);
 const lista = (v) => (Array.isArray(v) && v.length ? v : undefined);
+/** "Outros dados" da ficha curta ([{ n, v, u }]) no formato do banco ([{ nome, valor, unidade }]). */
+const extrasDe = (v) => {
+  const l = (Array.isArray(v) ? v : [])
+    .filter((x) => x && txt(x.n) && txt(String(x.v ?? "")))
+    .slice(0, 40)
+    .map((x) => ({ nome: x.n.trim().slice(0, 60), valor: String(x.v).trim().slice(0, 200), ...(txt(x.u) ? { unidade: x.u.trim().slice(0, 20) } : {}) }));
+  return l.length ? l : undefined;
+};
 
 /** Chave estável: hash do registro; repetições idênticas ganham sufixo -1, -2… (ordem do arquivo). */
 export function gerarChaves(registros) {
@@ -57,6 +68,7 @@ export function registroParaDoc(r, chave, seedVersao) {
     relacionados: lista(r.ds),
     hashOrigem: txt(r.th),
     enrolamentos: Array.isArray(r.e) ? r.e : [],
+    extras: extrasDe(r.ex),
   };
   doc.busca = textoDeBuscaAcervo(doc);
   for (const k of Object.keys(doc)) if (doc[k] === undefined) delete doc[k];
@@ -102,12 +114,17 @@ export function docParaItemAcervo(d) {
     cabos: d.cabos ?? null,
     confiabilidade: d.confiabilidade ?? null,
     estimados: d.estimados ?? [],
-    avisos: d.avisos ?? [],
-    arquivoOrigem: d.arquivoOrigem ?? null,
-    pagina: d.pagina ?? null,
+    // As primeiras fichas do garimpo citavam o canal no aviso ("Tirado do vídeo ... do canal X no YouTube"): sai neutro
+    avisos: d.origem === "youtube" ? (d.avisos ?? []).map((a) => (/^Tirado do vídeo /.test(a) ? AVISO_FICHA_DO_VIDEO : a)) : (d.avisos ?? []),
+    // A ficha do garimpo é do acervo de fábrica como as outras (pedido do dono, 17/12/2026: "não vai mencionar que é
+    // de garimpo"): a origem ("YouTube · <canal>") fica só no banco.
+    arquivoOrigem: d.origem === "youtube" ? null : (d.arquivoOrigem ?? null),
+    pagina: d.origem === "youtube" ? null : (d.pagina ?? null),
     enrolamentos: d.enrolamentos ?? [],
-    /** Link do vídeo de onde a ficha saiu (garimpo do YouTube). null = ficha do arquivo do acervo. */
+    /** Link do vídeo do motor no YouTube ("Assistir ao vídeo"). null = sem vídeo. */
     video: d.video ?? null,
+    // "Outros dados": o que foi dito do motor e não tem campo na ficha (só vai quando tem, para o pacote não crescer)
+    ...(d.extras?.length ? { extras: d.extras.map((x) => ({ nome: x.nome, valor: x.valor, ...(x.unidade ? { unidade: x.unidade } : {}) })) } : {}),
     /** Id da foto: o app abre /api/v2/midia/acervo/<foto>.jpg (ou -mini.jpg). null = sem foto própria. */
     foto: d.foto ?? null,
     // Ficha do garimpo: as imagens do vídeo que mostram o motor e o selo ([{ id, tipo }]); só quando há

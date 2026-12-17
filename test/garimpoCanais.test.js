@@ -14,6 +14,7 @@ import mongoose from 'mongoose';
 import { buildApp } from '../src/app.js';
 import AcervoFoto from '../src/models/AcervoFoto.js';
 import AcervoMotor from '../src/models/AcervoMotor.js';
+import AjusteGarimpo from '../src/models/AjusteGarimpo.js';
 import BuscaGarimpo from '../src/models/BuscaGarimpo.js';
 import CanalGarimpo from '../src/models/CanalGarimpo.js';
 import Motor from '../src/models/Motor.js';
@@ -22,7 +23,10 @@ import VideoGarimpo from '../src/models/VideoGarimpo.js';
 import { definirFonteCertificados } from '../src/services/firebaseAuth.service.js';
 import { definirChamadaGemini } from '../src/services/leituraVideo.service.js';
 import {
+  adicionarMotoresAgora,
+  carregarAjustes,
   definirApiYoutube,
+  esperarLote,
   estadoDoGarimpo,
   fotosQueFaltam,
   lerProximoVideo,
@@ -32,6 +36,7 @@ import {
   zerarEstadoDoGarimpo,
 } from '../src/services/garimpoYoutube.service.js';
 import { versaoAtual } from '../src/controllers/v2/acervo.js';
+import { docParaItemAcervo, registroParaDoc } from '../src/utils/acervoNormalizacao.js';
 import { canalDaApi, canalDoLink, chaveDoVideo, fichaDoVideo, juntarMotores, motivoDeFora, notaDoVideo, pedacosDoVideo, trechoDoPedaco } from '../src/utils/garimpoYoutube.js';
 import { criarEmissor } from './_suporte/firebase.js';
 
@@ -147,6 +152,9 @@ before(async () => {
   await mongoose.connect(process.env.MONGODB_URI);
   await mongoose.connection.dropDatabase();
   await mongoose.syncIndexes();
+  // Os testes antigos passam pela busca geral; o "só os canais da lista" tem o teste dele (mais abaixo)
+  await AjusteGarimpo.create({ _id: 'garimpo', soCanais: false });
+  await carregarAjustes();
   definirFonteCertificados(emissor.fonte);
   definirApiYoutube(youtubeFalso);
   definirChamadaGemini(async (p) => {
@@ -403,13 +411,53 @@ test('todos os preferidos vistos e a fila vazia: o garimpo volta a procurar sozi
   );
 });
 
+test('só os canais da lista (ajuste do painel, padrão): sem busca geral, sem ler o que ela achou, e os vídeos por dia valem', async () => {
+  const semToken = await api('PUT', '/api/v2/admin/garimpo/ajustes', { corpo: { soCanais: true } });
+  assert.equal(semToken.status, 401);
+  assert.equal((await api('PUT', '/api/v2/admin/garimpo/ajustes', { token: fb('ana'), corpo: { soCanais: true } })).status, 403);
+  for (const corpo of [{ videosPorDia: 101 }, { videosPorDia: -1 }, { videosPorDia: 2.5 }, { videosPorDia: '10' }, { soCanais: 'sim' }, {}]) {
+    const r = await api('PUT', '/api/v2/admin/garimpo/ajustes', { token: fb('adm'), corpo });
+    assert.equal(r.status, 400, JSON.stringify(corpo));
+  }
+  const r = await api('PUT', '/api/v2/admin/garimpo/ajustes', { token: fb('adm'), corpo: { soCanais: true, videosPorDia: 12 } });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.data.ajustes.soCanais, true);
+  assert.equal(r.json.data.ajustes.videosPorDia, 12);
+  assert.equal(r.json.data.hoje.limiteVideos, 12);
+  assert.equal((await AjusteGarimpo.findById('garimpo').lean()).atualizadoPor, 'adm');
+  // Um vídeo de fora dos canais na fila (achado pela busca geral antes): a IA não assiste, nem procura mais
+  await VideoGarimpo.create({ videoId: 'fora0000001', titulo: 'Rebobinagem motor 2 cv espiras passo fio', canalId: 'UCforaDaLista0000000000', situacao: 'achado', nota: 9, duracaoSeg: 300 });
+  pedidosYoutube = [];
+  lidosPelaIA = [];
+  const feito = await passoDoGarimpo();
+  assert.match(feito, /^nada a fazer agora: os canais da lista não têm vídeo novo/);
+  assert.equal(
+    pedidosYoutube.some((p) => p.caminho === 'search'),
+    false,
+  );
+  assert.equal(await lerProximoVideo(), null);
+  assert.deepEqual(lidosPelaIA, []);
+  assert.equal((await VideoGarimpo.findOne({ videoId: 'fora0000001' }).lean()).situacao, 'achado');
+  const estado = (await api('GET', '/api/v2/admin/garimpo', { token: fb('adm') })).json.data;
+  assert.equal(estado.filaParaIA, 0, 'a fila da IA conta só os vídeos dos canais');
+  // Vídeos por dia 0: nem o vídeo do canal é assistido
+  await VideoGarimpo.create({ videoId: 'ze000000099', titulo: 'Motor 1 cv', canalId: ZE, situacao: 'achado', nota: 1, duracaoSeg: 300, preferido: true, prioridade: 1000 });
+  await api('PUT', '/api/v2/admin/garimpo/ajustes', { token: fb('adm'), corpo: { videosPorDia: 0 } });
+  assert.match(await passoDoGarimpo(), /^nada a fazer agora \(limite do dia\)/);
+  assert.deepEqual(lidosPelaIA, []);
+  // Volta como os outros testes esperam
+  await VideoGarimpo.deleteMany({ videoId: { $in: ['fora0000001', 'ze000000099'] } });
+  await AjusteGarimpo.updateOne({ _id: 'garimpo' }, { $set: { soCanais: false }, $unset: { videosPorDia: 1 } });
+  await carregarAjustes();
+});
+
 test('canal todo visto é conferido de novo depois de um dia (vídeo novo entra na frente)', async () => {
   VIDEOS.ze000000005 = v('Rebobinagem motor 3 cv dados espiras passo fio', ZE);
   LEITURAS.ze000000005 = COM_DADOS;
   ENVIOS[`UU${ZE.slice(2)}`][''] = { ids: ['ze000000005', 'ze000000001'], proxima: 'pag2' };
   const amanha = Date.now() + 25 * 3600_000;
   const feito = await passoDoGarimpo(amanha);
-  assert.match(feito, /canal preferido "Oficina do Zé": 1 servem/);
+  assert.match(feito, /^conferiu os vídeos novos do canal preferido "Oficina do Zé": 1 novo\(s\), 1 servem/);
   // Canal todo visto: só a 1ª página, sem continuar
   assert.equal(pedidosYoutube.find((p) => p.caminho === 'playlistItems').pageToken, undefined);
   const ze = await CanalGarimpo.findOne({ canalId: ZE }).lean();
@@ -418,9 +466,15 @@ test('canal todo visto é conferido de novo depois de um dia (vídeo novo entra 
   const novo = await VideoGarimpo.findOne({ videoId: 'ze000000005' }).lean();
   assert.equal(novo.situacao, 'achado');
   assert.equal(novo.preferido, true);
+  assert.equal(novo.novo, true, 'vídeo novo: a IA assiste antes dos outros');
+  const zeDepois = await CanalGarimpo.findOne({ canalId: ZE }).lean();
+  assert.equal(zeDepois.novosAchados, 1);
+  assert.equal(new Date(zeDepois.novosEm).getTime(), amanha);
 });
 
 test('mudar a ordem: o canal que sobe tem os vídeos lidos antes', async () => {
+  // O vídeo novo do teste anterior vem na frente de todos; aqui vale só a ordem dos canais
+  await VideoGarimpo.updateMany({}, { $unset: { novo: 1 } });
   VIDEOS.ana00000002 = v('Rebobinagem motor 1 cv monofásico espiras fio', ANA);
   await VideoGarimpo.create({ videoId: 'ana00000002', titulo: VIDEOS.ana00000002.titulo, canalId: ANA, situacao: 'achado', nota: 1, duracaoSeg: 480, preferido: true, prioridade: 999 });
   const ana = await CanalGarimpo.findOne({ canalId: ANA }).lean();
@@ -505,7 +559,7 @@ test('o que tinha ficado de fora só pelo título volta para a fila quando o can
 
 test('vídeo que já virou motor do app (conta de admin) não gasta a IA: fica repetido', async () => {
   const doApp = await Motor.create({ uid: 'adm', marca: 'WEG', potencia: '3 cv', videoUrl: 'https://youtu.be/ana00000020' });
-  await VideoGarimpo.create({ videoId: 'ana00000020', titulo: 'WEG 3CV', canalId: ANA, situacao: 'achado', preferido: true, prioridade: 2000, duracaoSeg: 300 });
+  await VideoGarimpo.create({ videoId: 'ana00000020', titulo: 'WEG 3CV', canalId: ANA, situacao: 'achado', preferido: true, novo: true, prioridade: 2000, duracaoSeg: 300 });
   LEITURAS.ana00000020 = COM_DADOS;
   await lerProximoVideo();
   const v = await VideoGarimpo.findOne({ videoId: 'ana00000020' }).lean();
@@ -518,7 +572,7 @@ test('vídeo que já virou motor do app (conta de admin) não gasta a IA: fica r
 test('motor lido igual a um motor do app (mesma potência, polos, ranhuras e espiras) fica repetido', async () => {
   const voges = await Motor.create({ uid: 'adm', marca: 'Voges', potencia: '5 cv', rotacao: '1730', canal: '48', fase: 'Trifásico', espiras: '22' });
   LEITURAS.ana00000021 = { motor: { marca: 'Voges', potencia: '5 cv', fase: 'trifasico', rotacao: '1740', canal: 48, passe: '1:10 1:12', espiras: '22', bitolaFio: '2x18' } };
-  await VideoGarimpo.create({ videoId: 'ana00000021', titulo: 'VOGES 5CV', canalId: ANA, situacao: 'achado', preferido: true, prioridade: 2000, duracaoSeg: 300 });
+  await VideoGarimpo.create({ videoId: 'ana00000021', titulo: 'VOGES 5CV', canalId: ANA, situacao: 'achado', preferido: true, novo: true, prioridade: 2000, duracaoSeg: 300 });
   await lerProximoVideo();
   const v = await VideoGarimpo.findOne({ videoId: 'ana00000021' }).lean();
   assert.equal(v.situacao, 'repetido');
@@ -758,4 +812,250 @@ test('fichas do garimpo que entraram sem fotos: a IA olha as imagens do vídeo e
   pedidosIA = [];
   assert.equal(await fotosQueFaltam(), 0);
   assert.equal(pedidosIA.length, 0);
+});
+
+/* ---------- vídeos novos e vídeos assistidos (pedido do dono, 17/12) ---------- */
+
+test('vídeo novo de canal ainda sendo visto: conferido toda noite antes da fila, assistido primeiro e contado no painel', async () => {
+  const BIA = 'UCbiabiabiabiabiabiabiab';
+  CANAIS[BIA] = { titulo: 'Bia Motores', handle: '@biamotores', videos: 300 };
+  ENVIOS[`UU${BIA.slice(2)}`] = { '': { ids: ['bia00000002', 'bia00000001'], proxima: 'p2' }, p2: { ids: ['bia00000003'] } };
+  VIDEOS.bia00000002 = v('Rebobinagem motor 3 cv trifásico espiras passo fio', BIA);
+  LEITURAS.bia00000002 = { motor: { marca: 'Kohlbach', potencia: '3 cv', fase: 'trifasico', canal: 36, passe: '1:7 1:9', espiras: '28', bitolaFio: '2x19' } };
+  const agora = Date.now() + 3 * 24 * 3600_000;
+  // Os outros canais acabaram de ser conferidos; só o vídeo deste teste é novo
+  await CanalGarimpo.updateMany({}, { $set: { novosEm: new Date(agora) } });
+  await VideoGarimpo.updateMany({}, { $unset: { novo: 1 } });
+  await CanalGarimpo.create({
+    canalId: BIA,
+    titulo: 'Bia Motores',
+    listaDeEnvios: `UU${BIA.slice(2)}`,
+    ordem: 99,
+    vistos: 50,
+    proximaPagina: 'p2',
+    ultimaVez: new Date(agora - 7 * 3600_000),
+    novosEm: new Date(agora - 7 * 3600_000),
+  });
+  // Um vídeo antigo do canal na fila, com prioridade maior: sem o "novo", a IA assistiria ele antes
+  await VideoGarimpo.create({ videoId: 'bia00000001', titulo: 'Motor 1 cv espiras', canalId: BIA, situacao: 'achado', preferido: true, prioridade: 2000, nota: 9, duracaoSeg: 300 });
+  pedidosYoutube = [];
+  const feito = await passoDoGarimpo(agora);
+  assert.match(feito, /^conferiu os vídeos novos do canal preferido "Bia Motores": 1 novo\(s\), 1 servem/);
+  assert.equal(pedidosYoutube.find((p) => p.caminho === 'playlistItems').pageToken, undefined, 'a 1ª página, onde entram os vídeos novos');
+  assert.deepEqual(lidosPelaIA, [], 'conferir os vídeos novos vem antes de assistir a fila');
+  let bia = await CanalGarimpo.findOne({ canalId: BIA }).lean();
+  assert.equal(bia.proximaPagina, 'p2', 'a lista dos antigos continua de onde parou');
+  assert.equal(bia.vistos, 50);
+  assert.equal(bia.vistoTudo, false);
+  assert.equal(bia.novosAchados, 1);
+  assert.equal(new Date(bia.novosEm).getTime(), agora);
+  assert.equal(new Date(bia.ultimoNovoEm).getTime(), agora);
+  assert.equal((await VideoGarimpo.findOne({ videoId: 'bia00000002' }).lean()).novo, true);
+  // O próximo passo assiste o vídeo novo, antes do antigo de prioridade maior; não confere de novo antes de 6 h
+  pedidosYoutube = [];
+  await passoDoGarimpo(agora + 60_000);
+  assert.deepEqual(lidosPelaIA, ['bia00000002']);
+  assert.equal(
+    pedidosYoutube.some((p) => p.caminho === 'playlistItems'),
+    false,
+  );
+  // O painel mostra quantos vídeos de cada canal a IA já assistiu
+  const r = await api('GET', '/api/v2/admin/garimpo/canais', { token: fb('adm') });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  bia = r.json.data.find((c) => c.canalId === BIA);
+  assert.equal(bia.assistidos, 1);
+  assert.equal(bia.videos.achado, 1, 'o antigo continua na fila');
+  const ana = r.json.data.find((c) => c.canalId === ANA);
+  assert.equal(ana.assistidos, await VideoGarimpo.countDocuments({ canalId: ANA, lidoDia: { $exists: true }, youtubeId: { $exists: false }, situacao: { $nin: ['achado', 'lendo', 'erro'] } }));
+  assert.ok(ana.assistidos >= 1);
+  // Depois de 6 h confere de novo (a noite seguinte)
+  pedidosYoutube = [];
+  assert.match(await passoDoGarimpo(agora + 7 * 3600_000), /^conferiu os vídeos novos do canal preferido "Ana Bobinadora"/);
+});
+
+test('botão "Adicionar motores": a IA assiste agora até pôr no acervo o número de "Vídeos por dia" e para', async () => {
+  const motorDoLote = (n) => ({ motor: { marca: 'Lote', potencia: `${n} cv`, fase: 'trifasico', canal: 60, passe: `1:${10 + n} 1:${12 + n}`, espiras: String(90 + n), bitolaFio: '2x21' } });
+  for (const n of [1, 2, 3]) {
+    VIDEOS[`lote000000${n}`] = v(`Rebobinagem motor ${n} cv espiras passo fio`, ANA);
+    LEITURAS[`lote000000${n}`] = motorDoLote(n);
+  }
+  await VideoGarimpo.create(
+    [1, 2, 3].map((n) => ({
+      videoId: `lote000000${n}`,
+      titulo: VIDEOS[`lote000000${n}`].titulo,
+      canalId: ANA,
+      situacao: 'achado',
+      preferido: true,
+      novo: true,
+      prioridade: 5000 - n,
+      nota: 9,
+      duracaoSeg: 300,
+    })),
+  );
+  // Só admin; "Vídeos por dia" 0 não deixa começar
+  assert.equal((await api('POST', '/api/v2/admin/garimpo/adicionar-motores', { token: fb('ana') })).status, 403);
+  await api('PUT', '/api/v2/admin/garimpo/ajustes', { token: fb('adm'), corpo: { videosPorDia: 0 } });
+  const zero = await api('POST', '/api/v2/admin/garimpo/adicionar-motores', { token: fb('adm') });
+  assert.equal(zero.status, 400);
+  assert.equal(zero.json.codigo, 'QUANTOS_INVALIDO');
+  await api('PUT', '/api/v2/admin/garimpo/ajustes', { token: fb('adm'), corpo: { videosPorDia: 2 } });
+  const antes = await AcervoMotor.countDocuments({ origem: 'youtube' });
+  lidosPelaIA = [];
+  const r = await api('POST', '/api/v2/admin/garimpo/adicionar-motores', { token: fb('adm') });
+  assert.equal(r.status, 202, JSON.stringify(r.json));
+  assert.match(r.json.message, /pôr 2 motor\(es\) no acervo/);
+  assert.equal(r.json.data.lote.pedidos, 2);
+  // Enquanto roda: não começa outro, e o passo da madrugada espera
+  await assert.rejects(adicionarMotoresAgora('adm'), (e) => e.codigo === 'JA_RODANDO');
+  if ((await api('GET', '/api/v2/admin/garimpo', { token: fb('adm') })).json.data.lote.rodando) assert.match(await passoDoGarimpo(), /Adicionar motores/);
+  await esperarLote();
+  const e = (await api('GET', '/api/v2/admin/garimpo', { token: fb('adm') })).json.data;
+  assert.equal(e.lote.rodando, false);
+  assert.equal(e.lote.adicionados, 2);
+  assert.equal(e.lote.assistidos, 2);
+  assert.equal(e.lote.motivo, null, 'parou porque pôs os 2');
+  assert.deepEqual(lidosPelaIA, ['lote0000001', 'lote0000002']);
+  assert.equal(await AcervoMotor.countDocuments({ origem: 'youtube' }), antes + 2);
+  assert.equal((await VideoGarimpo.findOne({ videoId: 'lote0000003' }).lean()).situacao, 'achado', 'o 3º fica para depois');
+  assert.match(e.ultimoResultado, /^Adicionar motores: 2 de 2 no acervo, 2 vídeo\(s\) assistido\(s\)$/);
+  // Fila sem mais vídeos que dão motor: para sozinho e diz por quê
+  await VideoGarimpo.updateMany({ situacao: 'achado' }, { $set: { situacao: 'fora', motivo: 'teste' } });
+  await api('PUT', '/api/v2/admin/garimpo/ajustes', { token: fb('adm'), corpo: { videosPorDia: 5 } });
+  await adicionarMotoresAgora('adm');
+  await esperarLote();
+  const fim = (await api('GET', '/api/v2/admin/garimpo', { token: fb('adm') })).json.data.lote;
+  assert.equal(fim.adicionados, 0);
+  assert.match(fim.motivo, /os canais da lista não têm mais vídeo para assistir|páginas dos canais/);
+  await AjusteGarimpo.updateOne({ _id: 'garimpo' }, { $set: { soCanais: false }, $unset: { videosPorDia: 1 } });
+  await carregarAjustes();
+});
+
+/* ---------- nada do que foi dito fica de fora (pedido do dono, 17/12) ---------- */
+
+test('o que foi dito e não tem campo vai para "Outros dados"; o que tem campo vai para o campo', () => {
+  const motor = {
+    marca: 'Arno',
+    potencia: '1/2 cv',
+    fase: 'Monofásico',
+    rotacao: '1730/3500 rpm',
+    ip: 'IP21',
+    observacoes: 'motor de bomba de piscina',
+    canal: '24',
+    espiras: '60',
+    bitolaFio: '22',
+    passe: '1:3 1:5',
+    bobinagem: { fases: 1, ranhuras: 24, polos: 4, tipoEnrolamento: 'conc', ligacao: 'partida=cp;rede=fn;saida=4' },
+    outros: [
+      { nome: 'Corrente a vazio', valor: '2,4', unidade: 'A' },
+      { nome: 'Resistência da bobina', valor: '3,1', unidade: 'ohm' },
+      { nome: 'Peso do fio', valor: '1,2', unidade: 'kg' },
+    ],
+  };
+  const { ficha } = fichaDoVideo({ motor, video: { canal: 'Oficina do Zé', titulo: 'Arno 1/2 cv' } });
+  assert.equal(ficha.io, 2.4, 'a corrente a vazio tem campo na ficha');
+  assert.deepEqual(ficha.av, ['Dados tirados do vídeo deste motor. Confira no motor antes de rebobinar.'], 'o aviso não cita o canal');
+  const ex = Object.fromEntries(ficha.ex.map((x) => [x.n, x.u ? `${x.v} ${x.u}` : x.v]));
+  assert.deepEqual(ex, {
+    'Grau de proteção': 'IP21',
+    'Rotação (como foi dito)': '1730/3500 rpm',
+    'Tipo de enrolamento': 'concêntrico',
+    Partida: 'capacitor de partida',
+    Rede: 'fase e neutro',
+    'Cabos de saída': '4',
+    Observações: 'motor de bomba de piscina',
+    'Resistência da bobina': '3,1 ohm',
+    'Peso do fio': '1,2 kg',
+  });
+  // A ficha guardada e a do app levam os "Outros dados"
+  const doc = registroParaDoc(ficha, 'a_teste', undefined);
+  assert.deepEqual(doc.extras.at(-1), { nome: 'Peso do fio', valor: '1,2', unidade: 'kg' });
+  assert.equal(doc.correnteVazio, 2.4);
+  assert.equal(docParaItemAcervo({ ...doc, origem: 'youtube' }).extras.length, 9);
+  assert.equal('extras' in docParaItemAcervo({ chave: 'a_sem', enrolamentos: [] }), false, 'ficha sem outros dados não leva a lista no pacote');
+  // Os outros dados dos dois pedaços de um vídeo longo somam
+  const juntos = juntarMotores([
+    { motor: { ...motor, outros: [{ nome: 'Peso do fio', valor: '1,2', unidade: 'kg' }] } },
+    {
+      motor: {
+        ...motor,
+        outros: [
+          { nome: 'peso do fio', valor: '1,2', unidade: 'kg' },
+          { nome: 'Verniz', valor: 'classe F' },
+        ],
+      },
+    },
+  ]);
+  assert.equal(juntos.length, 1);
+  assert.deepEqual(juntos[0].motor.outros, [
+    { nome: 'Peso do fio', valor: '1,2', unidade: 'kg' },
+    { nome: 'Verniz', valor: 'classe F' },
+  ]);
+  assert.equal(juntos[0].duvidas.includes('outros'), false);
+});
+
+test('a IA assiste e a ficha guarda os outros dados; a tela "Dados sem campo" junta pelo nome e diz como criar o campo', async () => {
+  VIDEOS.extra000001 = v('Rebobinagem motor Eberle 3 cv espiras passo fio', ANA);
+  LEITURAS.extra000001 = {
+    motores: [
+      {
+        marca: 'Eberle',
+        potencia: '3 cv',
+        fase: 'trifasico',
+        canal: 36,
+        passe: '1:7 1:9 1:11',
+        espiras: '33',
+        bitolaFio: '2x20',
+        outros: [
+          { nome: 'Resistência da bobina', valor: 2.4, unidade: 'ohm' },
+          { nome: 'Altura da cabeça de bobina', valor: 'uns 3 dedos' },
+        ],
+      },
+    ],
+  };
+  await VideoGarimpo.create({ videoId: 'extra000001', titulo: VIDEOS.extra000001.titulo, canalId: ANA, situacao: 'achado', preferido: true, novo: true, prioridade: 9000, duracaoSeg: 300 });
+  const lido = await lerProximoVideo();
+  assert.equal(lido.videoId, 'extra000001');
+  assert.equal(lido.situacao, 'aprovado');
+  const ficha = await AcervoMotor.findOne({ chave: lido.acervoChave }).lean();
+  assert.deepEqual(ficha.extras, [
+    { nome: 'Resistência da bobina', valor: '2,4', unidade: 'ohm' },
+    { nome: 'Altura da cabeça de bobina', valor: 'uns 3 dedos' },
+  ]);
+  // Outra ficha com o mesmo dado escrito de outro jeito e uma rotação de duas velocidades
+  await AcervoMotor.create({
+    chave: 'a_extra00000002',
+    marca: 'WEG',
+    tipo: 't',
+    fase: 3,
+    polos: 4,
+    potenciaCv: 2,
+    origem: 'youtube',
+    extras: [
+      { nome: 'resistencia da bobina', valor: '1,8', unidade: 'ohm' },
+      { nome: 'Rotação (como foi dito)', valor: '1730/3500 rpm' },
+    ],
+  });
+  assert.equal((await api('GET', '/api/v2/admin/painel/dados-sem-campo', { token: fb('ana') })).status, 403);
+  const r = await api('GET', '/api/v2/admin/painel/dados-sem-campo', { token: fb('adm') });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const itens = r.json.data.itens;
+  const resistencia = itens.find((x) => x.chave === 'resistencia da bobina');
+  assert.equal(itens[0], resistencia, 'o mais frequente primeiro');
+  assert.equal(resistencia.vezes, 2);
+  assert.equal(resistencia.totalFichas, 2);
+  assert.deepEqual(resistencia.exemplos, ['2,4', '1,8']);
+  assert.deepEqual(resistencia.sugestao, { campo: 'resistenciaBobina', tipo: 'Number', unidade: 'ohm' });
+  assert.equal(resistencia.jaTemCampo, false);
+  assert.equal(resistencia.passos.length, 7);
+  assert.match(resistencia.passos[0].oQue, /resistenciaBobina: Number, \/\/ Resistência da bobina \(ohm\)/);
+  const altura = itens.find((x) => x.chave === 'altura da cabeca de bobina');
+  assert.deepEqual(altura.sugestao, { campo: 'alturaCabecaBobina', tipo: 'String', unidade: null });
+  const rotacao = itens.find((x) => x.chave === 'rotacao como foi dito');
+  assert.equal(rotacao.jaTemCampo, true);
+  assert.equal(rotacao.sugestao.campo, 'rpm');
+  assert.match(rotacao.motivo, /guarda uma rotação só/);
+  assert.equal(rotacao.passos.length, 2);
+  // A ficha do app e do painel mostram os outros dados
+  const doPainel = await api('GET', `/api/v2/admin/painel/acervo/${lido.acervoChave}`, { token: fb('adm') });
+  assert.equal(doPainel.json.data.ficha?.extras?.length ?? doPainel.json.data.extras?.length, 2);
 });

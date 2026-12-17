@@ -6,7 +6,7 @@
  */
 import type { EnrolamentoAcervo, FioAcervo } from '@/rebobinagem';
 import { lerNumero } from '@/lib/util';
-import type { ItemAcervo } from './acervo';
+import { idDoVideoYoutube, type ItemAcervo } from './acervo';
 
 export const CAMPOS_TEXTO = { marca: 60, aplicacao: 120, tensao: 40, carcaca: 40, capacitor: 60 } as const;
 export const CAMPOS_NUMERO = {
@@ -38,7 +38,7 @@ export const MAX_ENROLAMENTOS = 4;
 
 export type FormEnrolamento = { n: string; fios: string; passos: string; espiras: string; camada: string; ligacao: string; original: EnrolamentoAcervo | null };
 export type FaseForm = '1' | '3' | 'sem';
-export type FormFicha = Record<CampoTexto | CampoNumero, string> & { fase: FaseForm; cabos: string; enrolamentos: FormEnrolamento[] };
+export type FormFicha = Record<CampoTexto | CampoNumero, string> & { fase: FaseForm; cabos: string; enrolamentos: FormEnrolamento[]; video: string };
 
 /* ---------- ficha → texto ---------- */
 
@@ -73,7 +73,7 @@ export function formDoEnrolamento(e: EnrolamentoAcervo | null): FormEnrolamento 
 }
 
 export function formDeFicha(i: ItemAcervo): FormFicha {
-  const f = { fase: i.fase === 1 ? '1' : i.fase === 3 ? '3' : 'sem', cabos: textoDosCabos(i.cabos), enrolamentos: (i.enrolamentos ?? []).map(formDoEnrolamento) } as FormFicha;
+  const f = { fase: i.fase === 1 ? '1' : i.fase === 3 ? '3' : 'sem', cabos: textoDosCabos(i.cabos), enrolamentos: (i.enrolamentos ?? []).map(formDoEnrolamento), video: i.video ?? '' } as FormFicha;
   for (const c of Object.keys(CAMPOS_TEXTO) as CampoTexto[]) f[c] = i[c] ?? '';
   for (const c of Object.keys(CAMPOS_NUMERO) as CampoNumero[]) f[c] = numeroTexto(i[c]);
   return f;
@@ -260,6 +260,18 @@ export function lerFormFicha(i: ItemAcervo, f: FormFicha): LeituraForm {
       previa.cabos = r.cabos ?? null;
     }
   }
+  // Link do vídeo do motor no YouTube ("Assistir ao vídeo" no app); vazio tira o vídeo da ficha
+  const video = f.video.trim();
+  if (video !== (i.video ?? '').trim()) {
+    if (!video) {
+      corpo.video = null;
+      previa.video = null;
+    } else if (!idDoVideoYoutube(video)) erros.video = 'Cole o link do vídeo do YouTube, por exemplo https://youtu.be/...';
+    else {
+      corpo.video = video;
+      previa.video = video;
+    }
+  }
   const lidos = f.enrolamentos.map(enrolamentoDoForm);
   lidos.forEach((l, k) => {
     for (const [campo, msg] of Object.entries(l.erros)) erros[`enrolamento-${k}-${campo}`] = msg;
@@ -294,4 +306,5 @@ export const ROTULOS: Record<string, string> = {
   fase: 'Fase',
   cabos: 'Cabos',
   enrolamentos: 'Enrolamentos',
+  video: 'Vídeo no YouTube',
 };
