@@ -17,7 +17,8 @@
  * - Os textos de legenda dos capacitores/chave são `rotulos` com tipo `capacitor`/`chave`.
  */
 import { ConjuntoCapacitores, conjuntoCapacitores } from '../capacitor';
-import { ligacaoGrupos, etiquetaPonta } from '../ligacao';
+import { espirasDeSombra } from '../geometria/sombra';
+import { ligacaoGrupos, etiquetaPonta, polosSalientes, RECUO_SALIENTE, semAuxiliar } from '../ligacao';
 import { Bobina, EnrolamentoDesenho } from '../tipos';
 import { DOIS_PI } from '../util';
 import { ConstrutorModelo, polar } from './construtor';
@@ -38,7 +39,7 @@ export interface FerroEntrada {
 /** Parte do enrolamento resolvido que o 3D usa. */
 export type EntradaEnrolamento3D = Pick<
   EnrolamentoDesenho,
-  'mono' | 'tipo' | 'Z' | 'polos' | 'bobinas' | 'grupos' | 'ramos' | 'ligacao' | 'bivolt' | 'pontas' | 'p9d' | 'partida' | 'tensao' | 'capacitor' | 'maquina'
+  'mono' | 'tipo' | 'Z' | 'polos' | 'bobinas' | 'grupos' | 'ramos' | 'ligacao' | 'bivolt' | 'pontas' | 'p9d' | 'partida' | 'tensao' | 'capacitor' | 'maquina' | 'especial'
 >;
 
 /** Informação de um grupo: bobinas em ordem de cabeça, ranhura de entrada (eA) e de saída (sB). */
@@ -133,7 +134,7 @@ export function construirEnrolamento3D(R: EntradaEnrolamento3D, ferro: FerroEntr
   const nph = R.mono ? 2 : 3;
   const zLead = zt + nph * dz + D * 0.2;
   const CAPS: ConjuntoCapacitores | null = conjuntoCapacitores(R);
-  const ehChave = !!R.mono && R.maquina !== 'ger' && /^(cp|fd|c2)$/.test(R.partida || '');
+  const ehChave = !!R.mono && !semAuxiliar(R) && R.maquina !== 'ger' && /^(cp|fd|c2)$/.test(R.partida || '');
   const capR = (CAPS && CAPS.latas.length) || ehChave ? Ro + D * 0.21 : 0;
   const bound = Math.hypot(Math.max(Ro * 1.02, capR), zLead * 0.86);
   const zc = (zLead - hl) * 0.3;
@@ -154,9 +155,11 @@ export function construirEnrolamento3D(R: EntradaEnrolamento3D, ferro: FerroEntr
     camada: 4, fase: ph, grupo: gi, grupoB: gj, trecho: 4, largura: larguraMundo * 0.55, larguraMin: 1.3, larguraMax: 3.025, larguraZoom: true,
   });
 
+  // Polos salientes: cada lado encosta no próprio polo (o vão leva os lados de duas bobinas).
+  const recuo = polosSalientes(R) ? RECUO_SALIENTE * pp : 0;
   R.bobinas.forEach((c, bi) => {
-    const ta = th(c.a);
-    const tb = ta - c.passo * pp;
+    const ta = th(c.a) - recuo;
+    const tb = th(c.a) - c.passo * pp + recuo;
     const ra = rSide(c, 0);
     const rb = rSide(c, 1);
     const e = eOf(c.passo) * (R.mono && c.fase ? 1.08 : 1);
@@ -176,13 +179,27 @@ export function construirEnrolamento3D(R: EntradaEnrolamento3D, ferro: FerroEntr
     });
   });
 
+  // polo sombreado: o anel de cobre em curto de cada polo, na boca das ranhuras
+  espirasDeSombra(R).forEach((e) => {
+    const r = Ri + sh * 0.3;
+    const [t1, t2] = [e.ini, e.fim].map((i) => Math.PI / 2 - (i + 0.5) * pp);
+    const zf = hl + D * 0.03;
+    const n = Math.max(4, Math.ceil(Math.abs(t2 - t1) / (Math.PI / 30)));
+    const ponta = (sg: number): Array<[number, number, number]> => Array.from({ length: n + 1 }, (_, k) => polar(r, t1 + ((t2 - t1) * k) / n, sg * zf));
+    const opt = (camada: number): Parameters<ConstrutorModelo['linha']>[3] => ({ ...optCobre(1, e.grupo, -1, camada), largura: larguraMundo * 1.5 });
+    [t1, t2].forEach((t) => B.linha(estilo(1), 'lado-ranhura', [polar(r, t, -zf), polar(r, t, zf)], opt(0)));
+    B.linha(estilo(1), 'cabeca-frente', ponta(1), opt(4));
+    B.linha(estilo(1), 'cabeca-tras', ponta(-1), opt(0));
+  });
+
   // pontes entre grupos e cabos de saída, no lado da frente
   const info = informacaoDosGrupos(R);
   const rj = Ri + sh * 0.5;
-  const endT = (g: InfoGrupo, isE: boolean): number => (isE ? th(g.eA) + pp * 0.3 : th(g.sB) - pp * 0.3);
+  const folga = recuo ? -recuo : pp * 0.3;
+  const endT = (g: InfoGrupo, isE: boolean): number => (isE ? th(g.eA) + folga : th(g.sB) - folga);
   const base = (g: InfoGrupo, isE: boolean): [number, number, number] => {
     const c = R.bobinas[isE ? g.ordem[0] : g.ordem[g.ordem.length - 1]];
-    return polar(rSide(c, isE ? 0 : 1), isE ? th(g.eA) : th(g.sB), hl);
+    return polar(rSide(c, isE ? 0 : 1), isE ? th(g.eA) - recuo : th(g.sB) + recuo, hl);
   };
   const leads: Array<{ p: [number, number, number]; n: string | number; ph: number; gi: number }> = [];
   ligacaoGrupos(R).forEach((brs, ph) =>

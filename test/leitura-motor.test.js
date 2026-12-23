@@ -147,6 +147,11 @@ test("a IA sabe tudo o que se cadastra: formato, ligação, cabos, ramos, grupos
   assert.equal(ligacaoDaIA({ partida: "PSC", rede: "ff", cabosSaida: 4, bivolt: true, tipoMotor: "ps", partidaTri: "yd", fechamento: "Y" }, 1), "partida=psc;rede=ff;saida=4;bivolt=1;t=ps");
   // Código desconhecido, cabos que não existem e polo sombreado no trifásico não entram.
   assert.equal(ligacaoDaIA({ fechamento: "X", pontas: 7, partidaTri: "turbo", tipoMotor: "ps", cabosSaida: 3 }, 3), "");
+  // Com bobina auxiliar na anotação, não é polo sombreado (o desenho é o do principal com o auxiliar).
+  const mono = { fases: 1, ranhuras: 36, polos: 4, passos: [3, 5, 7, 9], tipoMotor: "ps", partida: "cp" };
+  assert.equal(motorDaLeitura({ bobinagem: { ...mono, auxiliar: { passos: [6, 8, 10] } } }).motor.bobinagem.ligacao, "partida=cp");
+  assert.equal(motorDaLeitura({ auxiliar: { passe: "6-8-10" }, bobinagem: mono }).motor.bobinagem.ligacao, "partida=cp");
+  assert.equal(motorDaLeitura({ bobinagem: mono }).motor.bobinagem.ligacao, "partida=cp;t=ps");
   // Sem nada estruturado, o texto lido continua como estava.
   assert.equal(motorDaLeitura({ bobinagem: { fases: 3, ranhuras: 36, ligacao: "YY" } }).motor.bobinagem.ligacao, "YY");
 });

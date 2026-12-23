@@ -22,6 +22,7 @@
  * - `ponte`: ligação entre grupos e traço do cabo de saída; `marca-ponta`: bolinha do começo (cheia) ou fim (`vazado`) do grupo;
  *   `letra-ponta`: o "E"/"S" ao lado dela (só com o grupo em foco).
  * - `etiqueta` + `etiqueta-texto`: caixinha do número do cabo.
+ * - `espira-sombra`: o anel de cobre em curto de cada polo do motor de polo sombreado (também no esquema).
  *
  * Esquemas elétricos e placa:
  * - `fio`, `fio-tracejado` (por dentro do motor), `no` (ponto de junção), `nota` (título/letra do esquema),
@@ -43,6 +44,7 @@ export type EstiloGeo =
   | 'letra-ponta'
   | 'etiqueta'
   | 'etiqueta-texto'
+  | 'espira-sombra'
   | 'fio'
   | 'fio-tracejado'
   | 'no'

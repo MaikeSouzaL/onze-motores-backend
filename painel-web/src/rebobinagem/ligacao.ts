@@ -6,10 +6,13 @@
  * - mono: principal 1-2 (e 3-4 na segunda metade do bivolt); auxiliar 5-6;
  * - tri: U1=1, V1=2, W1=3, U2=4, V2=5, W2=6; segundo ramo (mais de 6 pontas) soma 6;
  * - 3 pontas: fim em estrela interna (`'Y'`) ou triângulo interno (`'i2'`, `'i3'`, `'i1'`);
- * - 9 pontas: Y ou D (`p9d`).
+ * - 9 pontas: Y ou D (`p9d`);
+ * - Dahlander: 1, 2 e 3 na baixa rotação e 4, 5 e 6 na alta, saindo do meio de cada fase. O meio da fase V é o 6 e o
+ *   da W é o 5: assim a rede nos cabos 1, 2, 3 e depois nos 4, 5, 6 gira o motor para o mesmo lado (na alta a ordem
+ *   das fases no estator fica ao contrário da baixa).
  */
 import { gruposDoRamo } from './enrolamento';
-import { EnrolamentoDesenho } from './tipos';
+import { EnrolamentoDesenho, TipoLigacaoEspecial } from './tipos';
 
 /** Fim de um ramo: número do cabo, 'Y' (ponto estrela interno) ou 'iN' (junto do cabo N). */
 export type PontaFim = number | 'Y' | `i${number}`;
@@ -29,9 +32,37 @@ export interface RamoLigacao {
   passos: PassoRamo[];
 }
 
-export type EntradaLigacao = Pick<EnrolamentoDesenho, 'mono' | 'grupos' | 'ramos' | 'bivolt' | 'pontas' | 'ligacao' | 'p9d' | 'distribuicao'>;
+export type EntradaLigacao = Pick<EnrolamentoDesenho, 'mono' | 'grupos' | 'ramos' | 'bivolt' | 'pontas' | 'ligacao' | 'p9d' | 'distribuicao' | 'especial'>;
 
 const VIZINHA = [2, 3, 1];
+/** Dahlander: o cabo que sai do meio de cada fase (U, V, W). */
+export const MEIO_DAHLANDER = [4, 6, 5];
+
+/** Monofásico sem bobina auxiliar no desenho: polo sombreado, ou ficha que só traz o principal. */
+export function semAuxiliar(R: Pick<EnrolamentoDesenho, 'mono' | 'grupos'>): boolean {
+  return R.mono && !R.grupos.some((g) => g.fase === 1);
+}
+
+/** Polo sombreado: a espira de sombra (cobre em curto) em cada polo no lugar da bobina auxiliar. */
+export function temEspiraDeSombra(R: Pick<EnrolamentoDesenho, 'mono' | 'grupos' | 'especial'>): boolean {
+  return R.especial === 'ps' && semAuxiliar(R);
+}
+
+/** Polo sombreado de polos salientes: uma bobina em volta de cada polo, e as "ranhuras" são os vãos entre os polos. */
+export function polosSalientes(R: Pick<EnrolamentoDesenho, 'mono' | 'grupos' | 'especial' | 'Z' | 'polos'>): boolean {
+  return temEspiraDeSombra(R) && R.Z === R.polos;
+}
+
+/**
+ * Nos polos salientes, quanto cada lado da bobina entra para dentro do próprio polo (fração do vão): o vão leva os
+ * lados de duas bobinas, um de cada polo.
+ */
+export const RECUO_SALIENTE = 0.12;
+
+/** O enrolamento desenhado é um Dahlander (duas velocidades num enrolamento só)? */
+export function dahlander(R: { mono: boolean; especial?: TipoLigacaoEspecial }): boolean {
+  return !R.mono && (R.especial === 'dc' || R.especial === 'dv');
+}
 
 /** Para cada fase, a lista de ramos com cabo de entrada, cabo de saída e grupos em série. */
 export function ligacaoGrupos(R: EntradaLigacao): RamoLigacao[][] {
@@ -42,8 +73,17 @@ export function ligacaoGrupos(R: EntradaLigacao): RamoLigacao[][] {
     R.grupos.forEach((g, i) => {
       if (g.fase === ph) gs.push(i);
     });
-    const nb = R.mono ? (ph === 0 ? R.ramos : 1) : R.ramos;
     const br: RamoLigacao[] = [];
+    if (dahlander(R)) {
+      const passos = (metade: 0 | 1): PassoRamo[] =>
+        gs.filter((gi) => (R.grupos[gi].metade ?? 0) === metade).map((gi) => ({ grupo: gi, num: gs.indexOf(gi) + 1, entra: R.grupos[gi].sinal > 0 }));
+      const fim: PontaFim = R.ligacao === 'Y' ? 'Y' : (('i' + VIZINHA[ph]) as PontaFim);
+      br.push({ inicio: ph + 1, fim: MEIO_DAHLANDER[ph], passos: passos(0) }, { inicio: MEIO_DAHLANDER[ph], fim, passos: passos(1) });
+      W.push(br);
+      continue;
+    }
+    // Sem bobina auxiliar não há circuito de partida.
+    const nb = R.mono ? (ph === 0 ? R.ramos : gs.length ? 1 : 0) : R.ramos;
     for (let b = 0; b < nb; b++) {
       let s: number;
       let e: PontaFim;
@@ -103,13 +143,15 @@ export function sequenciaLigacao(R: EntradaLigacao, W: RamoLigacao[][]): Array<{
   const E = (v: boolean): string => (v ? 'começo' : 'fim');
   const out: Array<{ rotulo: string; texto: string }> = [];
   W.forEach((brs, ph) =>
-    brs.forEach((br) => {
+    brs.forEach((br, metade) => {
       const st = br.passos;
+      if (!st.length) return;
       const n = (x: PassoRamo): string => nm[ph] + x.num;
       let t = `cabo ${br.inicio} no ${E(st[0].entra)} de ${n(st[0])}`;
       for (let k = 0; k < st.length - 1; k++) t += `; ${E(!st[k].entra)} de ${n(st[k])} com ${E(st[k + 1].entra)} de ${n(st[k + 1])}`;
       t += `; ${E(!st[st.length - 1].entra)} de ${n(st[st.length - 1])} ${descricaoFim(br.fim)}.`;
-      out.push({ rotulo: R.mono ? (ph ? 'Auxiliar' : 'Principal') : 'Fase ' + nm[ph], texto: t });
+      const parte = dahlander(R) ? (metade ? ', 2ª metade' : ', 1ª metade') : '';
+      out.push({ rotulo: R.mono ? (ph ? 'Auxiliar' : 'Principal') : 'Fase ' + nm[ph] + parte, texto: t });
     }),
   );
   return out;

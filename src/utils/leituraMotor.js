@@ -53,7 +53,8 @@ Se der para entender, preencha também "bobinagem" só com números e códigos:
   "partida": "cp" (capacitor de partida), "fd" (fase dividida, sem capacitor), "psc" (capacitor permanente),
     "c2" (dois capacitores) ou "rev" (reversível de 3 fios, portão);
   "rede": "fn" (fase e neutro) ou "ff" (duas fases); "cabosSaida": 2, 4 ou 6; "bivolt": true (principal em duas metades);
-  "tipoMotor": "ps" (polo sombreado: sem auxiliar, espira de cobre em curto no polo). }
+  "tipoMotor": "ps" (polo sombreado) só se estiver escrito ou aparecer a espira de cobre em curto no polo; com bobina
+    auxiliar, capacitor ou centrífugo não é polo sombreado. }
 Os polos podem vir da rotação quando não estiverem escritos (cerca de 3600 rpm = 2, 1800 = 4, 1200 = 6, 900 = 8).
 Motor de duas velocidades: as duas rotações na "rotacao" separadas por barra (ex.: "1730/3500 rpm").`;
 
@@ -171,8 +172,9 @@ function codigo(v, lista) {
 /**
  * A ligação que a IA leu no formato que o app e o painel gravam em `bobinagem.ligacao` ("lig=D;ramos=2;pontas=12;
  * g=o;pt=yd;t=2e;p2=8;al=1", no máximo 60 letras; o mesmo `codificarExtras` do app). Sem nada estruturado: vazio.
+ * `comAuxiliar`: a anotação traz bobina auxiliar, então o motor não é de polo sombreado, diga a IA o que disser.
  */
-export function ligacaoDaIA(b, fases) {
+export function ligacaoDaIA(b, fases, comAuxiliar = false) {
   const partes = [];
   const mono = fases === 1;
   const tri = fases === 3;
@@ -185,7 +187,8 @@ export function ligacaoDaIA(b, fases) {
   const partida = codigo(b.partida, PARTIDAS_MONO);
   const rede = codigo(b.rede, ["fn", "ff"]);
   const saida = inteiro(b.cabosSaida, 2, 6);
-  const tipo = codigo(b.tipoMotor, [...TIPOS_MOTOR_TRI, "ps"]);
+  const lido = codigo(b.tipoMotor, [...TIPOS_MOTOR_TRI, "ps"]);
+  const tipo = lido === "ps" && comAuxiliar ? undefined : lido;
   const polos2 = inteiro(b.polos2, 2, 48);
   if (!mono) {
     if (lig) partes.push(`lig=${lig}`);
@@ -206,7 +209,7 @@ export function ligacaoDaIA(b, fases) {
   return partes.join(";").slice(0, 60);
 }
 
-function bobinagemDe(b) {
+function bobinagemDe(b, motor) {
   if (!b || typeof b !== "object") return undefined;
   const r = {};
   const fases = inteiro(b.fases, 1, 3);
@@ -225,7 +228,8 @@ function bobinagemDe(b) {
   const f = fios(b.fios);
   if (f.length) r.fios = f;
   // A ligação estruturada (o app e o painel leem); sem ela, o texto como veio (fica só para quem lê).
-  const ligacao = ligacaoDaIA(b, r.fases) || texto(b.ligacao, 60);
+  const comAuxiliar = !!motor.auxiliar?.passe || listaDeNumeros(b.auxiliar?.passos).length > 0;
+  const ligacao = ligacaoDaIA(b, r.fases, comAuxiliar) || texto(b.ligacao, 60);
   if (ligacao) r.ligacao = ligacao;
   const gpf = inteiro(b.gruposPorFase, 0, 100);
   if (gpf !== undefined) r.gruposPorFase = gpf;
@@ -275,7 +279,7 @@ export function motorDaLeitura(obj) {
   if (Object.keys(aux).length) motor.auxiliar = aux;
   if (obj.possuiAuxiliar === true || motor.auxiliar) motor.possuiAuxiliar = true;
 
-  const bob = bobinagemDe(obj.bobinagem);
+  const bob = bobinagemDe(obj.bobinagem, motor);
   if (bob) motor.bobinagem = bob;
 
   // Mesma validação do cadastro: o que não passar fica de fora (nunca trava a leitura inteira).

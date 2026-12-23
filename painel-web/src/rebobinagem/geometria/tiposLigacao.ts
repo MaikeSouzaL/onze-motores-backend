@@ -14,6 +14,7 @@
  */
 import type { EnrolamentoDesenho, PartidaTri, TipoLigacaoEspecial } from '../tipos';
 import { nf } from '../util';
+import { dahlander } from '../ligacao';
 import { opcoesFechamentoTri, tensaoNominal } from './fechamento';
 import type { OpcaoFechamentoTri } from './esquemas';
 
@@ -74,13 +75,6 @@ export const NOME_ESPECIAL: Record<TipoLigacaoEspecial, { titulo: string; curto:
 export const ESPECIAIS_TRI: TipoLigacaoEspecial[] = ['dc', 'dv', '2e', 'st'];
 export const ESPECIAIS_MONO: TipoLigacaoEspecial[] = ['ps'];
 
-/** Duas velocidades e polo sombreado mudam o enrolamento: o desenho automático não serve. */
-export function especialSemDesenho(e: TipoLigacaoEspecial | undefined | null): string | null {
-  if (e === 'dc' || e === 'dv') return 'Dahlander';
-  if (e === 'ps') return 'Motor de polo sombreado';
-  return null;
-}
-
 /** Um passo de como ligar: o que vai em cada fase da rede e o que unir. */
 export type PassoLigacao = { titulo: string; r: string; s: string; t: string; unir: string };
 export type ComoLigar = { titulo: string; passos: PassoLigacao[]; nota: string };
@@ -90,7 +84,8 @@ const rede = (o: OpcaoFechamentoTri) => `Rede de ${nf(tensaoNominal(o.tensao))} 
 
 /** As partidas que fecham com os cabos deste motor (direta, soft-starter e inversor servem sempre). */
 export function partidasPossiveis(R: EnrolamentoDesenho): PartidaTri[] {
-  if (R.mono) return [];
+  // O Dahlander parte direto em cada velocidade: os cabos já têm o seu uso, não sobra troca para partir.
+  if (R.mono || dahlander(R)) return [];
   const ops = opcoesFechamentoTri(R);
   const yd = ops.some((d) => d.modo === 'D' && ops.some((y) => y.modo === 'Y' && y.arranjo === d.arranjo));
   const duas = ops.some((o) => o.arranjo === 'P') && ops.some((o) => o.arranjo === 'S');
@@ -211,7 +206,7 @@ export function capacitorSteinmetz(kW: number): { min: number; max: number } | n
 
 /** Trifásico numa rede monofásica (Steinmetz): o triângulo da menor tensão, a rede em dois cabos e o capacitor no terceiro. */
 export function steinmetz(R: EnrolamentoDesenho, kW?: number | null): ComoLigar | null {
-  if (R.mono) return null;
+  if (R.mono || dahlander(R)) return null;
   const d = opcoesFechamentoTri(R)
     .filter((o) => o.modo === 'D')
     .sort((a, b) => a.tensao - b.tensao)[0];

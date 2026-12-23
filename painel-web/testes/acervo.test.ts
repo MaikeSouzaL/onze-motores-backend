@@ -80,17 +80,23 @@ describe('motor antigo (enrolamento em texto)', () => {
     expect(completo.estado === 'pronto' ? completo.suposicoes?.map((x) => x.codigo) : null).not.toContain('frequencia_padrao');
   });
 
-  it('sem passo nem espiras: faltam dados, e diz quais', () => {
+  it('sem passo nem espiras: sai o enrolamento mais comum, com o aviso de que é suposto e do que falta', () => {
     const a = analisarMotorSalvo({ ...antigoTri, passe: '', espiras: '' });
-    expect(a.estado).toBe('faltam');
-    if (a.estado !== 'faltam') return;
-    expect(a.faltas.length).toBeGreaterThan(0);
+    if (a.estado !== 'pronto') throw new Error(a.estado);
+    expect(a.soDesenho).toBe(true);
+    expect(a.R.avisos[0].codigo).toBe('passos_supostos');
+    expect(a.R.avisos[0].texto).toContain('Falta também: espiras');
   });
 
-  it('Dahlander, bifásico e ventilador ficam sem desenho', () => {
-    expect(analisarMotorSalvo({ ...antigoTri, modelo: 'Dahlander 4/8' }).estado).toBe('sem-desenho');
-    expect(analisarMotorSalvo({ ...antigoTri, fase: 'Bifásico' }).estado).toBe('sem-desenho');
-    expect(analisarMotorSalvo({ ...antigoTri, modelo: 'Ventilador de teto' }).estado).toBe('sem-desenho');
+  it('sem as ranhuras: faltam dados, e diz quais', () => {
+    const a = analisarMotorSalvo({ ...antigoTri, canal: '' });
+    if (a.estado !== 'faltam') throw new Error(a.estado);
+    expect(a.faltas.map((x) => x.campo)).toContain('canal');
+  });
+
+  it('Dahlander e ventilador no nome também têm desenho', () => {
+    expect(analisarMotorSalvo({ ...antigoTri, modelo: 'Dahlander 4/8' }).estado).toBe('pronto');
+    expect(analisarMotorSalvo({ ...antigoTri, modelo: 'Ventilador de teto' }).estado).toBe('pronto');
   });
 
   it('cadastro vazio não quebra', () => {
@@ -104,17 +110,19 @@ describe('ficha do acervo', () => {
     expect(a.estado).toBe('pronto');
   });
 
-  it('sem enrolamento: ficha incompleta', () => {
-    expect(analisarAcervo(itemAcervo({ enrolamentos: [] })).estado).toBe('faltam');
+  it('sem enrolamento: no trifásico sai o mais comum, avisado; no monofásico falta dado', () => {
+    const a = analisarAcervo(itemAcervo({ enrolamentos: [] }));
+    expect(a.estado === 'pronto' && a.R.avisos[0].codigo).toBe('passos_supostos');
+    expect(analisarAcervo(itemAcervo({ enrolamentos: [], tipo: 'm', fase: 1 })).estado).toBe('faltam');
   });
 
-  it('ventilador fica sem desenho', () => {
-    expect(analisarAcervo(itemAcervo({ aplicacao: 'Ventilador' })).estado).toBe('sem-desenho');
+  it('ventilador também tem desenho', () => {
+    expect(analisarAcervo(itemAcervo({ aplicacao: 'Ventilador' })).estado).toBe('pronto');
   });
 
   it('dados estranhos não quebram a tela', () => {
     const a = analisarAcervo(itemAcervo({ ranhuras: -3, polos: 7, enrolamentos: [{ n: 'trif', es: [Number.NaN], ps: [999] }] }));
-    expect(['faltam', 'inconsistente', 'sem-desenho']).toContain(a.estado);
+    expect(['faltam', 'inconsistente']).toContain(a.estado);
   });
 
   it('potência lida pelo OCR com a carcaça colada usa só o número certo', () => {

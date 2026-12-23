@@ -2,8 +2,8 @@
  * Fichas do acervo de fábrica (8.216 motores), como o app lê e desenha: `registroDoItem` e `potenciaCvConfiavel`
  * (core/acervo do app), `analisarAcervo` (features/motores/calculo.ts) e os textos da ficha (features/motores/formatos.ts).
  */
-import { ehVentilador, lerRegistroAcervo, nf, type EnrolamentoAcervo, type RegistroAcervo } from '@/rebobinagem';
-import { analisarLeitura, motivoSemDesenho, type AnaliseForm } from './ficha';
+import { calcularComNome, fichaTextoParaEntrada, lerRegistroAcervo, nf, type EnrolamentoAcervo, type RegistroAcervo } from '@/rebobinagem';
+import { paraTela, type AnaliseForm } from './ficha';
 
 /** Ficha do acervo como a API devolve (GET /api/v2/acervo e /api/v2/acervo/:id). */
 export interface ItemAcervo {
@@ -128,9 +128,8 @@ export function registroDoItem(i: ItemAcervo): RegistroAcervo {
 /** O desenho da ficha, como no app. Nunca lança exceção. */
 export function analisarAcervo(i: ItemAcervo): AnaliseForm {
   try {
-    const reg = registroDoItem(i);
-    const motivo = ehVentilador(reg) ? 'Motor de ventilador' : motivoSemDesenho([i.aplicacao, i.tipo].filter(Boolean).join(' '));
-    return analisarLeitura(lerRegistroAcervo(reg), motivo);
+    const L = lerRegistroAcervo(registroDoItem(i));
+    return paraTela(calcularComNome(L, fichaTextoParaEntrada(L.fichaTexto), [i.aplicacao, i.tipo].filter(Boolean).join(' ')));
   } catch {
     return { estado: 'inconsistente', erro: 'Os dados desta ficha não fecham um enrolamento.' };
   }

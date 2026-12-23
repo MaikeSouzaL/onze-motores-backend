@@ -4,7 +4,7 @@
  */
 import * as React from 'react';
 import { CircleDashed, ListOrdered, Minus, Plus, RotateCcw } from 'lucide-react';
-import { geometria, ligacaoGrupos, sequenciaLigacao, tresD, type ResultadoFicha } from '@/rebobinagem';
+import { geometria, ligacaoGrupos, semAuxiliar, sequenciaLigacao, temEspiraDeSombra, tresD, type ResultadoFicha } from '@/rebobinagem';
 import type { FormMotor } from '@/lib/motorForm';
 import { cn } from '@/lib/cn';
 import { Bloco } from '@/components/ui/cartao';
@@ -13,7 +13,7 @@ import { Botao } from '@/components/ui/botao';
 import { Filtros, Segmentado } from '@/components/ui/segmentado';
 import { analisarForm, analisarMotorSalvo, fichaTextoDeForm, ferroDe, type AnaliseForm } from './ficha';
 import { visaoDoFechamento, type Visao } from './fechamento';
-import { DesenhoSvg, LegendaFases, type FocoDesenho } from './DesenhoSvg';
+import { DesenhoSvg, LegendaFases, type FocoDesenho, type SegundoDoMono } from './DesenhoSvg';
 import { CAMERA_PADRAO, Vista3D, type CameraVista } from './Vista3D';
 import { LigacaoSemDesenho, LigacoesDoTrifasico } from './OutrasLigacoes';
 
@@ -35,7 +35,7 @@ const CAMERAS: Record<Lado, CameraVista> = {
 
 /** Só refaz a conta quando muda algo que entra no desenho (digitar nas observações ou nas etiquetas não refaz). */
 function useAnalise(f: FormMotor): AnaliseForm {
-  const chave = React.useMemo(() => JSON.stringify([fichaTextoDeForm({ ...f, observacoes: '' }), f.marca, f.modelo]), [f]);
+  const chave = React.useMemo(() => JSON.stringify([fichaTextoDeForm({ ...f, observacoes: '' }), f.marca, f.modelo, f.rotacao]), [f]);
   const fRef = React.useRef(f);
   fRef.current = f;
   const atrasada = React.useDeferredValue(chave);
@@ -90,14 +90,14 @@ export function PainelDesenhos({ a, ferro, onde }: { a: AnaliseForm; ferro: Ferr
   if (a.estado !== 'pronto' || !ferro) return a.estado !== 'pronto' ? <SemDesenho a={a} onde={onde} /> : null;
   return (
     <div className="grid gap-4">
-      {a.suposicoes?.length ? <AvisoSupostos lista={a.suposicoes} /> : null}
-      <Desenhos R={a.R} ferro={ferro} />
+      {a.suposicoes.length ? <AvisoSupostos lista={a.suposicoes} /> : null}
+      <Desenhos R={a.R} ferro={ferro} soDesenho={a.soDesenho} />
     </div>
   );
 }
 
 /** "N valores foram supostos para desenhar", com a lista ao abrir (o mesmo texto do app). */
-function AvisoSupostos({ lista }: { lista: NonNullable<Extract<AnaliseForm, { estado: 'pronto' }>['suposicoes']> }) {
+function AvisoSupostos({ lista }: { lista: Extract<AnaliseForm, { estado: 'pronto' }>['suposicoes'] }) {
   return (
     <Aviso>
       <p className="m-0">{lista.length === 1 ? '1 valor foi suposto' : `${lista.length} valores foram supostos`} para desenhar. Confira no motor.</p>
@@ -120,46 +120,51 @@ const TEXTO_FALTAM: Record<Onde, [string, string]> = {
 };
 
 function SemDesenho({ a, onde }: { a: Exclude<AnaliseForm, { estado: 'pronto' }>; onde: Onde }) {
-  if (a.estado === 'sem-desenho') {
-    return (
-      <div className="grid gap-4">
-        <Aviso>{a.motivo}: o app ainda não faz o desenho automático deste tipo de motor. Os dados da ficha continuam valendo.</Aviso>
-        <LigacaoSemDesenho especial={a.especial} motivo={a.motivo} />
-      </div>
-    );
-  }
   if (a.estado === 'inconsistente') {
     return (
-      <div>
+      <div className="grid gap-4">
         <Aviso tipo="erro">{onde === 'acervo' ? `Os dados desta ficha não fecham um enrolamento: ${a.erro}` : a.erro || 'Os dados não fecham. Confira ranhuras, polos e passos.'}</Aviso>
+        <LigacaoSemDesenho tipo={a.especial} />
       </div>
     );
   }
   const [titulo, sub] = TEXTO_FALTAM[onde];
   return (
-    <div>
-      <p className="m-0 text-sm font-medium text-texto">{titulo}</p>
-      <p className="m-0 mt-0.5 text-[13px] text-texto2">{sub}</p>
-      {a.faltas.length ? (
-        <ul className="m-0 mt-3 grid list-none gap-2 p-0">
-          {a.faltas.map((x) => (
-            <li key={`${x.campo}${x.codigo}`} className="flex items-start gap-2 text-sm text-texto2">
-              <CircleDashed className="mt-0.5 size-4 shrink-0 text-mudo" aria-hidden />
-              {x.texto}
-            </li>
-          ))}
-        </ul>
-      ) : a.erro ? (
-        <p className="m-0 mt-3 flex items-start gap-2 text-sm text-texto2">
-          <CircleDashed className="mt-0.5 size-4 shrink-0 text-mudo" aria-hidden />
-          {a.erro}
-        </p>
-      ) : null}
+    <div className="grid gap-4">
+      <div>
+        <p className="m-0 text-sm font-medium text-texto">{titulo}</p>
+        <p className="m-0 mt-0.5 text-[13px] text-texto2">{sub}</p>
+        {a.faltas.length ? (
+          <ul className="m-0 mt-3 grid list-none gap-2 p-0">
+            {a.faltas.map((x) => (
+              <li key={`${x.campo}${x.codigo}`} className="flex items-start gap-2 text-sm text-texto2">
+                <CircleDashed className="mt-0.5 size-4 shrink-0 text-mudo" aria-hidden />
+                {x.texto}
+              </li>
+            ))}
+          </ul>
+        ) : a.erro ? (
+          <p className="m-0 mt-3 flex items-start gap-2 text-sm text-texto2">
+            <CircleDashed className="mt-0.5 size-4 shrink-0 text-mudo" aria-hidden />
+            {a.erro}
+          </p>
+        ) : null}
+      </div>
+      <LigacaoSemDesenho tipo={a.especial} />
     </div>
   );
 }
 
-function Desenhos({ R, ferro }: { R: ResultadoFicha; ferro: Ferro }) {
+/** O que acompanha o principal no desenho do monofásico: o auxiliar, a espira de sombra ou nada. */
+const segundoDoMono = (R: ResultadoFicha): SegundoDoMono => (temEspiraDeSombra(R) ? 'sombra' : semAuxiliar(R) ? 'nada' : 'auxiliar');
+
+/** Os nomes das fases nos botões que destacam cada uma. */
+function nomesDasFases(R: ResultadoFicha): string[] {
+  if (!R.mono) return ['U', 'V', 'W'];
+  return { auxiliar: ['Principal', 'Auxiliar'], sombra: ['Principal', 'Espira de sombra'], nada: [] }[segundoDoMono(R)];
+}
+
+function Desenhos({ R, ferro, soDesenho }: { R: ResultadoFicha; ferro: Ferro; soDesenho: boolean }) {
   const [vista, setVista] = React.useState<VistaDesenho>('circular');
   const [fase, setFase] = React.useState<number | null>(null);
   const [grupo, setGrupo] = React.useState<number | null>(null);
@@ -186,10 +191,11 @@ function Desenhos({ R, ferro }: { R: ResultadoFicha; ferro: Ferro }) {
   const modelo = React.useMemo(() => (vista === '3d' ? tresD.construirEnrolamento3D(R, ferro) : null), [R, ferro, vista]);
   const grupoAtivo = infoFoco && grupo !== null ? (infoFoco.grupos.find((g) => g.grupo === grupo) ?? null) : null;
 
-  const nomesFase = R.mono ? ['Principal', 'Auxiliar'] : ['U', 'V', 'W'];
+  const nomesFase = nomesDasFases(R);
+  const segundo = segundoDoMono(R);
   // Com um grupo em destaque, nenhum chip de fase fica marcado.
   const valorFase = grupo !== null ? '' : fase !== null ? String(fase) : 'tudo';
-  const chipsFase = (
+  const chipsFase = !nomesFase.length ? null : (
     <Filtros
       rotulo="Mostrar no desenho"
       opcoes={[{ valor: 'tudo', texto: 'Tudo' }, ...nomesFase.map((n, i) => ({ valor: String(i), texto: n }))]}
@@ -211,6 +217,8 @@ function Desenhos({ R, ferro }: { R: ResultadoFicha; ferro: Ferro }) {
       aoMudar={(v) => setMola(v === 'mola')}
     />
   );
+
+  const rotuloOpcoes = R.mono ? 'Ligação' : R.especial === 'dc' || R.especial === 'dv' ? 'Velocidade' : 'Tensão da rede';
 
   // Clique no circular: acha o grupo pelo ângulo (a ranhura i fica em -90 + (i + 0,5)·360/Z graus), como no app.
   const clicarCircular = (x: number, y: number) => {
@@ -239,7 +247,7 @@ function Desenhos({ R, ferro }: { R: ResultadoFicha; ferro: Ferro }) {
           <div className="overflow-x-auto rounded-lg border border-borda bg-superficie p-2">
             <DesenhoSvg desenho={planificado} foco={foco} monofasico={R.mono} className="min-w-[640px]" />
           </div>
-          <LegendaFases monofasico={R.mono} />
+          <LegendaFases monofasico={R.mono} segundo={segundo} />
           {largura && largura < 680 ? <p className="m-0 text-xs text-mudo">Role para o lado para ver o desenho todo.</p> : null}
         </>
       ) : null}
@@ -253,13 +261,13 @@ function Desenhos({ R, ferro }: { R: ResultadoFicha; ferro: Ferro }) {
           <div className="mx-auto w-full max-w-[560px]">
             <DesenhoSvg desenho={circ} foco={foco} monofasico={R.mono} aoClicar={clicarCircular} />
           </div>
-          <LegendaFases monofasico={R.mono} />
+          <LegendaFases monofasico={R.mono} segundo={segundo} />
           {grupoAtivo ? (
             <div className="rounded-lg border border-borda bg-superficie2/60 px-4 py-3">
               <p className="m-0 text-sm font-medium text-texto">{grupoAtivo.rotulo}</p>
               {grupoAtivo.linhas.map((l, i) => (
                 <p key={i} className="m-0 mt-0.5 text-[13px] text-texto2">
-                  {l}
+                  {soDesenho ? l.replace(/ \(\d+ espiras\)/g, '') : l}
                 </p>
               ))}
             </div>
@@ -290,7 +298,7 @@ function Desenhos({ R, ferro }: { R: ResultadoFicha; ferro: Ferro }) {
         </>
       ) : null}
 
-      {vista === 'esquema' && visao ? <Esquema visao={visao} mono={R.mono} opcao={opcao} aoMudarOpcao={setOpcao} invertido={invertido} aoInverter={setInvertido} /> : null}
+      {vista === 'esquema' && visao ? <Esquema visao={visao} mono={R.mono} rotuloOpcoes={rotuloOpcoes} opcao={opcao} aoMudarOpcao={setOpcao} invertido={invertido} aoInverter={setInvertido} /> : null}
       {vista === 'esquema' || vista === 'placa' ? <LigacoesDoTrifasico R={R} /> : null}
       {vista === 'placa' && visao ? <Placas visao={visao} mono={R.mono} /> : null}
 
@@ -329,7 +337,7 @@ function Desenhos({ R, ferro }: { R: ResultadoFicha; ferro: Ferro }) {
             </Botao>
             <span className="text-xs text-mudo">Arraste para girar. Ctrl + roda do mouse aproxima.</span>
           </div>
-          <LegendaFases monofasico={R.mono} />
+          <LegendaFases monofasico={R.mono} segundo={segundo} />
           <Sequencia
             R={R}
             ramos={ramos}
@@ -344,14 +352,14 @@ function Desenhos({ R, ferro }: { R: ResultadoFicha; ferro: Ferro }) {
   );
 }
 
-/** Escolha da tensão (tri) ou da ligação (mono), quando há mais de uma. */
-function Opcoes({ visao, mono, opcao, aoMudarOpcao }: { visao: Visao; mono: boolean; opcao: number; aoMudarOpcao: (n: number) => void }) {
+/** Escolha da tensão (tri), da velocidade (Dahlander) ou da ligação (mono), quando há mais de uma. */
+function Opcoes({ visao, rotulo, opcao, aoMudarOpcao }: { visao: Visao; rotulo: string; opcao: number; aoMudarOpcao: (n: number) => void }) {
   if (visao.rotulos.length < 2) return null;
   return (
     <div className="grid gap-1.5">
-      <span className="text-xs font-medium tracking-wide text-mudo uppercase">{mono ? 'Ligação' : 'Tensão da rede'}</span>
+      <span className="text-xs font-medium tracking-wide text-mudo uppercase">{rotulo}</span>
       <Segmentado
-        rotulo={mono ? 'Ligação' : 'Tensão da rede'}
+        rotulo={rotulo}
         opcoes={visao.rotulos.map((t, i) => ({ valor: String(i), texto: t }))}
         valor={String(visao.selecionada ?? opcao)}
         aoMudar={(v) => aoMudarOpcao(Number(v))}
@@ -363,6 +371,7 @@ function Opcoes({ visao, mono, opcao, aoMudarOpcao }: { visao: Visao; mono: bool
 function Esquema({
   visao,
   mono,
+  rotuloOpcoes,
   opcao,
   aoMudarOpcao,
   invertido,
@@ -370,6 +379,7 @@ function Esquema({
 }: {
   visao: Visao;
   mono: boolean;
+  rotuloOpcoes: string;
   opcao: number;
   aoMudarOpcao: (n: number) => void;
   invertido: boolean;
@@ -378,7 +388,7 @@ function Esquema({
   return (
     <>
       <div className="flex flex-wrap items-end gap-4">
-        <Opcoes visao={visao} mono={mono} opcao={opcao} aoMudarOpcao={aoMudarOpcao} />
+        <Opcoes visao={visao} rotulo={rotuloOpcoes} opcao={opcao} aoMudarOpcao={aoMudarOpcao} />
         {mono && visao.variante === 'seis-cabos' ? (
           <div className="grid gap-1.5">
             <span className="text-xs font-medium tracking-wide text-mudo uppercase">Sentido de rotação</span>

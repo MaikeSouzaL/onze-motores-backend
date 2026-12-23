@@ -501,7 +501,8 @@ export function payloadDeForm(f, original = null) {
           .filter(Boolean)
           .join(', ')
           .slice(0, 120),
-    possuiAuxiliar: mono,
+    // O polo sombreado não tem auxiliar (só se a pessoa anotou um; igual ao app).
+    possuiAuxiliar: mono && (especialDoForm(f) !== 'ps' || f.aux.some((x) => !!String(x.x ?? '').trim())),
     observacoes: f.observacoes.trim(),
     videoUrl: linkDoYoutube(f.video) ?? '',
     tags: limparEtiquetas([...f.etiquetas, ...String(f.etiquetaNova ?? '').split(',')]),

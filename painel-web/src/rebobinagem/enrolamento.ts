@@ -70,7 +70,8 @@ export function layoutTri(Z: number, p: number, tipo: TipoEnrolamento | string, 
         for (let h = 0; h < 2; h++) {
           const g = grp(o[0], h ? -1 : 1);
           const b0 = k * 6 * q + o[1] + h * 3 * q;
-          for (let i = 0; i < q / 2; i++) add(g, b0 + q - 1 - i, b0 + 3 * q + i, 2 * q + 1 + 2 * i);
+          // Com q ímpar os grupos alternam: em 36 ranhuras e 4 polos, duas bobinas (1:10 e 1:8), uma (1:8), duas, uma.
+          for (let i = 0; i < (h ? Math.floor(q / 2) : q / 2); i++) add(g, b0 + q - 1 - i, b0 + 3 * q + i, 2 * q + 1 + 2 * i);
         }
   } else {
     tp = 'dupla';
@@ -223,10 +224,51 @@ export function layoutMono(
   };
 }
 
-/** Monofásico pela ficha, com os passos reais anotados (HTML:994-1009). */
-export function layoutMonoSpans(Z: number, p2: number, sm: number[], sa: number[]): DisposicaoMono | ErroCalculo {
+/**
+ * Dahlander: um enrolamento só para as duas velocidades. `polosBaixa` são os polos da baixa rotação (múltiplo de 4:
+ * 4/2, 8/4, 12/6) e a alta tem a metade. Na baixa todos os grupos de uma fase ficam no mesmo sentido, e os polos
+ * que faltam aparecem entre eles (polos consequentes); na alta a corrente entra pelo meio da fase, uma metade fica
+ * invertida e sobram metade dos polos.
+ *
+ * - `'dupla'`: camada dupla, faixas de 60° da alta (120° da baixa), todas as bobinas com o passo `y`;
+ * - `'conc'` e `'imbc'`: camada única (concêntrica ou de passos iguais), um grupo por par de polos da baixa.
+ *
+ * `metade` de cada grupo sai da posição dele na alta: os grupos a 0°, 120° e 240° do primeiro da fase U formam uma
+ * metade, e os de frente (180°) a outra. Assim as três fases ficam a 120° nas duas velocidades.
+ */
+export function layoutDahlander(Z: number, polosBaixa: number, tipo: 'dupla' | 'conc' | 'imbc', y: number): Disposicao {
+  const pAlta = polosBaixa / 4;
+  const l = tipo === 'dupla' ? layoutTri(Z, pAlta, 'dupla', y, false) : layoutTri(Z, polosBaixa / 2, tipo, y, false);
+  const centro = (g: Grupo): number => {
+    const c = g.bobinas.map((i) => l.bobinas[i]);
+    return c.reduce((s, b) => s + (b.a + b.b) / 2, 0) / Math.max(1, c.length);
+  };
+  const c0 = centro(l.grupos.find((g) => g.fase === 0) as Grupo);
+  l.grupos.forEach((g) => {
+    g.sinal = 1;
+    const graus = ((((centro(g) - c0) * pAlta * 360) / Z) % 360 + 360) % 360;
+    g.metade = Math.round(graus / 60) % 2 === 0 ? 0 : 1;
+  });
+  l.bobinas.forEach((c) => (c.sinal = 1));
+  return l;
+}
+
+/** As bobinas de um Dahlander com a corrente da alta rotação: a segunda metade de cada fase invertida. */
+export function bobinasNaAlta(l: Pick<Disposicao, 'bobinas' | 'grupos'>): Bobina[] {
+  return l.bobinas.map((c) => ({ ...c, sinal: l.grupos[c.grupo].metade ? -1 : 1 }));
+}
+
+/**
+ * Monofásico pela ficha, com os passos reais anotados (HTML:994-1009). `sa` vazio: sem bobina auxiliar (polo
+ * sombreado, ou a ficha só traz o principal). `saliente`: aceita uma bobina por polo, em volta do próprio polo
+ * (as "ranhuras" são os vãos entre os polos), como no polo sombreado de polos salientes. `consequente`: metade dos
+ * grupos (um por par de polos), todos no mesmo sentido; os outros polos nascem entre eles, e o passo pode passar do
+ * passo polar (lava roupas e ventiladores de 6 e 8 polos).
+ */
+export function layoutMonoSpans(Z: number, p2: number, sm: number[], sa: number[], saliente = false, consequente = false): DisposicaoMono | ErroCalculo {
+  if (consequente) return layoutMonoConsequente(Z, p2, sm, sa);
   const ts = Z / p2;
-  if (Math.abs(ts - Math.round(ts)) > 1e-9 || ts < 2) {
+  if (Math.abs(ts - Math.round(ts)) > 1e-9 || ts < (saliente ? 1 : 2)) {
     return erro('polar_nao_inteiro', 'Com ' + Z + ' ranhuras e ' + p2 + ' polos o passo polar não fecha em número inteiro. Confira ranhuras e polos.');
   }
   const ruim = (l: number[]): boolean => l.some((s) => (s - l[0]) % 2 !== 0);
@@ -247,7 +289,10 @@ export function layoutMonoSpans(Z: number, p2: number, sm: number[], sa: number[
   const cm = lapM ? oM[0] + (sm.length - 1) / 2 + sm[0] / 2 : ctr(sm[0]);
   let oA: number[];
   let ca: number;
-  if (lap(sa)) {
+  if (!sa.length) {
+    oA = [];
+    ca = cm + ts / 2;
+  } else if (lap(sa)) {
     oA = sa.map((s, i) => Math.floor(cm + ts / 2 - s / 2 - (sa.length - 1) / 2 + 1e-9) + i);
     ca = oA[0] + (sa.length - 1) / 2 + sa[0] / 2;
   } else {
@@ -275,7 +320,7 @@ export function layoutMonoSpans(Z: number, p2: number, sm: number[], sa: number[
     occM[c.a % Z] = 1;
     occM[c.b % Z] = 1;
   });
-  for (let k = 0; k < p2; k++) {
+  for (let k = 0; k < p2 && sa.length > 0; k++) {
     const sinal: 1 | -1 = k % 2 ? -1 : 1;
     const g: Grupo = { fase: 1, sinal, bobinas: [] };
     grupos.push(g);
@@ -300,6 +345,67 @@ export function layoutMonoSpans(Z: number, p2: number, sm: number[], sa: number[
     if (c.fase === 1 && (occA[c.a % Z] > 1 || occA[c.b % Z] > 1)) c.compartilhada = true;
   });
   return { bobinas, grupos, ts, nm: sm.length, na: sa.length, deslocamento: sh, graus: (sh / ts) * 180, imbricadoPrincipal: lapM };
+}
+
+/** Monofásico de polos consequentes: um grupo por par de polos em cada enrolamento, todos no mesmo sentido. */
+function layoutMonoConsequente(Z: number, p2: number, sm: number[], sa: number[]): DisposicaoMono | ErroCalculo {
+  const n = p2 / 2;
+  /** Ranhuras de um par de polos: a distância entre um grupo e o seguinte. */
+  const T = Z / n;
+  if (p2 < 4 || Math.abs(T - Math.round(T)) > 1e-9 || T < 4) {
+    return erro('polar_nao_inteiro', 'Com ' + Z + ' ranhuras e ' + p2 + ' polos o passo polar não fecha em número inteiro. Confira ranhuras e polos.');
+  }
+  if ([sm, sa].some((l) => l.some((s) => (s - l[0]) % 2 !== 0))) {
+    return erro('passos_paridade', 'Num grupo concêntrico os passos vão de 2 em 2 (1:9, 1:7, 1:5, por exemplo). Confira os passos anotados.');
+  }
+  // Até três quartos do par de polos: maior que isso é número de polos errado, não polo consequente.
+  if ([...sm, ...sa].some((s) => s < 1 || s > 0.75 * T)) {
+    return erro('passo_maior_polar', 'Há passo maior que o passo polar, que aqui é 1:' + (Math.floor(Z / p2) + 1) + '. Confira os passos e o número de polos.');
+  }
+  const igual = (l: number[]): boolean => l.length > 1 && l.every((s) => s === l[0]);
+  /** Começo de cada bobina do grupo, com o meio do grupo o mais perto possível de `meio`. */
+  const comecos = (l: number[], meio: number): number[] => {
+    if (igual(l)) {
+      const a0 = Math.round(meio - l[0] / 2 - (l.length - 1) / 2);
+      return l.map((_, i) => a0 + i);
+    }
+    const a0 = Math.round(meio - l[0] / 2 - 1e-9);
+    return l.map((s) => a0 + (l[0] - s) / 2);
+  };
+  const meioDe = (l: number[], o: number[]): number => (Math.min(...o) + Math.max(...o.map((a, i) => a + l[i]))) / 2;
+  const oM = comecos(sm, sm[0] / 2 + (igual(sm) ? (sm.length - 1) / 2 : 0));
+  const cm = meioDe(sm, oM);
+  const oA = sa.length ? comecos(sa, cm + T / 4) : [];
+  const sh = sa.length ? meioDe(sa, oA) - cm : T / 4;
+  const bobinas: Bobina[] = [];
+  const grupos: Grupo[] = [];
+  const usadas = [new Array<number>(Z).fill(0), new Array<number>(Z).fill(0)];
+  ([sm, sa] as const).forEach((l, fase) => {
+    for (let k = 0; k < n && l.length > 0; k++) {
+      const g: Grupo = { fase, sinal: 1, bobinas: [] };
+      grupos.push(g);
+      l.forEach((s, i) => {
+        const a = (((k * T + (fase ? oA : oM)[i]) % Z) + Z) % Z;
+        g.bobinas.push(bobinas.length);
+        bobinas.push({
+          fase,
+          a,
+          b: a + s,
+          passo: s,
+          sinal: 1,
+          peso: 1,
+          grupo: grupos.length - 1,
+          ...(fase ? { comPrincipal: !!(usadas[0][a] || usadas[0][(a + s) % Z]) } : {}),
+        });
+        usadas[fase][a]++;
+        usadas[fase][(a + s) % Z]++;
+      });
+    }
+  });
+  bobinas.forEach((c) => {
+    if (c.fase === 1 && (usadas[1][c.a] > 1 || usadas[1][c.b % Z] > 1)) c.compartilhada = true;
+  });
+  return { bobinas, grupos, ts: Z / p2, nm: sm.length, na: sa.length, deslocamento: sh, graus: (sh / (Z / p2)) * 180, imbricadoPrincipal: igual(sm) };
 }
 
 /** Fator de enrolamento da fase `fase` (HTML:808-813). `p` = pares de polos. */

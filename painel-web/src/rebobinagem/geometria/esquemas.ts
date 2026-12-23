@@ -6,7 +6,7 @@
  */
 import { EnrolamentoDesenho } from '../tipos';
 import { conjuntoCapacitores, GrupoCapacitor } from '../capacitor';
-import { etiquetaPonta, ligacaoGrupos } from '../ligacao';
+import { etiquetaPonta, ligacaoGrupos, semAuxiliar, temEspiraDeSombra } from '../ligacao';
 import { Desenho, Folha } from './primitivas';
 import { tradutorDe } from './texto-gerador';
 
@@ -32,6 +32,9 @@ export interface OpcaoFechamentoTri {
   t: string;
   /** O que unir e isolar ("4 com 7; 5 com 8..."); vazio se nada. */
   unir: string;
+  /** Dahlander: a velocidade desta ligação e quantos polos ela dá. */
+  velocidade?: 'baixa' | 'alta';
+  polos?: number;
 }
 
 /** Lado da ligação da rede no fechamento do monofásico de 6 cabos. */
@@ -170,7 +173,7 @@ export function desenharInternoMono(R: EnrolamentoDesenho): Desenho {
     const hh = R.ramos / 2;
     cols.push({ t: 'Principal, 1ª metade', br: W[0].slice(0, hh), ph: 0 }, { t: 'Principal, 2ª metade', br: W[0].slice(hh), ph: 0 });
   } else cols.push({ t: 'Principal (trabalho)', br: W[0], ph: 0 });
-  cols.push({ t: 'Auxiliar (partida)', br: W[1], ph: 1 });
+  if (W[1].length) cols.push({ t: 'Auxiliar (partida)', br: W[1], ph: 1 });
   const cw = 364 / cols.length;
   const n = Math.max(...cols.map((c) => c.br[0].passos.length));
   const bh = Math.max(9, Math.min(18, 190 / n - 4));
@@ -283,6 +286,7 @@ export function desenharCircuitoMono(R: EnrolamentoDesenho, opcoes: OpcoesCircui
     F.texto(180, y - 16, r[2], 'nota');
     y += 50;
   });
+  if (semAuxiliar(R)) return semCircuitoDePartida(F, R, y - 50, opcoes.rede);
   F.mola(200, y, 290, y, 5, 1);
   F.fio(`M290 ${y}H${xR - 9}`);
   F.etiqueta(xL, y, inv ? 6 : 5);
@@ -375,6 +379,40 @@ export function desenharCircuitoMono(R: EnrolamentoDesenho, opcoes: OpcoesCircui
     F.texto(362, ya + 19, n2, 'legenda', undefined, 'fim');
   }
   return F.desenho(364, altura, F.frase('Circuitos do motor monofásico e seus cabos numerados, com chave e capacitores.'));
+}
+
+/**
+ * O resto do circuito quando não há bobina auxiliar: a rede só no principal e, no polo sombreado, os anéis de cobre em
+ * curto (um por polo). `yFim` é a linha da última metade do principal.
+ */
+function semCircuitoDePartida(F: Folha, R: EnrolamentoDesenho, yFim: number, rede?: RedeMono6): Desenho {
+  const y1 = 36;
+  const [xl, xr, RL, RR] = [21, 343, 7, 357];
+  if (rede) {
+    if (rede.arranjo === 'P') {
+      F.fio(`M2 ${y1}H${xl}M${xr} ${y1}H362`);
+      if (yFim > y1) {
+        F.fio(`M${RL} ${y1}V${yFim}H${xl}M${RR} ${y1}V${yFim}H${xr}`);
+        F.no(RL, y1);
+        F.no(RR, y1);
+      }
+    } else F.fio(`M2 ${y1}H${xl}M${xr} ${y1}H${RR}V${y1 + 21}H${RL}V${yFim}H${xl}M${xr} ${yFim}H362`);
+    const serie = rede.arranjo === 'S';
+    F.texto(2, y1 - 13, serie ? 'Rede' : rede.duasFases ? 'Fase 1' : 'Fase', 'legenda', undefined, 'inicio');
+    F.texto(362, serie ? yFim + 19 : y1 - 13, serie ? 'Rede' : rede.duasFases ? 'Fase 2' : 'Neutro', 'legenda', undefined, 'fim');
+  }
+  let y = yFim + 36;
+  if (temEspiraDeSombra(R)) {
+    const n = Math.min(12, R.polos);
+    const passo = 25;
+    for (let k = 0; k < n; k++) F.retangulo(180 + (k - (n - 1) / 2) * passo - 8.5, y - 7, 17, 14, 'espira-sombra', { fase: 1 }, 5);
+    F.texto(180, y + 24, 'Espira de sombra: um anel de cobre em curto em cada polo, sem cabo nenhum', 'legenda');
+    y += 36;
+  } else {
+    F.texto(180, y, 'O auxiliar (cabos 5 e 6) não está na ficha', 'legenda');
+    y += 14;
+  }
+  return F.desenho(364, y, F.frase('Circuito do motor monofásico com os cabos numerados, sem bobina auxiliar.'));
 }
 
 /** Motor reversível de 3 fios: dois enrolamentos iguais com um ponto comum e o capacitor permanente entre as pontas. */

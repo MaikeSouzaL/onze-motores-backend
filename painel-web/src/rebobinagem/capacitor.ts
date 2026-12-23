@@ -2,6 +2,7 @@
  * Capacitores do monofásico: o que está escrito na placa/ficha.
  * Porte de HTML:1208-1244 do protótipo.
  */
+import { semAuxiliar } from './ligacao';
 import { EnrolamentoDesenho } from './tipos';
 import { nf } from './util';
 
@@ -72,11 +73,14 @@ export interface ConjuntoCapacitores {
   lido: CapacitorLido | null;
 }
 
-type EntradaCap = Pick<EnrolamentoDesenho, 'mono' | 'partida' | 'tensao' | 'capacitor' | 'maquina'>;
+type EntradaCap = Pick<EnrolamentoDesenho, 'mono' | 'partida' | 'tensao' | 'capacitor' | 'maquina'> & Partial<Pick<EnrolamentoDesenho, 'grupos'>>;
+
+/** Sem bobina auxiliar no desenho não há capacitor nem chave de partida para mostrar. */
+const semPartida = (R: EntradaCap): boolean => !!R.grupos && semAuxiliar({ mono: R.mono, grupos: R.grupos });
 
 /** O que o desenho mostra: capacitores de partida e permanentes (HTML:1221-1230). */
 export function conjuntoCapacitores(R: EntradaCap | null | undefined): ConjuntoCapacitores | null {
-  if (!R || !R.mono || R.maquina === 'ger' || R.partida === 'fd') return null;
+  if (!R || !R.mono || R.maquina === 'ger' || R.partida === 'fd' || semPartida(R)) return null;
   const P = lerCapacitor(R.capacitor, R.tensao);
   const pt = R.partida;
   const grp = (x: ItemCapacitor | null, lig: '' | 'P' | 'S'): GrupoCapacitor => ({
@@ -109,7 +113,7 @@ export function conjuntoCapacitores(R: EntradaCap | null | undefined): ConjuntoC
  * opção a frase continua igual à do protótipo (teste de ouro em geometria.test.ts).
  */
 export function fraseCapacitor(R: EntradaCap | null | undefined, revisada = false): string {
-  if (!R || !R.mono || R.maquina === 'ger') return '';
+  if (!R || !R.mono || R.maquina === 'ger' || semPartida(R)) return '';
   const c = conjuntoCapacitores(R);
   const pt = R.partida;
   const fm = (v: number): string => nf(v, v % 1 ? 1 : 0);

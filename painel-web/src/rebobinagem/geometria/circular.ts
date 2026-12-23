@@ -3,9 +3,10 @@
  * entre grupos por dentro. Porte de `circSVG` (HTML:1153-1192) e de `focusUI` (HTML:1262-1277).
  */
 import { Bobina, EnrolamentoDesenho } from '../tipos';
-import { descricaoFim, etiquetaPonta, ligacaoGrupos, nomesFases, RamoLigacao } from '../ligacao';
+import { descricaoFim, etiquetaPonta, ligacaoGrupos, nomesFases, RamoLigacao, semAuxiliar, polosSalientes, RECUO_SALIENTE } from '../ligacao';
 import { DOIS_PI, GRAU } from '../util';
 import { ComandoCaminho, Desenho, Folha } from './primitivas';
+import { espirasDeSombra } from './sombra';
 
 export interface OpcoesCircular {
   /** "Bobinas em mola" (`DRAW.mola`): bobinas onduladas. */
@@ -53,12 +54,15 @@ export const TEXTOS_CIRCULAR = {
   focoVazio: 'Toque em um grupo no desenho, ou escolha na lista, para ver só ele com a entrada, a saída e para onde cada ponta vai.',
 } as const;
 
-/** Legenda das cores do cobre: uma entrada por fase. */
-export function legendaFases(mono: boolean): Array<{ fase: number; rotulo: string }> {
+/**
+ * Legenda das cores do cobre: uma entrada por fase. No monofásico, `segundo` diz o que acompanha o principal: o
+ * auxiliar, a espira de sombra (polo sombreado) ou nada (a ficha só traz o principal).
+ */
+export function legendaFases(mono: boolean, segundo: 'auxiliar' | 'sombra' | 'nada' = 'auxiliar'): Array<{ fase: number; rotulo: string }> {
   return mono
     ? [
         { fase: 0, rotulo: 'Principal (trabalho)' },
-        { fase: 1, rotulo: 'Auxiliar (partida)' },
+        ...(segundo === 'nada' ? [] : [{ fase: 1, rotulo: segundo === 'sombra' ? 'Espira de sombra' : 'Auxiliar (partida)' }]),
       ]
     : [
         { fase: 0, rotulo: 'Fase U' },
@@ -77,7 +81,8 @@ export function desenharCircular(
   const passoGraus = 360 / Z;
   const ang = (i: number): number => (-90 + (i + 0.5) * passoGraus) * GRAU;
   const P = (r: number, t: number): [number, number] => [C + r * Math.cos(t), C + r * Math.sin(t)];
-  const nb = R.mono ? 2 : 3;
+  const saliente = polosSalientes(R);
+  const nb = semAuxiliar(R) ? 1 : R.mono ? 2 : 3;
   let nMax = 1;
   R.grupos.forEach((g) => {
     nMax = Math.max(nMax, g.bobinas.length);
@@ -126,7 +131,7 @@ export function desenharCircular(
       .forEach(({ c, ci }, lv) => {
         const ids = { fase: c.fase, grupo: gi, bobina: ci };
         const rr = r0 + c.fase * bandW + lv * step;
-        const d = occ[c.a % Z] > 1 || occ[c.b % Z] > 1 ? passoGraus * 0.17 * GRAU : 0;
+        const d = saliente ? -passoGraus * RECUO_SALIENTE * GRAU : occ[c.a % Z] > 1 || occ[c.b % Z] > 1 ? passoGraus * 0.17 * GRAU : 0;
         const ta = ang(c.a) - d;
         const tb = ang(c.b) + d;
         lo = Math.min(lo, c.a);
@@ -220,13 +225,39 @@ export function desenharCircular(
     if (Z <= 60 || i % 2 === 0) F.texto(q[0], q[1] + 2.9, i + 1, 'numero-ranhura', { ranhura: i });
   }
 
-  const off = passoGraus * 0.3 * GRAU;
+  // Espira de sombra: um anel achatado entre as ranhuras e a primeira bobina, no fim de cada polo.
+  espirasDeSombra(R).forEach((e) => {
+    const t1 = ang(e.ini);
+    const t2 = ang(e.fim);
+    const [ri, rf] = [RS + sr + 1.5, RS + sr + 7];
+    const grande = t2 - t1 > Math.PI ? 1 : 0;
+    const p1 = P(rf, t1);
+    const p2 = P(rf, t2);
+    const p3 = P(ri, t2);
+    const p4 = P(ri, t1);
+    F.caminho(
+      [
+        { c: 'M', x: p1[0], y: p1[1] },
+        { c: 'A', rx: rf, ry: rf, rot: 0, grande, varrer: 1, x: p2[0], y: p2[1] },
+        { c: 'L', x: p3[0], y: p3[1] },
+        { c: 'A', rx: ri, ry: ri, rot: 0, grande, varrer: 0, x: p4[0], y: p4[1] },
+        { c: 'Z' },
+      ],
+      'espira-sombra',
+      { fase: 1, grupo: e.grupo },
+    );
+  });
+
+  // Nos polos salientes as pontas ficam em cima dos lados da própria bobina: o vão é largo e leva as de dois polos.
+  const off = saliente ? -passoGraus * RECUO_SALIENTE * GRAU : passoGraus * 0.3 * GRAU;
+  const daLetra = saliente ? 6 : passoGraus * 0.42;
   const rIn = RS - sr;
   const endT = (gi: number, isE: boolean): number => (isE ? ang(infos[gi].eA) - off : ang(infos[gi].sB) + off);
   let li = 0;
+  const etiquetas: number[][] = [];
   const marca = (t: number, fase: number, isE: boolean, gi: number): void => {
     const q = P(rIn - 2.5, t);
-    const e = P(rIn - 11, t + (isE ? -1 : 1) * passoGraus * 0.42 * GRAU);
+    const e = P(rIn - 11, t + (isE ? -1 : 1) * daLetra * GRAU);
     const ids = { fase, grupo: gi };
     F.circulo(q[0], q[1], 2.6, 'marca-ponta', ids, !isE);
     F.texto(e[0], e[1] + 4, isE ? 'E' : 'S', 'letra-ponta', ids);
@@ -239,8 +270,19 @@ export function desenharCircular(
         const tout = endT(st.grupo, !st.entra);
         const ids = { fase: ph, grupo: st.grupo };
         const lead = (t: number, n: string | number): void => {
-          const rt = 104 - (li++ % 3) * 18;
-          const q = P(rt - 9, t);
+          let rt = 104 - (li++ % 3) * 18;
+          let q = P(rt - 9, t);
+          // Duas pontas quase no mesmo ângulo (o Dahlander tem o meio de uma fase ao lado do começo de outra): a
+          // etiqueta que cairia em cima de outra vai para o raio livre mais perto.
+          const livre = ([x, y]: number[]): boolean => etiquetas.every(([a, b]) => Math.abs(a - x) >= 17 || Math.abs(b - y) >= 15);
+          if (!livre(q)) {
+            const outro = [104, 86, 68, 50, 122].find((r) => livre(P(r - 9, t)));
+            if (outro) {
+              rt = outro;
+              q = P(rt - 9, t);
+            }
+          }
+          etiquetas.push(q);
           const p1 = P(rIn - 5, t);
           const p2 = P(rt, t);
           F.caminho(
@@ -324,7 +366,8 @@ export function focoCircular(
 ): FocoCircular {
   const Z = R.Z;
   const nm = nomesFases(R.mono);
-  const pn = R.mono ? ['Só o principal (trabalho)', 'Só o auxiliar (partida)'] : ['Só a fase U', 'Só a fase V', 'Só a fase W'];
+  // Sem auxiliar só há um enrolamento: escolher "só o principal" não muda nada.
+  const pn = semAuxiliar(R) ? [] : R.mono ? ['Só o principal (trabalho)', 'Só o auxiliar (partida)'] : ['Só a fase U', 'Só a fase V', 'Só a fase W'];
   const E = (v: boolean): string => (v ? 'E (começo)' : 'S (fim)');
   const opcoes: OpcaoFoco[] = [{ chave: 'all', rotulo: 'Tudo' }];
   pn.forEach((t, i) => opcoes.push({ chave: 'ph' + i, rotulo: t }));

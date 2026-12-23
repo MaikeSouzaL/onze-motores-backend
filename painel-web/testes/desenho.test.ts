@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { geometria, ligacaoGrupos, trocarMetal, tresD } from '@/rebobinagem';
 import { CABOS_DOS_GRUPOS, codificarExtras, conferirPolos, formDeMotor, formVazio, lerExtras, modoDosGrupos, payloadDeForm, type FormMotor } from '@/lib/motorForm';
-import { analisarForm, fichaTextoDeForm, ferroDe, motivoSemDesenho } from '@/desenho/ficha';
+import { analisarForm, fichaTextoDeForm, ferroDe } from '@/desenho/ficha';
 import { visaoDoFechamento } from '@/desenho/fechamento';
 
 function triCompleto(): FormMotor {
@@ -92,11 +92,29 @@ describe('análise do formulário', () => {
     expect(a.estado).toBe('faltam');
   });
 
-  it('Dahlander, bifásico e ventilador não têm desenho automático', () => {
-    expect(analisarForm({ ...triCompleto(), modelo: 'Dahlander 4/8' }).estado).toBe('sem-desenho');
-    expect(motivoSemDesenho('motor bifásico')).not.toBeNull();
-    expect(motivoSemDesenho('Ventilador de teto')).not.toBeNull();
-    expect(motivoSemDesenho('WEG W22')).toBeNull();
+  it('Dahlander, bifásico e ventilador no nome: tem os dados, tem desenho', () => {
+    for (const modelo of ['Dahlander 4/8', 'motor bifásico', 'Ventilador de teto', 'Exaustor']) {
+      expect(analisarForm({ ...triCompleto(), modelo }).estado, modelo).toBe('pronto');
+      expect(analisarForm({ ...monoCompleto(), modelo }).estado, modelo).toBe('pronto');
+    }
+  });
+
+  it('falta só o que não muda o desenho: sai o desenho e o aviso diz o que falta', () => {
+    const a = analisarForm({ ...triCompleto(), voltagem: '', espirasTri: '' });
+    if (a.estado !== 'pronto') throw new Error(a.estado);
+    expect(a.soDesenho).toBe(true);
+    expect(a.R.avisos[0].codigo).toBe('ficha_incompleta');
+    const m = analisarForm({ ...monoCompleto(), aux: [] });
+    if (m.estado !== 'pronto') throw new Error(m.estado);
+    expect(m.R.avisos[0].codigo).toBe('falta_auxiliar');
+    expect(m.R.grupos.every((g) => g.fase === 0)).toBe(true);
+  });
+
+  it('ranhuras contadas errado: desenha com a contagem que fecha e avisa', () => {
+    const a = analisarForm({ ...monoCompleto(), ranhuras: String(Number(monoCompleto().ranhuras) + 1) });
+    if (a.estado !== 'pronto') throw new Error(a.estado);
+    expect(a.R.Z).toBe(Number(monoCompleto().ranhuras));
+    expect(a.R.avisos[0].codigo).toBe('ranhuras_nao_fecham');
   });
 
   it('dados que não fecham não derrubam a tela', () => {
@@ -214,11 +232,25 @@ describe('partida do trifásico, duas velocidades, Steinmetz e polo sombreado', 
     expect(geometria.steinmetz(a.R)?.titulo).toBe('Rede monofásica de 220 V');
   });
 
-  it('Dahlander e polo sombreado escolhidos no cadastro: sem desenho, com a tabela de cada velocidade', () => {
+  it('Dahlander escolhido no cadastro: desenha as bobinas e as duas velocidades', () => {
     const a = analisarForm({ ...triCompleto(), especial: 'dc' });
-    expect(a).toEqual({ estado: 'sem-desenho', motivo: 'Dahlander', especial: 'dc' });
-    const s = analisarForm({ ...monoCompleto(), especial: 'ps' });
-    expect(s.estado).toBe('sem-desenho');
+    if (a.estado !== 'pronto') throw new Error(a.estado);
+    expect(a.R.especial).toBe('dc');
+    expect(visaoDoFechamento(a.R, 0, false).rotulos).toHaveLength(2);
+    expect(visaoDoFechamento(a.R, 1, false).esquema).not.toBeNull();
+  });
+
+  it('polo sombreado: sem auxiliar sai com a espira de sombra; com auxiliar anotado, vale o auxiliar', () => {
+    const s = analisarForm({ ...monoCompleto(), especial: 'ps', aux: [] });
+    if (s.estado !== 'pronto') throw new Error(s.estado);
+    expect(geometria.desenharCircular(s.R).primitivas.some((p) => p.estilo === 'espira-sombra')).toBe(true);
+    const c = analisarForm({ ...monoCompleto(), especial: 'ps' });
+    if (c.estado !== 'pronto') throw new Error(c.estado);
+    expect(c.R.grupos.some((g) => g.fase === 1)).toBe(true);
+    // Sem os dados do desenho ainda dá para ver como ligar.
+    const vazio = analisarForm({ ...triCompleto(), especial: 'dc', ranhuras: '' });
+    if (vazio.estado !== 'faltam') throw new Error(vazio.estado);
+    expect(vazio.especial).toBe('dc');
     expect(geometria.duasVelocidades('dc')?.passos[1].unir).toBe('1U, 1V e 1W juntos');
   });
 });

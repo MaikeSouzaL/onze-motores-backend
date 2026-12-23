@@ -6,6 +6,7 @@ import { EnrolamentoDesenho } from '../tipos';
 import { nomesFases } from '../ligacao';
 import { maximo } from '../util';
 import { Desenho, Folha } from './primitivas';
+import { espirasDeSombra } from './sombra';
 
 export interface OpcoesPlanificado {
   /** Largura disponível na tela, px (o protótipo lê a do contêiner; padrão 640). */
@@ -92,6 +93,14 @@ export function desenharPlanificado(R: EnrolamentoDesenho, opcoes: OpcoesPlanifi
     });
     if (meio > W) meio -= Z * pt;
     if (R.grupos.length <= 36) F.texto(meio, topo - 5, nomes[g.fase] + cont[g.fase], 'rotulo-grupo', { fase: g.fase, grupo: gi });
+  });
+  espirasDeSombra(R).forEach((e) => {
+    [0, -Z].forEach((sh) => {
+      const xa = x(e.ini + sh);
+      const xb = x(e.fim + sh);
+      if (xb < 0 || xa > W) return;
+      F.retangulo(xa, yT + 7, Math.max(3, xb - xa), yB - yT - 14, 'espira-sombra', { fase: 1, grupo: e.grupo }, 4);
+    });
   });
   const base = F.desenho(W, H, 'Esquema planificado do enrolamento, com ' + Z + ' ranhuras.');
   return { ...base, espessuraTraco: Math.max(1.1, Math.min(2.6, pt * 0.17)), passoRanhura: pt, yTopo: yT, yBase: yB };

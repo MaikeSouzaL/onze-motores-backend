@@ -153,15 +153,20 @@ describe('enrolamento no formulário', () => {
     expect(novasEspiras).toEqual({ n: 'trif', f: o.f, es: [26], ps: [8, 10], pt: '1:8:10', pg: [[8, 10]], cm: 'dupla', lg: 'Triângulo', r: 2.4 });
   });
 
-  it('a ficha incompleta passa a desenhar quando o admin escreve o enrolamento', () => {
+  it('o desenho deixa de ser suposto quando o admin escreve o enrolamento', () => {
     const i = ficha({ enrolamentos: [] });
-    expect(analisarAcervo(i).estado).toBe('faltam');
+    const primeiroAviso = (x: typeof i) => {
+      const a = analisarAcervo(x);
+      return a.estado === 'pronto' ? a.R.avisos[0]?.codigo : a.estado;
+    };
+    expect(primeiroAviso(i)).toBe('passos_supostos');
     const f = formDeFicha(i);
     f.enrolamentos = [{ ...formDoEnrolamento(null), fios: '1x18', passos: '8, 10', espiras: '24' }];
     const r = lerFormFicha(i, f);
     expect(r.erros).toEqual({});
     expect(r.corpo).toEqual({ enrolamentos: [{ n: 'trif', f: [[1, 18]], ps: [8, 10], es: [24] }] });
     expect(analisarAcervo(r.previa).estado).toBe('pronto');
+    expect(primeiroAviso(r.previa)).not.toBe('passos_supostos');
   });
 
   it('com erro num enrolamento, a lista não vai ao servidor e o erro aponta o campo', () => {

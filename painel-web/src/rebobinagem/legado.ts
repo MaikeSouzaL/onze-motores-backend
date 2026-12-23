@@ -16,7 +16,7 @@ import {
 } from './acervo';
 import { areaAwg, AWG_MAX, AWG_MIN } from './awg';
 import { lerCapacitor } from './capacitor';
-import { FichaEntrada } from './ficha';
+import { calculaSemAuxiliar, comPolosSalientes, FichaEntrada } from './ficha';
 import { layoutTri } from './enrolamento';
 
 /** O que impede o desenho. `campo` é o nome do campo salvo, para a tela levar direto a ele. */
@@ -46,6 +46,9 @@ export interface LeituraMotor {
     ranhuras: number;
     potenciaCv: number;
     gerador: boolean;
+    /** Grupos por fase anotados e polos pela rotação da placa, quando há: dizem se o motor pode ter polos consequentes. */
+    gruposPorFase?: number;
+    polosDaPlaca?: number;
   };
 }
 
@@ -79,7 +82,8 @@ export interface MotorSalvo {
 /* ------------------------------------------------------------------ */
 
 /** Confere a ficha numérica do mesmo jeito que `calcularFicha`, sem calcular. */
-export function conferirFaltas(F: FichaEntrada): Faltante[] {
+export function conferirFaltas(ficha: FichaEntrada): Faltante[] {
+  const F = comPolosSalientes(ficha);
   const f: Faltante[] = [];
   const falta = (campo: string, codigo: string, texto: string): void => {
     f.push({ campo, codigo, texto });
@@ -97,7 +101,7 @@ export function conferirFaltas(F: FichaEntrada): Faltante[] {
   const bitola = (n: number): boolean => n >= AWG_MIN && n <= AWG_MAX;
   if (F.tipo === 'mono') {
     bobinas(F.passosPrincipal, F.espirasPrincipal, 'passe', 'espiras', 'principal');
-    bobinas(F.passosAux, F.espirasAux, 'auxiliar.passe', 'auxiliar.espiras', 'auxiliar');
+    if (!calculaSemAuxiliar(F)) bobinas(F.passosAux, F.espirasAux, 'auxiliar.passe', 'auxiliar.espiras', 'auxiliar');
     if (!bitola(F.awgPrincipal)) falta('bitolaFio', 'falta_bitola', 'Informe a bitola do fio (AWG de ' + AWG_MIN + ' a ' + AWG_MAX + ').');
   } else {
     if (!(F.espirasTri > 0)) falta('espiras', 'faltam_espiras_bobina', 'Informe as espiras por bobina.');
@@ -122,9 +126,13 @@ export const CODIGOS_DE_FALTA: readonly string[] = [
 
 /** Lê um registro do acervo. A `ficha` é exatamente a do protótipo (`fichaF(bancoFicha(m))`). */
 export function lerRegistroAcervo(r: RegistroAcervo): LeituraMotor {
-  const txt = registroParaFichaTexto(r);
-  const F = fichaTextoParaEntrada(txt);
   const sup: Suposicao[] = [];
+  let txt = registroParaFichaTexto(r);
+  if (txt.xtipo === 'tri' && +(txt.xZ || 0) > 0 && +(txt.xZ || 0) % 3 !== 0) {
+    sup.push({ campo: 'fase', codigo: 'mono_pelas_ranhuras', texto: 'Com ' + txt.xZ + ' ranhuras não existe trifásico (não divide por 3): li como o principal de um monofásico.' });
+    txt = registroParaFichaTexto({ ...r, t: 'm' });
+  }
+  const F = fichaTextoParaEntrada(txt);
   if (!(r.p && r.p > 0)) sup.push({ campo: 'polos', codigo: 'polos_padrao', texto: 'Polos não informados: usei 4.' });
   if (!listaTensoes(r.v).length) sup.push({ campo: 'voltagem', codigo: 'tensao_padrao', texto: 'Voltagem não informada: usei ' + (r.t === 'm' ? '127' : '220') + ' V.' });
   if (!r.hz) sup.push({ campo: 'frequencia', codigo: 'frequencia_padrao', texto: 'Frequência não informada: usei 60 Hz.' });
@@ -135,7 +143,7 @@ export function lerRegistroAcervo(r: RegistroAcervo): LeituraMotor {
     fichaTexto: txt,
     faltando,
     suposicoes: sup,
-    resumo: { tipo: F.tipo, polos: F.polos, ranhuras: F.ranhuras, potenciaCv: r.cv || 0, gerador: /gerador|alternador/i.test(r.a || '') },
+    resumo: { tipo: F.tipo, polos: F.polos, ranhuras: F.ranhuras, potenciaCv: r.cv || 0, gerador: /gerador|alternador/i.test(r.a || ''), gruposPorFase: ((r.e || []).find((e) => e.n === 'prin') || (r.e || [])[0])?.gf },
   };
 }
 
@@ -208,14 +216,52 @@ function escolherLeituraPasse(nums: number[], ts: number): { passos: number[]; c
   const cabe = (m: number): boolean => ts > 0 && m <= ts - 1 + 1e-9 && m >= 1 && (ts - 1 - m) % 2 === 0;
   if (cabe(max)) return { passos: nums.slice(), comoIntervalo: false, certo: true };
   if (cabe(max - 1)) return { passos: nums.map((x) => x - 1), comoIntervalo: true, certo: true };
+  // Nenhuma das duas fecha certinho, mas só a "1:x" cabe no polo (bobina de passo inteiro): é ela.
+  if (ts > 0 && max > ts + 1e-9 && max - 1 <= ts + 1e-9 && Math.min(...nums) > 1) return { passos: nums.map((x) => x - 1), comoIntervalo: true, certo: false };
   return { passos: nums.slice(), comoIntervalo: false, certo: false };
 }
 
 const dec = (a: number, b: number): number => b - a;
 
-function listaPasse(t: unknown): { nums: number[]; dupla: boolean } {
+/**
+ * Os números do passe. "2 × 6-8-10 + 2 × 6-8" são dois tipos de grupo: o "2 ×" é a quantidade de grupos, não um passo, e
+ * vale o grupo com mais bobinas (`outros` avisa que há mais de um tipo). "6-810" é "6-8-10" com um traço esquecido.
+ */
+function listaPasse(t: unknown, Z = 0): { nums: number[]; dupla: boolean; outros: boolean; grudado: boolean } {
   const s = String(t == null ? '' : t);
-  return { nums: (s.match(/\d+/g) || []).map(Number).filter((x) => x >= 1), dupla: /\d\s*d\b/i.test(s) || /dupla/i.test(s) };
+  let grudado = false;
+  const separar = (n: number): number[] => {
+    if (!(Z > 0) || n <= Z) return [n];
+    const d = String(n);
+    for (let i = 1; i < d.length; i++) {
+      const [a, b] = [Number(d.slice(0, i)), Number(d.slice(i))];
+      if (a >= 1 && b - a === 2 && b <= Z) {
+        grudado = true;
+        return [a, b];
+      }
+    }
+    return [n];
+  };
+  const listas = (/\d\s*[x×*]\s*\d/i.test(s) ? s.replace(/\d+\s*[x×*]\s*(?=\d)/gi, '').split('+') : [s])
+    .map((p) => (p.match(/\d+/g) || []).map(Number).filter((x) => x >= 1).flatMap(separar))
+    .filter((l) => l.length);
+  const nums = listas.reduce<number[]>((m, l) => (l.length > m.length ? l : m), []);
+  return { nums, dupla: /\d\s*d\b/i.test(s) || /dupla/i.test(s), outros: listas.some((l) => l.join() !== nums.join()), grudado };
+}
+
+/** Trifásico: a leitura do passe ("1:x" ou distância) que dá exatamente os passos de um enrolamento de camada única. */
+function leituraQueFechaTri(nums: number[], Z: number, polos: number): number[] | null {
+  const q = Z / (3 * polos);
+  if (!(q >= 1) || Math.abs(q - Math.round(q)) > 1e-9) return null;
+  const unicos = (l: number[]): string =>
+    l
+      .slice()
+      .sort(dec)
+      .filter((x, i, a) => a.indexOf(x) === i)
+      .join();
+  const formatos = q === 1 ? (['conc'] as const) : q % 2 === 0 ? (['conc', 'polos', 'imb', 'imbc'] as const) : (['conc', 'polos', 'imbc'] as const);
+  const passosDosFormatos = formatos.map((t) => unicos(layoutTri(Z, polos / 2, t, Math.floor(Z / polos), false).bobinas.filter((c) => c.fase === 0).map((c) => c.passo)));
+  return [nums.map((x) => x - 1), nums].find((l) => passosDosFormatos.includes(unicos(l))) ?? null;
 }
 
 /** Lê um motor salvo no app. Nunca lança exceção; veja `LeituraMotor`. */
@@ -244,7 +290,9 @@ export function lerMotorSalvo(m: MotorSalvo): LeituraMotor {
   const faseTxt = String(m.fase == null ? '' : m.fase).trim();
   const auxPasse = listaPasse(auxiliar && auxiliar.passe).nums;
   let tipo: 'mono' | 'tri';
-  if (/^1|mono/i.test(faseTxt)) tipo = 'mono';
+  // "Bifásico" é o monofásico ligado em duas fases (220 V entre fases).
+  const bifasico = /^2|bif[aá]s/i.test(faseTxt);
+  if (bifasico || /^1|mono/i.test(faseTxt)) tipo = 'mono';
   else if (/^3|tri/i.test(faseTxt)) tipo = 'tri';
   else {
     tipo = auxPasse.length || (auxiliar && String(auxiliar.espiras || '').trim()) ? 'mono' : 'tri';
@@ -288,7 +336,8 @@ export function lerMotorSalvo(m: MotorSalvo): LeituraMotor {
     }
   }
   // enrolamento principal / trifásico
-  const pp = listaPasse(m.passe);
+  const pp = listaPasse(m.passe, Z);
+  if (pp.grudado) supor('passe', 'passe_grudado', 'No passe anotado (' + String(m.passe) + ') faltava um traço: li ' + pp.nums.join('-') + '.');
   const esp = numeros(m.espiras).map(Math.round);
   const fio = lerFios(m.bitolaFio);
   if (fio.alternativas) supor('bitolaFio', 'bitola_alternativa', 'Bitola com mais de um valor: usei o primeiro.');
@@ -317,6 +366,7 @@ export function lerMotorSalvo(m: MotorSalvo): LeituraMotor {
   };
   const passosTxt = (spans: number[]): string => spans.map((s) => '1:' + (s + 1)).join(', ');
   if (tipo === 'mono') {
+    if (bifasico) txt.xRede = 'ff';
     if (pp.nums.length) {
       const l = escolherLeituraPasse(pp.nums, ts);
       txt.xMp = passosTxt(l.passos);
@@ -330,7 +380,11 @@ export function lerMotorSalvo(m: MotorSalvo): LeituraMotor {
       txt.xMawg = String(eq.awg);
       txt.xMk = String(eq.fios);
     }
-    const ap = listaPasse(auxiliar && auxiliar.passe).nums;
+    const la = listaPasse(auxiliar && auxiliar.passe, Z);
+    const ap = la.nums;
+    if (pp.outros || la.outros) {
+      supor('passe', 'grupos_diferentes', 'A ficha tem grupos diferentes no ' + (pp.outros ? 'principal' : 'auxiliar') + ' (' + String(pp.outros ? m.passe : auxiliar?.passe).trim() + '): desenhei todos iguais ao maior, ' + (pp.outros ? pp.nums : ap).join('-') + '.');
+    }
     if (ap.length) {
       const l = escolherLeituraPasse(ap, ts);
       txt.xAp = passosTxt(l.passos);
@@ -361,7 +415,9 @@ export function lerMotorSalvo(m: MotorSalvo): LeituraMotor {
     if (pp.nums.length) {
       const l = escolherLeituraPasse(pp.nums.slice().sort(dec), ts);
       spans = l.passos;
-      if (!l.certo) {
+      const exata = l.certo ? null : leituraQueFechaTri(pp.nums, Z, polos);
+      if (exata) spans = exata;
+      else if (!l.certo) {
         // tenta a outra leitura contra o desenho real antes de desistir
         const tentativas = [pp.nums, pp.nums.map((x) => x - 1)];
         const p = polos / 2;
@@ -407,6 +463,6 @@ export function lerMotorSalvo(m: MotorSalvo): LeituraMotor {
     fichaTexto: txt,
     faltando,
     suposicoes: sup,
-    resumo: { tipo, polos, ranhuras: Z, potenciaCv: pot ? pot.cv : 0, gerador: !!pot && pot.unidade === 'kva' },
+    resumo: { tipo, polos, ranhuras: Z, potenciaCv: pot ? pot.cv : 0, gerador: !!pot && pot.unidade === 'kva', gruposPorFase: numeros(m.gruposPorFase)[0], polosDaPlaca: polos || undefined },
   };
 }

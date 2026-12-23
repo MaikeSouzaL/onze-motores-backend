@@ -3,7 +3,8 @@
  * (estrela-triângulo, série-paralelo, enrolamento parcial...), a rede monofásica com capacitor (Steinmetz), as duas
  * velocidades (Dahlander, dois enrolamentos) e o polo sombreado. São quadros de "o que vai em cada fase".
  */
-import { geometria, type ResultadoFicha, type TipoLigacaoEspecial } from '@/rebobinagem';
+import { geometria, type ResultadoFicha } from '@/rebobinagem';
+import type { TipoDaPlaca } from './ficha';
 
 function Quadro({ c }: { c: geometria.ComoLigar }) {
   return (
@@ -76,9 +77,8 @@ export function LigacoesDoTrifasico({ R }: { R: ResultadoFicha }) {
   );
 }
 
-/** Sem desenho automático (Dahlander, polo sombreado): como ligar cada velocidade. */
-export function LigacaoSemDesenho({ especial, motivo }: { especial?: string; motivo: string }) {
-  const tipo = especial === 'dc' || especial === 'dv' || especial === 'ps' ? (especial as TipoLigacaoEspecial) : motivo === 'Dahlander' ? 'dahlander' : null;
+/** Dahlander, dois enrolamentos ou polo sombreado ainda sem os dados do desenho: pelo menos como ligar os cabos. */
+export function LigacaoSemDesenho({ tipo }: { tipo?: TipoDaPlaca }) {
   const c = tipo ? geometria.duasVelocidades(tipo) : null;
   if (!c) return null;
   return (

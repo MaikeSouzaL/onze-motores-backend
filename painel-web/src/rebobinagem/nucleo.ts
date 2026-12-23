@@ -397,6 +397,9 @@ function calcularNucleo0(entrada: EntradaNucleo, refs: Referencias): ResultadoNu
     const l = layoutTri(Z, p, t, yv, irr);
     lay = l;
     tipo = l.tipo || (t as TipoEnrolamento);
+    // Antes o passo era trocado em silêncio (QA D-014: 20 com 36 ranhuras e 4 polos virava 9 sem aviso). Fora da camada dupla o
+    // passo nem entra na conta: esse caso tem o aviso próprio no fim.
+    if (tipo === 'dupla' && num(I.passo) > Math.floor(tsl)) av('passo_maior_polar', 'O passo ' + I.passo + ' passa do passo polar (' + Math.floor(tsl) + ' ranhuras). Usei ' + yv + '.');
     if (irr) {
       const im = conferirIrregular(l, Z, p, p2);
       if ('erro' in im) return im.erro;
@@ -904,6 +907,14 @@ function calcularNucleo0(entrada: EntradaNucleo, refs: Referencias): ResultadoNu
   }
   if (By != null && By > 1.65) {
     av('coroa_saturada', 'Coroa saturada (' + nf(By, 2) + ' T). Reduza a indução ou confira a altura da coroa.');
+  }
+
+  // O passo digitado só entra na camada dupla do trifásico; nos outros esquemas os passos saem do próprio enrolamento (QA D-014).
+  if (num(I.passo) > 0 && tipo !== 'dupla') {
+    av(
+      'passo_ignorado',
+      'O passo ' + I.passo + ' que você digitou só vale na camada dupla. Neste enrolamento os passos saem do próprio esquema; para escolher o passo, troque para camada dupla na aba Montagem.',
+    );
   }
 
   const R: ResultadoNucleo = {

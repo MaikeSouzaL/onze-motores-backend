@@ -70,6 +70,8 @@ function estiloDe(e: EstiloGeo, cobre: string): Estilo {
       return { traco: cobre, espessura: 1.8, pontaRedonda: true };
     case 'lado-bobina':
       return { traco: cobre, espessura: 2.6, pontaRedonda: true };
+    case 'espira-sombra':
+      return { traco: cobre, espessura: 3.2, pontaRedonda: true };
     case 'seta':
       return { preenchimento: cobre, traco: cobre, espessura: 1 };
     case 'rotulo-grupo':
@@ -206,11 +208,14 @@ export const DesenhoSvg = React.memo(function DesenhoSvg({
   );
 });
 
-export function legendaDasFases(monofasico: boolean): Array<{ fase: number; nome: string }> {
+/** O que acompanha o principal no monofásico: o auxiliar, a espira de sombra (polo sombreado) ou nada. */
+export type SegundoDoMono = 'auxiliar' | 'sombra' | 'nada';
+
+export function legendaDasFases(monofasico: boolean, segundo: SegundoDoMono = 'auxiliar'): Array<{ fase: number; nome: string }> {
   return monofasico
     ? [
         { fase: 0, nome: 'Principal' },
-        { fase: 1, nome: 'Auxiliar' },
+        ...(segundo === 'nada' ? [] : [{ fase: 1, nome: segundo === 'sombra' ? 'Espira de sombra' : 'Auxiliar' }]),
       ]
     : [
         { fase: 0, nome: 'Fase U' },
@@ -220,10 +225,10 @@ export function legendaDasFases(monofasico: boolean): Array<{ fase: number; nome
 }
 
 /** Traço curto na cor da fase e o nome ao lado. */
-export function LegendaFases({ monofasico = false, className }: { monofasico?: boolean; className?: string }) {
+export function LegendaFases({ monofasico = false, segundo, className }: { monofasico?: boolean; segundo?: SegundoDoMono; className?: string }) {
   return (
     <ul className={cn('m-0 flex list-none flex-wrap gap-x-5 gap-y-1 p-0', className)} aria-label="Cores das fases">
-      {legendaDasFases(monofasico).map((item) => (
+      {legendaDasFases(monofasico, segundo).map((item) => (
         <li key={item.fase} className="flex items-center gap-2 text-[13px] text-texto2">
           <span aria-hidden className="h-[3px] w-[18px] rounded-full" style={{ background: corDaFase(item.fase, monofasico) }} />
           {item.nome}

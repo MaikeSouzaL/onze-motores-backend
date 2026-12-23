@@ -9,6 +9,7 @@
 import { EnrolamentoDesenho } from '../tipos';
 import { ramosEquilibrados } from '../enrolamento';
 import { fraseCapacitor } from '../capacitor';
+import { dahlander, semAuxiliar, temEspiraDeSombra } from '../ligacao';
 import { nf } from '../util';
 import {
   desenharCircuitoMono,
@@ -19,6 +20,7 @@ import {
   desenharLigacaoInterna,
   OpcaoFechamentoTri,
 } from './esquemas';
+import { desenharDahlander, opcoesDahlander, placaDahlander } from './dahlander';
 import { desenharPlaca, GradePlaca, LigacaoPlaca, placaTri, PlacaMotor, TEXTOS_PLACA } from './placa';
 import { Desenho } from './primitivas';
 import { Tradutor, tradutorDe } from './texto-gerador';
@@ -46,6 +48,7 @@ export const TEXTOS_FECHAMENTO = {
 
 /** As formas de fechar o trifásico para o número de pontas (`triConn`). */
 export function opcoesFechamentoTri(R: EnrolamentoDesenho): OpcaoFechamentoTri[] {
+  if (dahlander(R)) return opcoesDahlander(R);
   const vD = R.ligacao === 'D' ? R.tensao : R.tensao / Math.sqrt(3);
   const vY = vD * Math.sqrt(3);
   if (R.pontas === 3) {
@@ -91,6 +94,7 @@ export function opcoesFechamentoTri(R: EnrolamentoDesenho): OpcaoFechamentoTri[]
 
 /** Rótulo do botão de uma opção: "Triângulo paralelo, 220 V". */
 export function rotuloOpcaoTri(o: OpcaoFechamentoTri): string {
+  if (o.velocidade) return `${o.titulo}, ${o.polos} polos`;
   return o.titulo + ', ' + nf(tensaoNominal(o.tensao)) + ' V';
 }
 
@@ -99,6 +103,7 @@ export function rotuloOpcaoTri(o: OpcaoFechamentoTri): string {
  * e dão ramos com a mesma tensão. Vazio quando só há uma opção (série).
  */
 export function ramosPossiveis(R: EnrolamentoDesenho): number[] {
+  if (dahlander(R)) return [];
   if (R.pontas !== 6 && R.pontas !== 3) return [];
   const gp = R.grupos.filter((g) => g.fase === 0).length;
   const ok = [1, 2, 3, 4, 5, 6, 8, 10, 12].filter((n) => gp % n === 0 && (n === 1 || ramosEquilibrados(R, n, R.Z, R.polos / 2, R.distribuicao)));
@@ -142,6 +147,7 @@ export function fechamentoTri(R: EnrolamentoDesenho, opcoes: OpcoesFechamento = 
   const ops = opcoesFechamentoTri(R);
   const sel = opcoes.opcao !== undefined && opcoes.opcao >= 0 && opcoes.opcao < ops.length ? opcoes.opcao : 0;
   const o = ops[sel];
+  if (o.velocidade) return fechamentoDahlander(R, ops, sel, tr);
   const gp = R.grupos.filter((g) => g.fase === 0).length;
   const seis = R.pontas === 6 || R.pontas === 3;
   const esquema = seis ? desenharLigacaoInterna(R, o) : desenharFechamentoTri(o);
@@ -183,6 +189,35 @@ export function fechamentoTri(R: EnrolamentoDesenho, opcoes: OpcoesFechamento = 
     texto: tr(texto),
     dicas: tr(dicas),
     placas,
+    textosPlaca: TEXTOS_PLACA,
+  };
+}
+
+/** Dahlander: as opções são as duas velocidades, na mesma tensão da rede. */
+function fechamentoDahlander(R: EnrolamentoDesenho, ops: OpcaoFechamentoTri[], sel: number, tr: Tradutor): FechamentoTri {
+  const o = ops[sel];
+  const V = nf(tensaoNominal(R.tensao));
+  const texto =
+    o.velocidade === 'baixa'
+      ? `R em 1; S em 2; T em 3. Os cabos 4, 5 e 6 ficam soltos, cada um isolado. Por dentro, as duas metades de cada fase ficam em série, em ${o.modo === 'D' ? 'triângulo' : 'estrela'}: ${o.polos} polos.`
+      : `R em 4; S em 5; T em 6. Unir e isolar: 1, 2 e 3 juntos. A rede entra pelo meio de cada fase e as duas metades ficam em paralelo (dupla estrela): ${o.polos} polos, o dobro da rotação da baixa.`;
+  return {
+    opcoes: ops,
+    rotulos: ops.map(rotuloOpcaoTri),
+    selecionada: sel,
+    ramosPossiveis: [],
+    esquema: desenharDahlander(R, o.velocidade as 'baixa' | 'alta'),
+    metades: null,
+    legendaEsquema: tr(TEXTOS_FECHAMENTO.legendaEsquema),
+    titulo: tr(`${rotuloOpcaoTri(o)}, ${V} V.`),
+    texto: tr(texto),
+    dicas: tr(
+      `Na placa nova, 1, 2 e 3 são 1U, 1V e 1W; 4, 5 e 6 são 2U, 2V e 2W. A rede é a mesma (${V} V) nas duas velocidades. Tire a rede de uma velocidade antes de ligar a outra: o 1, 2 e 3 só podem ser unidos sem rede neles. Confira o sentido nas duas; se uma girar ao contrário, troque duas fases só dela.`,
+    ),
+    placas: ops.map((p, i) => {
+      const q = placaDahlander(i);
+      return { titulo: rotuloOpcaoTri(p), grade: q.grade, ligacoes: q.ligacoes, desenho: desenharPlaca(q.grade, q.ligacoes, tr) };
+    }),
     textosPlaca: TEXTOS_PLACA,
   };
 }
@@ -258,11 +293,11 @@ export function fechamentoTriSimples(R: EnrolamentoDesenho): FechamentoTriSimple
 
 /* ---------- monofásico ---------- */
 
-export type VarianteMono = 'reversivel' | 'seis-cabos' | 'quatro-cabos' | 'dois-cabos';
+export type VarianteMono = 'reversivel' | 'seis-cabos' | 'quatro-cabos' | 'dois-cabos' | 'sem-auxiliar';
 
 export interface FechamentoMono {
   variante: VarianteMono;
-  /** Só em 6 cabos: paralelo (tensão baixa) e, no bivolt, série (tensão alta). */
+  /** Em 6 cabos e sem auxiliar: paralelo (tensão baixa) e, no bivolt, série (tensão alta). */
   opcoes: Array<{ chave: 'P' | 'S'; rotulo: string }>;
   selecionada: number;
   invertido: boolean;
@@ -299,6 +334,38 @@ export function fechamentoMono(R: EnrolamentoDesenho, opcoes: OpcoesFechamento =
     legenda: tr(TEXTOS_FECHAMENTO.legendaInternoMono),
   });
   const base = { textosPlaca: TEXTOS_PLACA, opcoes: [] as FechamentoMono['opcoes'], selecionada: 0, invertido: false };
+  if (semAuxiliar(R)) {
+    const biv = R.bivolt;
+    const ops: FechamentoMono['opcoes'] = biv
+      ? [
+          { chave: 'P', rotulo: V + ' V, em paralelo' },
+          { chave: 'S', rotulo: V2 + ' V, em série' },
+        ]
+      : [{ chave: 'P', rotulo: V + ' V' }];
+    const sel = opcoes.opcao !== undefined && opcoes.opcao >= 0 && opcoes.opcao < ops.length ? opcoes.opcao : 0;
+    const k = ops[sel].chave;
+    const cabos = k === 'S' ? 'Um fio da rede em 1; o outro em 4. Una 2 e 3 entre si e isole.' : `${ff ? 'Uma fase' : 'A fase'} em 1${biv ? ' e 3' : ''}; ${B} em 2${biv ? ' e 4' : ''}.`;
+    const resto = temEspiraDeSombra(R)
+      ? ' Não tem auxiliar, capacitor nem chave: quem faz o motor partir é a espira de sombra. Ele gira do lado do polo sem espira para o lado com espira. Trocar os cabos não inverte o sentido: para inverter, vire o estator de lado.'
+      : ' O auxiliar não está na ficha, então aqui está só o principal. Complete os passos e as espiras do auxiliar para ver a partida (cabos 5 e 6).';
+    return {
+      ...base,
+      variante: 'sem-auxiliar',
+      opcoes: ops,
+      selecionada: sel,
+      esquema: desenharCircuitoMono(R, { rede: { arranjo: k, duasFases: ff } }),
+      titulo: `${ops[sel].rotulo}.`,
+      texto: tr(cabos + resto + dj),
+      fraseCapacitor: '',
+      interno: interno(),
+      placas: biv
+        ? [
+            placaMono(V + ' V', [[1, 3], [2, 4]], [[[1, 3], 'L1'], [[2, 4], 'L2']], tr),
+            placaMono(V2 + ' V', [[1, 3], [2, 4]], [[[1], 'L1'], [[2, 3]], [[4], 'L2']], tr),
+          ]
+        : [placaMono(V + ' V', [[1, 2]], [[[1], 'L1'], [[2], 'L2']], tr)],
+    };
+  }
   if (R.partida === 'rev') {
     return {
       ...base,

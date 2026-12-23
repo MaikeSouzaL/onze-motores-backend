@@ -3,12 +3,15 @@
  * (features/motores/cadastro/formulario.ts): o desenho sai do que o admin digitou, sem salvar nada.
  */
 import {
-  calcularFicha,
-  CODIGOS_DE_FALTA,
+  calcularComNome,
+  comOutraVelocidade,
+  comRanhurasProvaveis,
   conferirFaltas,
   fichaTextoParaEntrada,
-  geometria,
+  leituraCom,
   lerMotorSalvo,
+  polosDaRotacao,
+  type Analise,
   type Faltante,
   type FichaEntrada,
   type FichaTexto,
@@ -91,62 +94,53 @@ export function fichaTextoDeForm(f: FormMotor): FichaTexto {
 
 export const fichaDeForm = (f: FormMotor): FichaEntrada => fichaTextoParaEntrada(fichaTextoDeForm(f));
 
-const SEM_DESENHO = /dahlander|dupla velocidade|bif[aá]sico|ventilador|exaustor/i;
+/** Tipo de duas velocidades ou de polo sombreado: tem quadro de como ligar mesmo sem os dados do desenho. */
+export type TipoDaPlaca = TipoLigacaoEspecial | 'dahlander';
 
-/** Motores que o app ainda não desenha sozinho (o mesmo critério do app). */
-export function motivoSemDesenho(texto: string): string | null {
-  const m = texto.match(SEM_DESENHO);
-  if (!m) return null;
-  const t = m[0].toLowerCase();
-  if (t.startsWith('dahl') || t.startsWith('dupla')) return 'Dahlander';
-  if (t.startsWith('bif')) return 'Bifásico';
-  return 'Motor de ventilador';
-}
-
-/** `suposicoes`: valores que a leitura do cadastro antigo ou da ficha do acervo completou para desenhar (como no app). */
+/**
+ * O que a tela mostra. A decisão é a mesma do app (`rebobinagem/analise.ts`): motor com os dados sempre tem desenho.
+ * `suposicoes`: valores que a leitura do cadastro antigo ou da ficha do acervo completou para desenhar.
+ * `soDesenho`: voltagem, espiras ou fio faltam e entraram com um valor qualquer; as espiras de `R` não são as do motor.
+ */
 export type AnaliseForm =
-  | { estado: 'pronto'; R: ResultadoFicha; F: FichaEntrada; suposicoes?: Suposicao[] }
-  | { estado: 'faltam'; faltas: Faltante[]; erro: string | null }
-  | { estado: 'inconsistente'; erro: string }
-  | { estado: 'sem-desenho'; motivo: string; especial?: string };
+  | { estado: 'pronto'; R: ResultadoFicha; F: FichaEntrada; suposicoes: Suposicao[]; soDesenho: boolean }
+  | { estado: 'faltam'; faltas: Faltante[]; erro: string | null; especial?: TipoDaPlaca }
+  | { estado: 'inconsistente'; erro: string; especial?: TipoDaPlaca };
 
 const NAO_FECHA = 'Os dados não fecham. Confira ranhuras, polos e passos.';
 
-/** O que dá para desenhar com o formulário como está agora. Nunca lança exceção. */
-export function analisarForm(f: FormMotor): AnaliseForm {
-  // Dahlander e polo sombreado escolhidos no cadastro: sem desenho automático, com a tabela de cada velocidade.
-  const especial = extrasDeForm(f).xEspecial;
-  const motivo = geometria.especialSemDesenho(especial as TipoLigacaoEspecial) ?? motivoSemDesenho([f.marca, f.modelo].filter(Boolean).join(' '));
-  if (motivo) return { estado: 'sem-desenho', motivo, especial };
-  try {
-    const F = fichaDeForm(f);
-    const faltas = conferirFaltas(F);
-    if (faltas.length) return { estado: 'faltam', faltas, erro: null };
-    const R = calcularFicha(F);
-    // Polos que não batem com a rotação da placa: é o primeiro aviso da prévia (igual ao app).
-    const polos = conferirPolos(f.polos, f.rotacao, f.frequencia, especial);
-    if (R.ok === false) {
-      if (CODIGOS_DE_FALTA.includes(R.codigo)) return { estado: 'faltam', faltas: [], erro: R.erro };
-      return { estado: 'inconsistente', erro: polos ? `${R.erro} ${polos.texto}` : R.erro };
-    }
-    if (polos) R.avisos.unshift({ codigo: 'polos_contra_rotacao', texto: polos.texto });
-    return { estado: 'pronto', R, F };
-  } catch {
-    return { estado: 'inconsistente', erro: NAO_FECHA };
-  }
+/** Do resultado da biblioteca para o que a tela usa. */
+export function paraTela(a: Analise): AnaliseForm {
+  if (a.R && a.F) return { estado: 'pronto', R: a.R, F: a.F, suposicoes: a.suposicoes, soDesenho: a.soDesenho };
+  // Tipo tirado do nome do motor: não dá para saber se é o triângulo ou o estrela por dentro (por fora ligam igual).
+  const especial = a.fichaBruta.especial ?? (a.especial === 'dc' ? 'dahlander' : a.especial);
+  if (a.estado === 'inconsistente') return { estado: 'inconsistente', erro: a.erro ?? NAO_FECHA, especial };
+  return { estado: 'faltam', faltas: a.faltando, erro: a.erro, especial };
 }
 
-/** De uma leitura (motor salvo ou ficha do acervo) para o desenho: o mesmo `calcularLeitura` do app. Nunca lança exceção. */
-export function analisarLeitura(L: LeituraMotor, motivo: string | null): AnaliseForm {
-  if (motivo) return { estado: 'sem-desenho', motivo };
-  if (!L.ficha) return { estado: 'faltam', faltas: L.faltando, erro: null };
+/** O que dá para desenhar com o formulário como está agora. Nunca lança exceção. */
+export function analisarForm(f: FormMotor): AnaliseForm {
+  const nome = [f.marca, f.modelo].filter(Boolean).join(' ');
+  const analisar = (ranhuras?: number): Analise => {
+    const texto = fichaTextoDeForm(ranhuras ? { ...f, ranhuras: String(ranhuras) } : f);
+    const F = comOutraVelocidade(fichaTextoParaEntrada(texto), f.rotacao, f.frequencia);
+    const faltando = conferirFaltas(F);
+    const leitura: LeituraMotor = {
+      ficha: faltando.length ? null : F,
+      fichaTexto: texto,
+      faltando,
+      suposicoes: [],
+      resumo: { tipo: F.tipo, polos: F.polos, ranhuras: F.ranhuras, potenciaCv: 0, gerador: false, polosDaPlaca: polosDaRotacao(f.rotacao, f.frequencia) || undefined },
+    };
+    const a = calcularComNome(leitura, F, nome);
+    // Polos que não batem com a rotação da placa: é o primeiro aviso da prévia (igual ao app).
+    const polos = conferirPolos(f.polos, f.rotacao, f.frequencia, a.especial);
+    if (!polos) return a;
+    if (a.R) return { ...a, R: { ...a.R, avisos: [{ codigo: 'polos_contra_rotacao', texto: polos.texto }, ...a.R.avisos] } };
+    return a.erro ? { ...a, erro: `${a.erro} ${polos.texto}` } : a;
+  };
   try {
-    const R = calcularFicha(L.ficha);
-    if (R.ok === false) {
-      if (CODIGOS_DE_FALTA.includes(R.codigo)) return { estado: 'faltam', faltas: L.faltando, erro: R.erro };
-      return { estado: 'inconsistente', erro: R.erro };
-    }
-    return { estado: 'pronto', R, F: L.ficha, suposicoes: L.suposicoes };
+    return paraTela(comRanhurasProvaveis(analisar(), analisar));
   } catch {
     return { estado: 'inconsistente', erro: NAO_FECHA };
   }
@@ -159,11 +153,18 @@ export function analisarLeitura(L: LeituraMotor, motivo: string | null): Analise
  */
 export function analisarMotorSalvo(m: MotorSalvo & { marca?: unknown; modelo?: unknown }): AnaliseForm {
   const { bobinagem: _novo, ...resto } = m;
-  const motivo = motivoSemDesenho([m.marca, m.modelo, m.fase].filter(Boolean).map(String).join(' '));
+  const texto = (v: unknown): string => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
+  const nome = [m.marca, m.modelo, m.fase].map(texto).filter(Boolean).join(' ');
+  const analisar = (ranhuras?: number): Analise => {
+    const L = lerMotorSalvo({ ...resto, ...(ranhuras ? { canal: String(ranhuras) } : {}), fase: m.fase ?? '' });
+    const lida = fichaTextoParaEntrada(L.fichaTexto);
+    const F = comOutraVelocidade(lida, texto(m.rotacao), texto(m.frequencia));
+    return calcularComNome(F === lida ? L : leituraCom(L, F), F, nome);
+  };
   try {
-    return analisarLeitura(lerMotorSalvo({ ...resto, fase: m.fase ?? '' }), motivo);
+    return paraTela(comRanhurasProvaveis(analisar(), analisar));
   } catch {
-    return motivo ? { estado: 'sem-desenho', motivo } : { estado: 'inconsistente', erro: NAO_FECHA };
+    return { estado: 'inconsistente', erro: NAO_FECHA };
   }
 }
 

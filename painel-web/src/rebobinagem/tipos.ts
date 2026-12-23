@@ -70,6 +70,8 @@ export interface Grupo {
   sinal: 1 | -1;
   /** Índices em `bobinas`. */
   bobinas: number[];
+  /** Dahlander: a metade da fase em que o grupo entra (0: do cabo 1, 2 ou 3 ao meio; 1: do meio ao fim). */
+  metade?: 0 | 1;
 }
 
 /** Resultado de `layoutTri`/`layoutMonoSpans`/`layoutMono`. */
@@ -146,7 +148,7 @@ export interface EnrolamentoDesenho {
   partidaTri?: PartidaTri;
   /** Duas velocidades, Steinmetz ou polo sombreado (sem: motor comum). */
   especial?: TipoLigacaoEspecial;
-  /** Dois enrolamentos: os polos da outra velocidade. */
+  /** Os polos da outra velocidade: dois enrolamentos, ou a alta rotação do Dahlander (`polos` é a baixa). */
   polos2?: number;
   /** Fio de alumínio no lugar do cobre. */
   aluminio?: boolean;
@@ -208,6 +210,8 @@ export interface ResultadoEnrolamento extends EnrolamentoDesenho {
   deslocamento?: number;
   graus?: number;
   kwAux?: number;
+  /** Dahlander: fator de enrolamento na alta rotação (`kw` é o da baixa). */
+  kwAlta?: number;
   /** Tri: espiras por bobina (as da bobina maior, quando cada bobina do grupo tem as suas). */
   espirasBobina: number;
   /** Tri: espiras de cada bobina do grupo, da maior para a menor, quando não são todas iguais. */

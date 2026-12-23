@@ -17,6 +17,7 @@ export * from './referencia';
 export * from './nucleo';
 export * from './induzido';
 export * from './legado';
+export * from './analise';
 
 export * as geometria from './geometria';
 export * as tresD from './tres-d';

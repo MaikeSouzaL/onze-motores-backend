@@ -647,7 +647,7 @@ function CampoTipoTri({ f, setF }: { f: FormMotor; setF: SetF }) {
         {especial ? (
           <p className="m-0 text-[13px] leading-5 text-mudo">
             {geometria.NOME_ESPECIAL[especial].texto}
-            {especial === 'dc' || especial === 'dv' ? ' O desenho mostra como ligar cada velocidade; o das bobinas não é feito.' : ''}
+            {especial === 'dc' || especial === 'dv' ? ' O desenho mostra as bobinas e a ligação de cada velocidade. Nos passos, vale a baixa rotação.' : ''}
           </p>
         ) : null}
       </CampoGrupo>
